@@ -229,6 +229,9 @@ func TestAddChecksTheAddress(t *testing.T) {
 		{"usb://user:pw@Brother/HL-L2350DW?serial=1", notAddress},
 		{"usb://user@Brother/HL-L2350DW?serial=1", notAddress},
 		{"usb://:pw@Brother/HL-L2350DW", notAddress},
+		// The opaque form without // hides the user name in the opaque part.
+		{"usb:user:pw@x", notAddress},
+		{"usb:user@Brother/HL-L2350DW", notAddress},
 	}
 	for _, tc := range bad {
 		rec := postTo(s, h, "/printers/add", addForm("address", tc.addr))

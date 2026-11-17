@@ -238,6 +238,11 @@ func checkAddress(ctx context.Context, r printer.Resolver, raw string) (string, 
 		if u.User != nil {
 			return bad(notAddressText)
 		}
+		// The opaque form without // keeps the user name out of u.User and
+		// holds it in the opaque part, so it is looked for there.
+		if strings.Contains(u.Opaque, "@") {
+			return bad(notAddressText)
+		}
 		if u.Host == "" && u.Opaque == "" && u.Path == "" {
 			return bad(notAddressText)
 		}
