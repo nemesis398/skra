@@ -232,6 +232,12 @@ func checkAddress(ctx context.Context, r printer.Resolver, raw string) (string, 
 	addr := u.Scheme + raw[len(u.Scheme):]
 	switch {
 	case u.Scheme == "usb":
+		// A usb address names a local device: CUPS has no user name and no
+		// password for it, so one that carries either is a password typed by
+		// mistake and is refused rather than passed on.
+		if u.User != nil {
+			return bad(notAddressText)
+		}
 		if u.Host == "" && u.Opaque == "" && u.Path == "" {
 			return bad(notAddressText)
 		}

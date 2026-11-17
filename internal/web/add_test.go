@@ -224,6 +224,11 @@ func TestAddChecksTheAddress(t *testing.T) {
 		{"ipp://010.0.0.1/", numeric},
 		{"socket://127.1:9100", numeric},
 		{"ipp://0x7f000001:631/", numeric},
+		// A usb address names a local device: it has no user name and no
+		// password, so one that carries either is not an address.
+		{"usb://user:pw@Brother/HL-L2350DW?serial=1", notAddress},
+		{"usb://user@Brother/HL-L2350DW?serial=1", notAddress},
+		{"usb://:pw@Brother/HL-L2350DW", notAddress},
 	}
 	for _, tc := range bad {
 		rec := postTo(s, h, "/printers/add", addForm("address", tc.addr))
