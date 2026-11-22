@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package paperless
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nemesis398/skra/internal/paperless/fakepaperless"
+)
+
+// writeToken puts token in a 0600 file and returns its path.
+func writeToken(t *testing.T, path, token string) string {
+	t.Helper()
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "token")
+	}
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func newClient(t *testing.T, f *fakepaperless.Fake) *Client {
+	t.Helper()
+	return New(f.URL(), writeToken(t, "", f.Token()), f.Client())
+}
+
+func newFake(t *testing.T) *fakepaperless.Fake {
+	t.Helper()
+	f := fakepaperless.New()
+	t.Cleanup(f.Close)
+	return f
+}
+
+var pdf = []byte("%PDF-1.4\n% a page\n%%EOF\n")
+
+func TestListsFollowPagesAndSort(t *testing.T) {
+	f := newFake(t)
+	zeta, alpha, beta := f.AddDocumentType("zeta"), f.AddDocumentType("Alpha"), f.AddDocumentType("beta")
+	ikk, amazon, bank := f.AddCorrespondent("IKK classic"), f.AddCorrespondent("amazon"), f.AddCorrespondent("Bank")
+	c := newClient(t, f)
+	tests := []struct {
+		name string
+		list func(context.Context) ([]Item, error)
+		want []Item
+	}{
+		{"document types", c.DocumentTypes, []Item{{alpha, "Alpha"}, {beta, "beta"}, {zeta, "zeta"}}},
+		{"correspondents", c.Correspondents, []Item{{amazon, "amazon"}, {bank, "Bank"}, {ikk, "IKK classic"}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.list(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAccount(t *testing.T) {
+	f := newFake(t)
+	got, err := newClient(t, f).Account(t.Context())
+	if err != nil || got != "mboehme" {
+		t.Fatalf("Account = %q, %v", got, err)
+	}
+}
+
+func TestCreateCorrespondentReusesATakenName(t *testing.T) {
+	f := newFake(t)
+	id := f.AddCorrespondent("IKK classic")
+	got, err := newClient(t, f).CreateCorrespondent(t.Context(), "  ikk classic ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != id || got.Name != "IKK classic" {
+		t.Fatalf("got %+v, want id %d", got, id)
+	}
+	if n := len(f.Correspondents()); n != 1 {
+		t.Fatalf("%d correspondents", n)
+	}
+}
+
+// TestCreateCorrespondentAfterARace is another tab creating the name between
+// skrá's lookup and its create: Paperless answers the unique constraint and
+// skrá uses the one that exists.
+func TestCreateCorrespondentAfterARace(t *testing.T) {
+	var lookups, creates atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			if lookups.Add(1) == 1 {
+				io.WriteString(w, `{"count":0,"next":null,"previous":null,"results":[]}`)
+				return
+			}
+			io.WriteString(w, `{"count":1,"next":null,"previous":null,"results":[{"id":41,"name":"IKK classic"}]}`)
+		case http.MethodPost:
+			creates.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":"Object violates owner / name unique constraint"}`)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL, writeToken(t, "", "tok"), srv.Client())
+	got, err := c.CreateCorrespondent(t.Context(), "ikk classic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != 41 || creates.Load() != 1 || lookups.Load() != 2 {
+		t.Fatalf("got %+v after %d lookups and %d creates", got, lookups.Load(), creates.Load())
+	}
+}
+
+func TestCreateCorrespondentAsksForAutoMatching(t *testing.T) {
+	f := newFake(t)
+	got, err := newClient(t, f).CreateCorrespondent(t.Context(), " Stadtwerke ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := f.Correspondents()
+	if len(cs) != 1 || cs[0].Name != "Stadtwerke" || cs[0].MatchingAlgorithm != 6 || cs[0].ID != got.ID {
+		t.Fatalf("got %+v, fake has %+v", got, cs)
+	}
+}
+
+func TestCreateCorrespondentRefusesAnEmptyName(t *testing.T) {
+	f := newFake(t)
+	f.AddCorrespondent("Amazon")
+	_, err := newClient(t, f).CreateCorrespondent(t.Context(), "   ")
+	var pe *Error
+	if !errors.As(err, &pe) || pe.Kind != Refused {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUploadSendsTitleTypeAndCorrespondent(t *testing.T) {
+	f := newFake(t)
+	dt, co := f.AddDocumentType("Brief"), f.AddCorrespondent("IKK classic")
+	u := Upload{FileName: "skra-abc-1.pdf", Title: "Beitrag 2027", DocumentType: dt, Correspondent: co}
+	task, err := newClient(t, f).Upload(t.Context(), u, bytes.NewReader(pdf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := f.Documents()
+	if len(docs) != 1 {
+		t.Fatalf("%d documents", len(docs))
+	}
+	d := docs[0]
+	if d.Title != u.Title || d.DocumentType != dt || d.Correspondent != co || d.FileName != u.FileName || d.Size != int64(len(pdf)) || d.Task != task {
+		t.Fatalf("document %+v, task %q", d, task)
+	}
+}
+
+func TestUploadOmitsZeroIDs(t *testing.T) {
+	f := newFake(t)
+	if _, err := newClient(t, f).Upload(t.Context(), Upload{FileName: "a.pdf", Title: "A"}, bytes.NewReader(pdf)); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.Documents()[0]; d.DocumentType != 0 || d.Correspondent != 0 {
+		t.Fatalf("document %+v", d)
+	}
+}
+
+func TestUploadPDFErrorIsNotSent(t *testing.T) {
+	f := newFake(t)
+	broken := errors.New("the disk is gone")
+	_, err := newClient(t, f).Upload(t.Context(), Upload{FileName: "a.pdf"}, io.MultiReader(bytes.NewReader(pdf), errReader{broken}))
+	var pe *Error
+	if !errors.Is(err, broken) || errors.As(err, &pe) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(f.Documents()); n != 0 {
+		t.Fatalf("%d documents", n)
+	}
+}
+
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestFindByFileName(t *testing.T) {
+	f := newFake(t)
+	f.FileAfter(300 * time.Millisecond)
+	c := newClient(t, f)
+	if _, err := c.Upload(t.Context(), Upload{FileName: "skra-abc-1.pdf"}, bytes.NewReader(pdf)); err != nil {
+		t.Fatal(err)
+	}
+	find := func(name string) (int, bool) {
+		t.Helper()
+		id, found, err := c.FindByFileName(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, found
+	}
+	if _, found := find("skra-abc-1.pdf"); found {
+		t.Fatal("found before filing")
+	}
+	time.Sleep(400 * time.Millisecond)
+	if id, found := find("skra-abc-1.pdf"); !found || id != f.Documents()[0].ID {
+		t.Fatalf("after filing: %d, %v", id, found)
+	}
+	if _, found := find("skra-abc-2.pdf"); found {
+		t.Fatal("found another name")
+	}
+}
+
+func TestDocumentURL(t *testing.T) {
+	c := New("https://paperless.example/", "", nil)
+	if got := c.DocumentURL(7); got != "https://paperless.example/documents/7/details" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// slowPDF gives a first chunk, then blocks until ctx ends.
+type slowPDF struct {
+	ctx  context.Context
+	sent bool
+}
+
+func (r *slowPDF) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, pdf), nil
+	}
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
+
+func closedPort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	return "https://" + addr
+}
+
+const badTypeBody = `{"document_type":["Invalid pk \"999999\" - object does not exist."]}`
+
+// kindCase is one way to make a request fail.
+type kindCase struct {
+	name   string
+	setup  func(t *testing.T, f *fakepaperless.Fake) *Client
+	call   func(ctx context.Context, c *Client) error
+	kind   Kind
+	field  string
+	detail string
+}
+
+func upload(u Upload) func(context.Context, *Client) error {
+	return func(ctx context.Context, c *Client) error {
+		_, err := c.Upload(ctx, u, bytes.NewReader(pdf))
+		return err
+	}
+}
+
+func switched(set func(f *fakepaperless.Fake)) func(*testing.T, *fakepaperless.Fake) *Client {
+	return func(t *testing.T, f *fakepaperless.Fake) *Client {
+		set(f)
+		return newClient(t, f)
+	}
+}
+
+func kindCases(token string) []kindCase {
+	methods := []struct {
+		name string
+		call func(context.Context, *Client) error
+	}{
+		{"Account", func(ctx context.Context, c *Client) error { _, err := c.Account(ctx); return err }},
+		{"DocumentTypes", func(ctx context.Context, c *Client) error { _, err := c.DocumentTypes(ctx); return err }},
+		{"Correspondents", func(ctx context.Context, c *Client) error { _, err := c.Correspondents(ctx); return err }},
+		{"CreateCorrespondent", func(ctx context.Context, c *Client) error { _, err := c.CreateCorrespondent(ctx, "Neu"); return err }},
+		{"Upload", upload(Upload{FileName: "a.pdf"})},
+		{"FindByFileName", func(ctx context.Context, c *Client) error { _, _, err := c.FindByFileName(ctx, "a.pdf"); return err }},
+	}
+	var cases []kindCase
+	for _, m := range methods {
+		cases = append(cases, kindCase{name: "refused token on " + m.name, setup: switched((*fakepaperless.Fake).RefuseToken), call: m.call, kind: TokenRefused})
+	}
+	return append(cases,
+		kindCase{name: "closed port", setup: func(t *testing.T, f *fakepaperless.Fake) *Client {
+			return New(closedPort(t), writeToken(t, "", f.Token()), f.Client())
+		}, call: methods[0].call, kind: Unreachable},
+		kindCase{name: "closed port on upload", setup: func(t *testing.T, f *fakepaperless.Fake) *Client {
+			return New(closedPort(t), writeToken(t, "", f.Token()), f.Client())
+		}, call: upload(Upload{FileName: "a.pdf"}), kind: Unreachable},
+		kindCase{name: "untrusted certificate on upload", setup: func(t *testing.T, f *fakepaperless.Fake) *Client {
+			return New(f.URL(), writeToken(t, "", f.Token()), &http.Client{})
+		}, call: upload(Upload{FileName: "a.pdf"}), kind: Unreachable},
+		kindCase{name: "type that does not exist", setup: switched(func(*fakepaperless.Fake) {}),
+			call: upload(Upload{FileName: "a.pdf", DocumentType: 999999}), kind: BadField, field: "document_type", detail: `Invalid pk "999999" - object does not exist.`},
+		kindCase{name: "correspondent that does not exist", setup: switched(func(*fakepaperless.Fake) {}),
+			call: upload(Upload{FileName: "a.pdf", Correspondent: 999999}), kind: BadField, field: "correspondent", detail: `Invalid pk "999999" - object does not exist.`},
+		kindCase{name: "recorded bad id body", setup: switched(func(f *fakepaperless.Fake) { f.Answer400(badTypeBody) }),
+			call: upload(Upload{FileName: "a.pdf"}), kind: BadField, field: "document_type"},
+		kindCase{name: "bad field naming the token", setup: switched(func(f *fakepaperless.Fake) { f.Answer400(`{"correspondent":["` + token + `"]}`) }),
+			call: upload(Upload{FileName: "a.pdf"}), kind: BadField, field: "correspondent"},
+		kindCase{name: "another 400", setup: switched(func(f *fakepaperless.Fake) { f.Answer400(`{"document":["File type text/plain not supported"]}`) }),
+			call: upload(Upload{FileName: "a.pdf"}), kind: Refused, detail: "File type text/plain not supported"},
+		kindCase{name: "a 400 naming the token", setup: switched(func(f *fakepaperless.Fake) { f.Answer400(`{"error":"bad token ` + token + `"}`) }),
+			call: upload(Upload{FileName: "a.pdf"}), kind: Refused, detail: "bad token"},
+		kindCase{name: "too big", setup: switched((*fakepaperless.Fake).TooBig), call: upload(Upload{FileName: "a.pdf"}), kind: TooBig},
+		kindCase{name: "dropped after the body", setup: switched((*fakepaperless.Fake).DropAfterBody), call: upload(Upload{FileName: "a.pdf"}), kind: InDoubt},
+		kindCase{name: "deadline mid-body", setup: switched(func(*fakepaperless.Fake) {}), call: func(ctx context.Context, c *Client) error {
+			ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			defer cancel()
+			_, err := c.Upload(ctx, Upload{FileName: "a.pdf"}, &slowPDF{ctx: ctx})
+			return err
+		}, kind: InDoubt},
+	)
+}
+
+func TestKinds(t *testing.T) {
+	for _, tc := range kindCases("") {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			err := tc.call(t.Context(), tc.setup(t, f))
+			var pe *Error
+			if !errors.As(err, &pe) {
+				t.Fatalf("err = %v, want a *Error", err)
+			}
+			if pe.Kind != tc.kind || pe.Field != tc.field || !strings.Contains(pe.Detail, tc.detail) {
+				t.Fatalf("got %s %q %q, want %s %q containing %q", pe.Kind, pe.Field, pe.Detail, tc.kind, tc.field, tc.detail)
+			}
+		})
+	}
+}
+
+func TestTokenNeverInErrors(t *testing.T) {
+	seen := map[Kind]bool{}
+	// The fake's token is random per fake; each case names its own.
+	for i := range kindCases("") {
+		f := newFake(t)
+		tc := kindCases(f.Token())[i]
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(t.Context(), tc.setup(t, f))
+			var pe *Error
+			if !errors.As(err, &pe) {
+				t.Fatalf("err = %v, want a *Error", err)
+			}
+			seen[pe.Kind] = true
+			for _, s := range []string{err.Error(), fmt.Sprintf("%v", err), fmt.Sprintf("%+v", err), fmt.Sprintf("%#v", err), fmt.Sprintf("%#v", *pe)} {
+				if strings.Contains(s, f.Token()) {
+					t.Fatalf("the token is in %q", s)
+				}
+			}
+		})
+	}
+	for _, k := range []Kind{Unreachable, TokenRefused, Refused, TooBig, BadField, InDoubt} {
+		if !seen[k] {
+			t.Errorf("no case gave %s", k)
+		}
+	}
+}
+
+func TestRedirectToAnotherHostIsRefused(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"user":{"username":"mboehme"},"count":0,"next":null,"results":[]}`)
+	}))
+	defer target.Close()
+	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+	c := New(redirector.URL, writeToken(t, "", "tok"), redirector.Client())
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{"Account", func() error { _, err := c.Account(t.Context()); return err }},
+		{"CreateCorrespondent", func() error { _, err := c.CreateCorrespondent(t.Context(), "Neu"); return err }},
+		{"Upload", func() error {
+			_, err := c.Upload(t.Context(), Upload{FileName: "a.pdf"}, bytes.NewReader(pdf))
+			return err
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			var pe *Error
+			if !errors.As(err, &pe) || pe.Kind != Refused {
+				t.Fatalf("err = %v, want Refused", err)
+			}
+			if n := hits.Load(); n != 0 {
+				t.Fatalf("the other host got %d requests", n)
+			}
+		})
+	}
+}
+
+func TestTokenIsReadPerRequest(t *testing.T) {
+	f := newFake(t)
+	path := writeToken(t, "", f.Token())
+	c := New(f.URL(), path, f.Client())
+	if _, err := c.Account(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.SetToken("rotated-token")
+	var pe *Error
+	if _, err := c.Account(t.Context()); !errors.As(err, &pe) || pe.Kind != TokenRefused {
+		t.Fatalf("old token: err = %v", err)
+	}
+	writeToken(t, path, "rotated-token")
+	if _, err := c.Account(t.Context()); err != nil {
+		t.Fatalf("new token: %v", err)
+	}
+}
+
+// zeros is n bytes of zeros without a buffer behind them.
+type zeros struct{ n int64 }
+
+func (z *zeros) Read(p []byte) (int, error) {
+	if z.n <= 0 {
+		return 0, io.EOF
+	}
+	k := min(int64(len(p)), z.n)
+	clear(p[:k])
+	z.n -= k
+	return int(k), nil
+}
+
+func TestUploadStreams(t *testing.T) {
+	const size = 50 << 20
+	f := newFake(t)
+	c := newClient(t, f)
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	start := ms.HeapAlloc
+	var peak atomic.Uint64
+	done := make(chan struct{})
+	go func() {
+		var ms runtime.MemStats
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			runtime.ReadMemStats(&ms)
+			if ms.HeapAlloc > peak.Load() {
+				peak.Store(ms.HeapAlloc)
+			}
+		}
+	}()
+	_, err := c.Upload(t.Context(), Upload{FileName: "big.pdf"}, &zeros{n: size})
+	close(done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Documents()[0].Size; got != size {
+		t.Fatalf("the fake got %d bytes", got)
+	}
+	if grew := int64(peak.Load()) - int64(start); grew > 20<<20 {
+		t.Fatalf("the heap grew by %d MB", grew>>20)
+	}
+}
