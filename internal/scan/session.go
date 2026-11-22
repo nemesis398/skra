@@ -466,8 +466,7 @@ func (s *Session) Accept(task string) error {
 	s.send.State = Accepted
 	s.send.Task = task
 	if err := s.save(); err != nil {
-		s.send.State = old.State
-		s.send.Task = old.Task
+		*s.send = old
 		return err
 	}
 	return nil
@@ -478,7 +477,7 @@ func (s *Session) Accept(task string) error {
 func (s *Session) Overdue() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.send == nil || (s.send.State != Sending && s.send.State != Accepted) {
+	if !s.locked() {
 		return errors.New("scan: there is no send on its way")
 	}
 	old := s.send.State

@@ -42,13 +42,12 @@ const (
 )
 
 const (
-	sentText         = "Sent to Paperless, waiting for it to file the document."
-	badIDText        = "Pick the document type and the correspondent again."
-	overdueFormat    = "Paperless took the file at %s but has not filed it. Look in Paperless before you send it again."
-	sendFailedText   = "Could not send the scan: "
-	sendBrokenText   = "Could not send the scan. Try again."
-	corrInDoubtText  = "Paperless may not have made the correspondent: send again, and skrá looks the name up first."
-	waitingPaperless = "waiting for Paperless"
+	sentText        = "Sent to Paperless, waiting for it to file the document."
+	badIDText       = "Pick the document type and the correspondent again."
+	overdueFormat   = "Paperless took the file at %s but has not filed it. Look in Paperless before you send it again."
+	sendFailedText  = "Could not send the scan: "
+	sendBrokenText  = "Could not send the scan. Try again."
+	corrInDoubtText = "Paperless may not have made the correspondent: send again, and skrá looks the name up first."
 )
 
 // errOverdue ends a wait that reached the cap.
