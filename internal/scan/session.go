@@ -303,6 +303,11 @@ func load(dir, id string) (*Session, error) {
 		n, _ := strconv.Atoi(p.File[:3])
 		next = max(next, n+1)
 	}
+	if m.Send != nil {
+		if err := checkSend(id, m.Send); err != nil {
+			return nil, err
+		}
+	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("scan: %w", err)
@@ -326,6 +331,25 @@ func load(dir, id string) (*Session, error) {
 
 func isTemp(name string) bool {
 	return strings.HasPrefix(name, manifestName+".") && strings.HasSuffix(name, ".tmp")
+}
+
+// checkSend checks that the send of a session is sound, as a later task looks
+// the document up in Paperless by the name of the file. The number of the send
+// counts from 1, the file is named after the scan and the number, and the state
+// is one the code knows.
+func checkSend(id string, send *Send) error {
+	if send.N < 1 {
+		return fmt.Errorf("scan: %s: the send has the number %d, want 1 or more", id, send.N)
+	}
+	if want := fmt.Sprintf("skra-%s-%d.pdf", id, send.N); send.FileName != want {
+		return fmt.Errorf("scan: %s: the send names the file %q, want %q", id, send.FileName, want)
+	}
+	switch send.State {
+	case "", Sending, Accepted, Overdue:
+	default:
+		return fmt.Errorf("scan: %s: the send is in the state %q", id, send.State)
+	}
+	return nil
 }
 
 // save writes the manifest to a temp file in the session directory and
@@ -402,6 +426,9 @@ func (s *Session) Send() (Send, bool) {
 func (s *Session) BeginSend(title string, docType, corr int, at time.Time) (Send, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.gone {
+		return Send{}, ErrGone
+	}
 	if s.locked() {
 		return Send{}, ErrSending
 	}
@@ -466,10 +493,13 @@ func (s *Session) Overdue() error {
 // CancelSend records that the send was refused before it began, so no
 // document can exist of it. The pages are free again, but the number of the
 // send stays, so the next file of the session has another name.
+//
+// Only a send that is on its way can be called off. Once Paperless has taken
+// the document, or the send has run out of time, the send is what it is.
 func (s *Session) CancelSend() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.send == nil {
+	if s.send == nil || s.send.State != Sending {
 		return errors.New("scan: there is no send to cancel")
 	}
 	old := s.send.State

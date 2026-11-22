@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -783,5 +784,243 @@ func TestOldManifestLoads(t *testing.T) {
 	}
 	if err := got.Rotate(1, 90); err != nil {
 		t.Errorf("Rotate on an old manifest = %v, want no error", err)
+	}
+}
+
+// TestCancelSendOnlyWhileSending: a send can be called off only while it is
+// on its way. Once Paperless has taken the document, or it has run out of
+// time, the pages stay as they are.
+func TestCancelSendOnlyWhileSending(t *testing.T) {
+	t.Run("accepted", func(t *testing.T) {
+		st, _ := newStore(t)
+		s := newSession(t, st)
+		addPages(t, s, 1)
+		if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Accept("task-1"); err != nil {
+			t.Fatal(err)
+		}
+		// Paperless has the document, so the send cannot be called off.
+		if err := s.CancelSend(); err == nil {
+			t.Error("CancelSend after Accept was taken")
+		}
+		if err := s.Rotate(1, 90); !errors.Is(err, ErrSending) {
+			t.Errorf("Rotate after Accept = %v, want ErrSending", err)
+		}
+		rec, ok := s.Send()
+		if !ok || rec.State != Accepted {
+			t.Errorf("send = %+v, %v; want it accepted still", rec, ok)
+		}
+	})
+
+	t.Run("overdue", func(t *testing.T) {
+		st, _ := newStore(t)
+		s := newSession(t, st)
+		addPages(t, s, 1)
+		if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Overdue(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CancelSend(); err == nil {
+			t.Error("CancelSend after Overdue was taken")
+		}
+		rec, ok := s.Send()
+		if !ok || rec.State != Overdue {
+			t.Errorf("send = %+v, %v; want it overdue still", rec, ok)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		st, _ := newStore(t)
+		s := newSession(t, st)
+		addPages(t, s, 1)
+		if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CancelSend(); err != nil {
+			t.Fatal(err)
+		}
+		// A send that was called off is done.
+		if err := s.CancelSend(); err == nil {
+			t.Error("a second CancelSend was taken")
+		}
+		rec, ok := s.Send()
+		if !ok || rec.State != "" {
+			t.Errorf("send = %+v, %v; want it cancelled still", rec, ok)
+		}
+	})
+}
+
+// TestBeginSendOnADiscardedScan: a scan that was thrown away cannot go to
+// Paperless.
+func TestBeginSendOnADiscardedScan(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	if err := st.Discard(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); !errors.Is(err, ErrGone) {
+		t.Errorf("BeginSend on a discarded scan = %v, want ErrGone", err)
+	}
+	if rec, ok := s.Send(); ok {
+		t.Errorf("send = %+v, want none", rec)
+	}
+}
+
+// signalReader says when the read has begun, so that a test knows that a
+// call is inside it.
+type signalReader struct {
+	r       io.Reader
+	started chan struct{}
+	once    sync.Once
+}
+
+func (s *signalReader) Read(p []byte) (int, error) {
+	s.once.Do(func() { close(s.started) })
+	return s.r.Read(p)
+}
+
+// TestPageStreamingInWhenASendBegins: a page that is on its way in when the
+// send begins does not join the scan, as the pages must not change under a
+// document that is on its way.
+func TestPageStreamingInWhenASendBegins(t *testing.T) {
+	st, dir := newStore(t)
+	s := newSession(t, st)
+
+	pr, pw := io.Pipe()
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.AddPage(&signalReader{r: pr, started: started})
+		done <- err
+	}()
+	// The page is now inside the read of AddPage.
+	<-started
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+		t.Fatal(err)
+	}
+
+	// Let the page in.
+	if _, err := pw.Write(jpegBytes(t, 8, 6)); err != nil {
+		t.Fatal(err)
+	}
+	if err := pw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrSending) {
+		t.Errorf("AddPage = %v, want ErrSending", err)
+	}
+	if pages := s.PageList(); len(pages) != 0 {
+		t.Errorf("pages = %+v, want none", pages)
+	}
+	if got := names(t, filepath.Join(dir, "scans", s.ID)); len(got) != 1 || got[0] != manifestName {
+		t.Errorf("session dir holds %q, want only %s", got, manifestName)
+	}
+}
+
+// TestFailedBeginSendChangesNothing: a send that cannot be written down
+// leaves the scan as it was.
+func TestFailedBeginSendChangesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the root writes to a directory without write rights")
+	}
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	sd := filepath.Join(dir, "scans", s.ID)
+	if err := os.Chmod(sd, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sd, 0o700) })
+
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err == nil {
+		t.Error("BeginSend on a scan that cannot be written was taken")
+	}
+	if rec, ok := s.Send(); ok {
+		t.Errorf("send = %+v, want none", rec)
+	}
+
+	if err := os.Chmod(sd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rotate(1, 90); err != nil {
+		t.Errorf("Rotate after the failed send = %v, want no error", err)
+	}
+}
+
+// manifestJSON is a manifest as it stands on disk, with the given send
+// record.
+func manifestJSON(id, send string) string {
+	return fmt.Sprintf(`{
+  "ID": %q,
+  "Scanner": {"Name": "Office", "URL": "http://192.0.2.7:80/eSCL", "UUID": "u-1", "Declared": true},
+  "Settings": {"Source": "Feeder", "Duplex": true, "Color": "RGB24", "Resolution": 300, "Width": 2480, "Height": 3508},
+  "Pages": [{"File": "001.jpg", "Rotate": 0, "Width": 8, "Height": 6, "DPI": 300}],
+  "Created": "2026-11-14T09:41:07Z",
+  "Next": 2,
+  "Send": %s
+}`, id, send)
+}
+
+// TestLoadRefusesABadSend: a send that is not sound is refused, as a later
+// task looks the document up in Paperless by the name of the file.
+func TestLoadRefusesABadSend(t *testing.T) {
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	mf := filepath.Join(dir, "scans", s.ID, manifestName)
+
+	cases := []struct {
+		name  string
+		n     int
+		file  string
+		state string
+	}{
+		{"no number", 0, "skra-%s-0.pdf", "sending"},
+		{"a negative number", -1, "skra-%s--1.pdf", "sending"},
+		{"another number in the name", 1, "skra-%s-2.pdf", "sending"},
+		{"another extension", 1, "skra-%s-1.pdfx", "sending"},
+		{"no name at all", 1, "", "sending"},
+		{"an unknown state", 1, "skra-%s-1.pdf", "done"},
+		{"a state in another case", 1, "skra-%s-1.pdf", "Sending"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			send := fmt.Sprintf(`{"N": %d, "FileName": %q, "Title": "Invoice", "DocumentType": 3, "Correspondent": 7, "State": %q, "Task": "", "At": "2026-11-14T09:41:07Z"}`,
+				tc.n, fmt.Sprintf(tc.file, s.ID), tc.state)
+			if err := os.WriteFile(mf, []byte(manifestJSON(s.ID, send)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st2, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st2.Get(s.ID); err == nil {
+				t.Error("a manifest with a bad send was taken")
+			}
+		})
+	}
+
+	// A sound send still loads.
+	send := fmt.Sprintf(`{"N": 1, "FileName": %q, "Title": "Invoice", "DocumentType": 3, "Correspondent": 7, "State": "sending", "Task": "", "At": "2026-11-14T09:41:07Z"}`,
+		sendName(s.ID, 1))
+	if err := os.WriteFile(mf, []byte(manifestJSON(s.ID, send)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st2.Get(s.ID)
+	if err != nil {
+		t.Fatalf("a manifest with a sound send was refused: %v", err)
+	}
+	rec, ok := got.Send()
+	if !ok || rec.N != 1 || rec.FileName != sendName(s.ID, 1) || rec.State != Sending {
+		t.Errorf("send = %+v, %v; want the first send of the session", rec, ok)
 	}
 }

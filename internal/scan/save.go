@@ -216,7 +216,7 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 	for i := range n {
 		tmp, err := writeTemp(folder, func(w io.Writer) error {
 			if !perPage {
-				return WritePDFOf(sess, w)
+				return writePDF(sess, pages, w)
 			}
 			return writeImage(w, filepath.Join(sess.dir, pages[i].File), pages[i], format)
 		})
@@ -249,7 +249,13 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 // writes for the format pdf: the same pages, in the same order, with the
 // same turns.
 func WritePDFOf(sess *Session, w io.Writer) error {
-	return WritePDF(w, sess.PageList(), func(p Page) (io.ReadCloser, error) {
+	return writePDF(sess, sess.PageList(), w)
+}
+
+// writePDF writes the given pages of sess to w as one PDF, reading the page
+// files out of the session directory.
+func writePDF(sess *Session, pages []Page, w io.Writer) error {
+	return WritePDF(w, pages, func(p Page) (io.ReadCloser, error) {
 		return os.Open(filepath.Join(sess.dir, p.File))
 	})
 }
