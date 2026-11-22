@@ -35,7 +35,8 @@ exits after five idle minutes.
   than root without one.
 - **Scan:** scan from the feeder or the glass, see each page, turn or drop
   it, scan more, and save the pages as one PDF or as a PNG or JPEG file per
-  page. See [Scan](#-scan).
+  page into a folder picked from the config, or send them to Paperless-ngx
+  with a title, a document type and a correspondent. See [Scan](#-scan).
 - **History:** the finished jobs CUPS keeps, each with a reprint button.
 
 Every action is recorded with the user who did it, in a SQLite file under the
@@ -56,7 +57,26 @@ The save row shows the full path before anything is written, and it follows
 the title as you type, for example
 `~/Nextcloud/Documents/Scans/2026-11-14 Krankenkasse Beitragsbescheid.pdf`.
 An empty title becomes the time of day. A save never overwrites a file: when
-the name is taken, it adds ` (2)`. The saved files are mode `0600`.
+the name is taken, it adds ` (2)`. The saved files are mode `0600`. With
+several folders in `scan_folders`, a list above the path picks one, and the
+page remembers the last pick.
+
+With `paperless` in the config, a switch picks between Folder and Paperless,
+and the page remembers that choice too. Paperless takes the scan as one PDF
+with a title, a document type and a correspondent, each picked from what
+your account sees there. The line above the button names the host and the
+account the token belongs to, so a wrong token shows before anything is
+sent. A correspondent you type that matches none in the list, ignoring case,
+is marked new and is made when you send. An empty title becomes
+`Scan <date> <time>`.
+
+The upload runs while you wait, so a refusal shows at once: Paperless away,
+a token it refuses, a file it turns down or one too big for it. The scan then
+stays, to send again or to save in a folder. Once Paperless has the file,
+skrá waits in the background for it to be filed, up to 30 minutes, and the
+page then says `In Paperless: <title> · open`. Meanwhile the scan is locked,
+and an upload whose answer was lost counts as sent, so a scan never becomes
+two documents.
 
 Until you save or discard them, the pages wait in `scans/` under the state
 directory. A scan you did not save, because you closed the page or skra
@@ -151,7 +171,8 @@ unknown key is an error.
 | `idle_exit` | `5m` | How long the service waits with no request before it exits. Ignored when it was not started by its socket. |
 | `declared_queues` | none | Queue names that your system configuration owns. They show as read-only and cannot be removed or re-addressed here. |
 | `cupsd_conf_managed` | `false` | Set it when `cupsd.conf` is managed elsewhere, and the debug switch turns off. |
-| `scan_folder` | `~/Nextcloud/Documents/Scans` | Where a scan is saved. An absolute path, or one that starts with `~/`. skra creates it on the first save. |
+| `scan_folder` | `~/Nextcloud/Documents/Scans` | Where a scan is saved when `scan_folders` is not set, as the one folder `Scans`. An absolute path, or one that starts with `~/`. skra creates it on the first save. |
+| `scan_folders` | none | The folders a scan may be saved to, each as `{"name": "Scans", "path": "~/Nextcloud/Documents/Scans"}`. The first is the default. Names are unique and not empty, paths follow `scan_folder`'s rules, and a config may not set both keys. skra writes to no folder the config does not name. |
 | `scanners` | none | Scanners to list before the ones the network announces, each as `{"name": "Brother", "url": "http://192.0.2.7/eSCL"}`: a name to show and the `http` or `https` address of its eSCL root. |
 | `paperless` | none | Paperless to send scans to, as `{"url": "https://paperless.example", "token_file": "~/.config/skra/paperless-token"}`. `url` is `https` only. |
 
@@ -178,7 +199,8 @@ screenshots above come from it. `dev/harness/README.md` has the details.
 ### Checking the page script by hand
 
 `web/static/skra.js` has no test suite and the repo has no JavaScript
-toolchain, so these four checks are run by a person against `make dev`. Open
+toolchain, so these checks are run by a person. The first four run against
+`make dev`; the fifth needs `paperless` in your own config. Open
 `http://127.0.0.1:7631/printers` in a browser. They need two printers for the
 second check, so add one in the harness first, for example
 `lpadmin -h .dev/run/cups.sock -p Second -E -m everywhere -v ipp://localhost:8631/ipp/print`.
@@ -200,6 +222,10 @@ second check, so add one in the harness first, for example
    up for real by answering `/events` with an error status for a while (a
    throwaway server on the same port that returns 503 does it) and then start
    skra: the page reconnects within about five seconds.
+5. **Send with Paperless away.** Turn off Wi-Fi and NetBird, scan a page and
+   send it to Paperless: the row says Paperless does not answer, and the scan
+   stays. Turn both on again and send once more: Paperless holds one
+   document, not two.
 
 ## ⚡ Budgets
 
@@ -243,8 +269,11 @@ ends the process.
 - **Declarative systems.** On NixOS or another system that declares queues in
   its configuration, those queues come back after a rebuild. List them in
   `declared_queues` so skra shows them read-only.
-- **Scans go to a folder.** Saving to Paperless, OCR and scan presets are not
-  part of this version.
+- **Paperless gets a title, a type and a correspondent.** Tags, an archive
+  serial number, custom fields and the owner are left to Paperless's own
+  rules. A household paper that should belong to the household goes through
+  a folder that Paperless consumes, not through the send. OCR in skrá and
+  scan presets are not part of this version.
 - **The scan folder needs hard links.** A save writes each file under a
   hidden name and then links it to its own, so it never overwrites a file.
   FAT and exFAT, and some network mounts, cannot link, and a save there
