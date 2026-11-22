@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -476,5 +477,129 @@ func TestUploadStreams(t *testing.T) {
 	}
 	if grew := int64(peak.Load()) - int64(start); grew > 20<<20 {
 		t.Fatalf("the heap grew by %d MB", grew>>20)
+	}
+}
+
+// TestEveryMethodSendsTheVersion pins Accept: the fake answers 406 without
+// version 10, as Paperless does.
+func TestEveryMethodSendsTheVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(context.Context, *Client) error
+	}{
+		{"Account", func(ctx context.Context, c *Client) error { _, err := c.Account(ctx); return err }},
+		{"DocumentTypes", func(ctx context.Context, c *Client) error { _, err := c.DocumentTypes(ctx); return err }},
+		{"Correspondents", func(ctx context.Context, c *Client) error { _, err := c.Correspondents(ctx); return err }},
+		{"CreateCorrespondent", func(ctx context.Context, c *Client) error { _, err := c.CreateCorrespondent(ctx, "Neu"); return err }},
+		{"Upload", upload(Upload{FileName: "a.pdf", Title: "A"})},
+		{"FindByFileName", func(ctx context.Context, c *Client) error { _, _, err := c.FindByFileName(ctx, "a.pdf"); return err }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(t.Context(), newClient(t, newFake(t))); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOver128CharactersIsRefusedWithTheReason(t *testing.T) {
+	long := strings.Repeat("x", 129)
+	tests := []struct {
+		name   string
+		call   func(context.Context, *Client) error
+		detail string
+	}{
+		{"correspondent name", func(ctx context.Context, c *Client) error { _, err := c.CreateCorrespondent(ctx, long); return err },
+			"name: Ensure this field has no more than 128 characters."},
+		{"title", upload(Upload{FileName: "a.pdf", Title: long}), "title: Ensure this field has no more than 128 characters."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(t.Context(), newClient(t, newFake(t)))
+			var pe *Error
+			if !errors.As(err, &pe) || pe.Kind != Refused || pe.Detail != tc.detail {
+				t.Fatalf("err = %#v, want Refused %q", err, tc.detail)
+			}
+		})
+	}
+}
+
+func TestBodySizeIsSentWhenKnown(t *testing.T) {
+	type seen struct {
+		length   int64
+		encoding []string
+	}
+	got := make(chan seen, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet:
+			io.WriteString(w, `{"count":0,"next":null,"previous":null,"results":[]}`)
+		case r.URL.Path == "/api/correspondents/":
+			got <- seen{r.ContentLength, r.TransferEncoding}
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"id":5,"name":"Neu"}`)
+		default:
+			got <- seen{r.ContentLength, r.TransferEncoding}
+			io.WriteString(w, `"task"`)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL, writeToken(t, "", "tok"), srv.Client())
+	tests := []struct {
+		name    string
+		call    func(context.Context, *Client) error
+		chunked bool
+	}{
+		{"create correspondent", func(ctx context.Context, c *Client) error { _, err := c.CreateCorrespondent(ctx, "Neu"); return err }, false},
+		{"upload", upload(Upload{FileName: "a.pdf"}), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			s := <-got
+			if chunked := s.length < 0 && slices.Contains(s.encoding, "chunked"); chunked != tc.chunked {
+				t.Fatalf("Content-Length %d, Transfer-Encoding %v; want chunked %v", s.length, s.encoding, tc.chunked)
+			}
+			if !tc.chunked && s.length <= 0 {
+				t.Fatalf("Content-Length %d", s.length)
+			}
+		})
+	}
+}
+
+func TestAnswerThatIsNotJSONGivesTheStatus(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		ctype  string
+		body   string
+		detail string
+	}{
+		{"html 404", http.StatusNotFound, "text/html", "<html><body><h1>Not Found</h1></body></html>", "Paperless answered 404 Not Found"},
+		{"html 400", http.StatusBadRequest, "text/html", "<html><title>Bad Request</title></html>", "Paperless answered 400 Bad Request"},
+		{"json 404", http.StatusNotFound, "application/json", `{"detail":"Not found."}`, "answer 404: Not found."},
+		{"json 400", http.StatusBadRequest, "application/json", `{"error":"no"}`, "no"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.ctype)
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			_, err := New(srv.URL, writeToken(t, "", "tok"), srv.Client()).Account(t.Context())
+			var pe *Error
+			if !errors.As(err, &pe) || pe.Kind != Refused || pe.Detail != tc.detail {
+				t.Fatalf("err = %#v, want Refused %q", err, tc.detail)
+			}
+			if strings.Contains(err.Error(), "<") {
+				t.Fatalf("HTML in %q", err.Error())
+			}
+		})
 	}
 }

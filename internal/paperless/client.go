@@ -301,16 +301,41 @@ func (s *source) failure() error {
 	return s.err
 }
 
-// counter counts the body bytes the transport took.
-type counter struct {
-	r io.Reader
-	n atomic.Int64
+// counter counts the body bytes the transport took, over every copy of the
+// body GetBody made.
+type counter struct{ n atomic.Int64 }
+
+// counted is a request body whose reads add to a counter.
+type counted struct {
+	io.ReadCloser
+	c *counter
 }
 
-func (c *counter) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n.Add(int64(n))
+func (b counted) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.c.n.Add(int64(n))
 	return n, err
+}
+
+// count makes req's body and the bodies GetBody returns count into a new
+// counter, keeping the ContentLength NewRequest found. It returns nil for a
+// request without a body.
+func count(req *http.Request) *counter {
+	if req.Body == nil || req.Body == http.NoBody {
+		return nil
+	}
+	sent := &counter{}
+	req.Body = counted{req.Body, sent}
+	if get := req.GetBody; get != nil {
+		req.GetBody = func() (io.ReadCloser, error) {
+			b, err := get()
+			if err != nil || b == http.NoBody {
+				return b, err
+			}
+			return counted{b, sent}, nil
+		}
+	}
+	return sent
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, q url.Values, v any) error {
@@ -336,15 +361,13 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q
 	u := *c.base
 	u.Path += path
 	u.RawQuery = q.Encode()
-	var sent *counter
-	if body != nil {
-		sent = &counter{r: body}
-		body = sent
-	}
+	// NewRequest sets ContentLength and GetBody for a bytes.Reader; only the
+	// upload's pipe goes chunked.
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("build the Paperless request: %w", err)
 	}
+	sent := count(req)
 	req.Header.Set("Authorization", "Token "+token)
 	req.Header.Set("Accept", accept)
 	if ctype != "" {
@@ -385,7 +408,12 @@ func transportError(err error, sent *counter, token string) error {
 }
 
 func statusError(status int, data []byte, sent *counter, token string) error {
-	fields, text := messages(data)
+	fields, text, isJSON := messages(data)
+	withStatus := fmt.Sprintf("answer %d: %s", status, text)
+	if !isJSON {
+		text = statusDetail(status)
+		withStatus = text
+	}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return newError(TokenRefused, "", text, token)
@@ -399,24 +427,25 @@ func statusError(status int, data []byte, sent *counter, token string) error {
 		}
 		return newError(Refused, "", text, token)
 	case status/100 == 4 || status/100 == 3:
-		return newError(Refused, "", fmt.Sprintf("answer %d: %s", status, text), token)
+		return newError(Refused, "", withStatus, token)
 	case wrote(sent):
-		return newError(InDoubt, "", fmt.Sprintf("answer %d: %s", status, text), token)
+		return newError(InDoubt, "", withStatus, token)
 	default:
-		return newError(Unreachable, "", fmt.Sprintf("answer %d: %s", status, text), token)
+		return newError(Unreachable, "", withStatus, token)
 	}
 }
 
 // messages reads a Django REST framework error body: each field's messages,
-// and all of them as one text, fields in name order.
-func messages(data []byte) (map[string]string, string) {
+// and all of them as one text, fields in name order. It reports false when
+// the body is neither a JSON object nor a JSON string, as a proxy's HTML page.
+func messages(data []byte) (map[string]string, string, bool) {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(data, &obj) != nil {
 		var s string
 		if json.Unmarshal(data, &s) == nil {
-			return nil, s
+			return nil, s, true
 		}
-		return nil, string(data)
+		return nil, "", false
 	}
 	fields := map[string]string{}
 	var parts []string
@@ -438,5 +467,5 @@ func messages(data []byte) (map[string]string, string) {
 			parts = append(parts, k+": "+one)
 		}
 	}
-	return fields, strings.Join(parts, "; ")
+	return fields, strings.Join(parts, "; "), true
 }

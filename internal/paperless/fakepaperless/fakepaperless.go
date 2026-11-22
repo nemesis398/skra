@@ -4,16 +4,27 @@
 // the API skrá uses the way Paperless 3.3.4 answered them when probed on
 // 2026-11-22: the account in ui_settings, the lists in pages, a case-sensitive
 // owner/name check on new correspondents, matching_algorithm 1 when none is
-// given, and the 400 for an id that does not exist.
+// given, the 400 for an id that does not exist or a title or name over 128
+// characters, and the 406 for an Accept header without version 10.
+//
+// The fake serves over in-memory connections, not TCP, so it and a client
+// using Client can run inside a testing/synctest bubble, where filing follows
+// the bubble's clock. Its URL is https, but the connection under it is plain
+// HTTP over a net.Pipe: TLS on an unbuffered pipe deadlocks when both ends
+// send close_notify at once.
 package fakepaperless
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,11 +32,24 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
-// pageSize is how many objects a list answers per page, small so that tests
-// see paging.
-const pageSize = 2
+const (
+	// pageSize is how many objects a list answers per page, small so that
+	// tests see paging.
+	pageSize = 2
+	// address is where the fake seems to listen. Client reaches it in
+	// memory; any other client finds nothing there.
+	address = "127.0.0.1:1"
+	// maxChars is Paperless's limit on a title and a name.
+	maxChars = 128
+)
+
+// tooLong is Paperless's answer to a field over maxChars, as JSON.
+func tooLong(field string) string {
+	return fmt.Sprintf(`{"%s":["Ensure this field has no more than %d characters."]}`, field, maxChars)
+}
 
 // Doc is a document posted to the fake.
 type Doc struct {
@@ -53,12 +77,15 @@ type object struct {
 
 type doc struct {
 	Doc
-	at time.Time
+	at  time.Time
+	now bool // FileNow filed it
 }
 
-// Fake is a Paperless behind an httptest TLS server.
+// Fake is a Paperless behind an httptest server on an in-memory listener.
 type Fake struct {
-	srv *httptest.Server
+	srv    *httptest.Server
+	ln     *pipeListener
+	client *http.Client
 
 	mu             sync.Mutex
 	token          string
@@ -87,12 +114,27 @@ func New() *Fake {
 	mux.HandleFunc("POST /api/correspondents/", f.createCorrespondent)
 	mux.HandleFunc("POST /api/documents/post_document/", f.postDocument)
 	mux.HandleFunc("GET /api/documents/", f.searchDocuments)
-	f.srv = httptest.NewTLSServer(f.auth(mux))
+	f.srv = httptest.NewUnstartedServer(f.version(f.auth(mux)))
+	_ = f.srv.Listener.Close()
+	f.ln = newPipeListener()
+	f.srv.Listener = f.ln
+	f.srv.Start()
+	var dialer tls.Dialer
+	f.client = &http.Client{Transport: &http.Transport{
+		// The transport takes a conn that is not a *tls.Conn as it is.
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == address {
+				return f.ln.dial(ctx)
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}}
 	return f
 }
 
-// URL is the fake's https base URL.
-func (f *Fake) URL() string { return f.srv.URL }
+// URL is the fake's https base URL, https://127.0.0.1:1. Only Client reaches
+// it; any other client finds nothing listening there.
+func (f *Fake) URL() string { return "https://" + address }
 
 // Token is the token the fake accepts.
 func (f *Fake) Token() string {
@@ -108,11 +150,15 @@ func (f *Fake) SetToken(token string) {
 	f.token = token
 }
 
-// Client is an HTTP client that trusts the fake's certificate.
-func (f *Fake) Client() *http.Client { return f.srv.Client() }
+// Client is an HTTP client that reaches URL in memory. Other https addresses
+// it dials over the network with TLS.
+func (f *Fake) Client() *http.Client { return f.client }
 
-// Close stops the fake.
-func (f *Fake) Close() { f.srv.Close() }
+// Close stops the fake and drops Client's idle connections.
+func (f *Fake) Close() {
+	f.client.CloseIdleConnections()
+	f.srv.Close()
+}
 
 // Documents are the documents posted so far, filed or not, in order.
 func (f *Fake) Documents() []Doc {
@@ -155,8 +201,22 @@ func (f *Fake) AddCorrespondent(name string) int {
 // FileAfter makes a posted document findable only d after it arrived.
 func (f *Fake) FileAfter(d time.Duration) { f.set(func() { f.fileAfter = d }) }
 
-// NeverFile makes posted documents never findable.
+// NeverFile makes posted documents never findable, until ResumeFiling or
+// FileNow.
 func (f *Fake) NeverFile() { f.set(func() { f.neverFile = true }) }
+
+// ResumeFiling undoes NeverFile: documents are findable FileAfter after they
+// arrived, those posted in between too.
+func (f *Fake) ResumeFiling() { f.set(func() { f.neverFile = false }) }
+
+// FileNow makes every document posted so far findable at once.
+func (f *Fake) FileNow() {
+	f.set(func() {
+		for i := range f.docs {
+			f.docs[i].now = true
+		}
+	})
+}
 
 // RefuseToken answers every request with 401.
 func (f *Fake) RefuseToken() { f.set(func() { f.refuseToken = true }) }
@@ -179,7 +239,21 @@ func (f *Fake) set(change func()) {
 
 // filed reports whether d is findable; f.mu is held.
 func (f *Fake) filed(d doc) bool {
-	return !f.neverFile && time.Since(d.at) >= f.fileAfter
+	return d.now || !f.neverFile && time.Since(d.at) >= f.fileAfter
+}
+
+// version answers 406 unless Accept names application/json version 10, as
+// Paperless's versioned API does.
+func (f *Fake) version(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, v := range strings.Split(r.Header.Get("Accept"), ",") {
+			if t, params, err := mime.ParseMediaType(v); err == nil && t == "application/json" && params["version"] == "10" {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		answer(w, http.StatusNotAcceptable, map[string]string{"detail": `Invalid version in "Accept" header.`})
+	})
 }
 
 func (f *Fake) auth(next http.Handler) http.Handler {
@@ -302,6 +376,10 @@ func (f *Fake) createCorrespondent(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusBadRequest, map[string][]string{"name": {"This field may not be blank."}})
 		return
 	}
+	if utf8.RuneCountInString(name) > maxChars {
+		answerRaw(w, http.StatusBadRequest, tooLong("name"))
+		return
+	}
 	algorithm := 1
 	if in.MatchingAlgorithm != nil {
 		algorithm = *in.MatchingAlgorithm
@@ -340,6 +418,10 @@ func (f *Fake) postDocument(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusBadRequest, map[string][]string{"document": {"No file was submitted."}})
 		return
 	}
+	if utf8.RuneCountInString(d.Title) > maxChars {
+		answerRaw(w, http.StatusBadRequest, tooLong("title"))
+		return
+	}
 	if given["document_type"] && !slices.ContainsFunc(f.types, func(o object) bool { return o.ID == d.DocumentType }) {
 		answerRaw(w, http.StatusBadRequest, fmt.Sprintf(`{"document_type":["Invalid pk \"%d\" - object does not exist."]}`, d.DocumentType))
 		return
@@ -351,7 +433,7 @@ func (f *Fake) postDocument(w http.ResponseWriter, r *http.Request) {
 	f.nextID++
 	d.ID = f.nextID
 	d.Task = fmt.Sprintf("%08x-0000-4000-8000-%012x", d.ID, d.ID)
-	f.docs = append(f.docs, doc{d, time.Now()})
+	f.docs = append(f.docs, doc{Doc: d, at: time.Now()})
 	if f.dropAfterBody {
 		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 			_ = conn.Close()
@@ -422,3 +504,54 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	page(w, r, found)
 }
+
+// pipeListener is a net.Listener whose connections are net.Pipe pairs, so
+// that a goroutine waiting on one is durably blocked in a synctest bubble.
+type pipeListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+// dial hands the server end of a new pipe to Accept and returns the client
+// end.
+func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
+	server, client := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.done:
+	case <-ctx.Done():
+	}
+	_ = server.Close()
+	_ = client.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: pipeAddr{}, Err: net.ErrClosed}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "tcp" }
+func (pipeAddr) String() string  { return address }

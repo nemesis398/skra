@@ -3,6 +3,8 @@
 package paperless
 
 import (
+	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -79,6 +81,12 @@ func (e *Error) Error() string {
 		return "Paperless may have the file, but its answer was lost: skrá waits for it to appear."
 	}
 	return "Paperless failed in a way skrá does not know."
+}
+
+// statusDetail is the detail for an answer whose body is not Paperless's
+// JSON, such as a proxy's HTML page: the status alone.
+func statusDetail(status int) string {
+	return strings.TrimSpace("Paperless answered " + strconv.Itoa(status) + " " + http.StatusText(status))
 }
 
 // newError builds an Error whose detail is one line, has token removed and

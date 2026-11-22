@@ -8,9 +8,14 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/nemesis398/skra/internal/paperless"
 )
 
 // call sends one request to f with its token unless auth says otherwise and
@@ -24,6 +29,7 @@ func call(t *testing.T, f *Fake, method, path, auth, ctype string, body io.Reade
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
+	req.Header.Set("Accept", "application/json; version=10")
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
@@ -271,6 +277,7 @@ func TestDropAfterBodyKeepsTheDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", token(f))
+	req.Header.Set("Accept", "application/json; version=10")
 	req.Header.Set("Content-Type", ctype)
 	resp, err := f.Client().Do(req)
 	if err == nil {
@@ -337,4 +344,141 @@ func TestCorrespondentMatchingAlgorithm(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAcceptMustNameVersion10(t *testing.T) {
+	tests := []struct {
+		name   string
+		accept string
+		want   int
+	}{
+		{"missing", "", http.StatusNotAcceptable},
+		{"another version", "application/json; version=9", http.StatusNotAcceptable},
+		{"no version", "application/json", http.StatusNotAcceptable},
+		{"version 10", "application/json; version=10", http.StatusOK},
+		{"version 10 among others", "text/html, application/json; version=10", http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := New()
+			defer f.Close()
+			req, err := http.NewRequest(http.MethodGet, f.URL()+"/api/ui_settings/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", token(f))
+			if tc.accept != "" {
+				req.Header.Set("Accept", tc.accept)
+			}
+			resp, err := f.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Fatalf("status %d, want %d", resp.StatusCode, tc.want)
+			}
+		})
+	}
+}
+
+func TestLongTitleAndNameAreRefused(t *testing.T) {
+	long, most := strings.Repeat("ä", 129), strings.Repeat("ä", 128)
+	post := func(t *testing.T, f *Fake, title string) (int, string) {
+		ctype, body := document(t, "a.pdf", map[string]string{"title": title})
+		return call(t, f, http.MethodPost, "/api/documents/post_document/", token(f), ctype, body)
+	}
+	create := func(t *testing.T, f *Fake, name string) (int, string) {
+		body, _ := json.Marshal(map[string]any{"name": name})
+		return call(t, f, http.MethodPost, "/api/correspondents/", token(f), "application/json", bytes.NewReader(body))
+	}
+	tests := []struct {
+		name   string
+		send   func(*testing.T, *Fake, string) (int, string)
+		value  string
+		status int
+		body   string
+	}{
+		{"title over 128", post, long, http.StatusBadRequest, `{"title":["Ensure this field has no more than 128 characters."]}`},
+		{"title of 128", post, most, http.StatusOK, ""},
+		{"name over 128", create, long, http.StatusBadRequest, `{"name":["Ensure this field has no more than 128 characters."]}`},
+		{"name of 128", create, most, http.StatusCreated, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := New()
+			defer f.Close()
+			status, answer := tc.send(t, f, tc.value)
+			if status != tc.status || (tc.body != "" && strings.TrimSpace(answer) != tc.body) {
+				t.Fatalf("got %d %s", status, answer)
+			}
+			if tc.status != http.StatusBadRequest {
+				return
+			}
+			if n := len(f.Documents()) + len(f.Correspondents()); n != 0 {
+				t.Fatalf("%d objects kept", n)
+			}
+		})
+	}
+}
+
+func TestFilingSwitches(t *testing.T) {
+	none := func(*Fake) {}
+	tests := []struct {
+		name          string
+		before, after func(f *Fake)
+		filed         bool
+	}{
+		{"never", (*Fake).NeverFile, none, false},
+		{"never, then resumed", func(f *Fake) { f.NeverFile(); f.ResumeFiling() }, none, true},
+		{"never, resumed after the post", (*Fake).NeverFile, (*Fake).ResumeFiling, true},
+		{"after an hour", func(f *Fake) { f.FileAfter(time.Hour) }, none, false},
+		{"after an hour, then now", func(f *Fake) { f.FileAfter(time.Hour) }, (*Fake).FileNow, true},
+		{"never, then now", (*Fake).NeverFile, (*Fake).FileNow, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := New()
+			defer f.Close()
+			tc.before(f)
+			ctype, body := document(t, "a.pdf", nil)
+			if status, answer := call(t, f, http.MethodPost, "/api/documents/post_document/", token(f), ctype, body); status != http.StatusOK {
+				t.Fatalf("status %d: %s", status, answer)
+			}
+			tc.after(f)
+			_, answer := call(t, f, http.MethodGet, "/api/documents/?original_filename__iexact=a.pdf", token(f), "", nil)
+			if got := strings.Contains(answer, `"count":1`); got != tc.filed {
+				t.Fatalf("found = %v, want %v: %s", got, tc.filed, answer)
+			}
+			if got := f.Documents()[0].Filed; got != tc.filed {
+				t.Fatalf("Filed = %v, want %v", got, tc.filed)
+			}
+		})
+	}
+}
+
+// TestFakeRunsInsideSynctest drives the fake and the real client in one
+// bubble, so filing follows the bubble's clock.
+func TestFakeRunsInsideSynctest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	synctest.Test(t, func(t *testing.T) {
+		f := New()
+		defer f.Close()
+		f.FileAfter(time.Hour)
+		if err := os.WriteFile(path, []byte(f.Token()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := paperless.New(f.URL(), path, f.Client())
+		if _, err := c.Upload(t.Context(), paperless.Upload{FileName: "skra-a-1.pdf"}, strings.NewReader("%PDF-1.4")); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := c.FindByFileName(t.Context(), "skra-a-1.pdf"); err != nil || found {
+			t.Fatalf("before an hour: found %v, %v", found, err)
+		}
+		time.Sleep(time.Hour)
+		id, found, err := c.FindByFileName(t.Context(), "skra-a-1.pdf")
+		if err != nil || !found || id != f.Documents()[0].ID {
+			t.Fatalf("after an hour: %d, %v, %v", id, found, err)
+		}
+	})
 }
