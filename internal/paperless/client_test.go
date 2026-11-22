@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -305,8 +306,20 @@ func kindCases(token string) []kindCase {
 		kindCase{name: "closed port on upload", setup: func(t *testing.T, f *fakepaperless.Fake) *Client {
 			return New(closedPort(t), writeToken(t, "", f.Token()), f.Client())
 		}, call: upload(Upload{FileName: "a.pdf"}), kind: Unreachable},
+		// The fake speaks plain HTTP over an in-memory pipe, so the certificate
+		// case needs a real TLS server whose self-signed certificate the
+		// client's trust store does not hold. Nothing reaches its handler.
 		kindCase{name: "untrusted certificate on upload", setup: func(t *testing.T, f *fakepaperless.Fake) *Client {
-			return New(f.URL(), writeToken(t, "", f.Token()), &http.Client{})
+			reached := false
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+			srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+			t.Cleanup(func() {
+				srv.Close()
+				if reached {
+					t.Error("a request passed the certificate check")
+				}
+			})
+			return New(srv.URL, writeToken(t, "", f.Token()), &http.Client{})
 		}, call: upload(Upload{FileName: "a.pdf"}), kind: Unreachable},
 		kindCase{name: "type that does not exist", setup: switched(func(*fakepaperless.Fake) {}),
 			call: upload(Upload{FileName: "a.pdf", DocumentType: 999999}), kind: BadField, field: "document_type", detail: `Invalid pk "999999" - object does not exist.`},
