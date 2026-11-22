@@ -294,8 +294,8 @@ func TestFeederEmptyBusyAndJam(t *testing.T) {
 	}
 
 	s.SetState("empty", false)
-	if resp := post(t, srv, settings("Feeder", false)); resp.StatusCode != http.StatusConflict {
-		t.Errorf("empty feeder: POST = %d, want 409", resp.StatusCode)
+	if resp := post(t, srv, settings("Feeder", false)); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("empty feeder: POST = %d, want 500, as the Brother answers", resp.StatusCode)
 	}
 	if !strings.Contains(scannerStatus(t, srv), "ScannerAdfEmpty") {
 		t.Error("status lacks ScannerAdfEmpty")

@@ -211,8 +211,11 @@ func (s *Scanner) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 	pages := 1
 	if set.InputSource == "Feeder" {
+		// The Brother answers a feeder job on an empty feeder with 500 and
+		// no body, and says why only in its ScannerStatus (measured
+		// 2026-11-22).
 		if s.adf == adfEmpty {
-			http.Error(w, "feeder empty", http.StatusConflict)
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		pages = s.adfPages

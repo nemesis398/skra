@@ -355,7 +355,9 @@ func (c *Client) Start(ctx context.Context, s Settings) (job string, err error) 
 	}
 	resp.Body.Close()
 	switch code := resp.StatusCode; {
-	case code == http.StatusConflict || code == http.StatusServiceUnavailable:
+	// 409 and 503 are eSCL's refusals; the Brother refuses a feeder job on an
+	// empty feeder with a bare 500. The status says why in each case.
+	case code == http.StatusConflict || code == http.StatusServiceUnavailable || code == http.StatusInternalServerError:
 		return "", c.turnedDown(ctx, code)
 	case code != http.StatusCreated && code != http.StatusOK:
 		return "", fmt.Errorf("escl: ScanJobs answered HTTP %d", code)
@@ -372,7 +374,7 @@ func (c *Client) Start(ctx context.Context, s Settings) (job string, err error) 
 }
 
 // turnedDown reads the scanner's status once to say why it answered a scan
-// with code (409 or 503).
+// with code (409, 500 or 503).
 func (c *Client) turnedDown(ctx context.Context, code int) error {
 	st, err := c.Status(ctx)
 	if err != nil {
