@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"html/template"
 	"io/fs"
 	"net"
@@ -61,6 +62,17 @@ type Server struct {
 	// idle. A scan job holds it while it runs.
 	idleMu sync.Mutex
 	idle   *idleClock
+
+	// plMu guards what the server keeps of Paperless: the lists for the
+	// save row, the scans a wait runs for, and the last sends it filed.
+	plMu    sync.Mutex
+	plLists *paperlessLists
+	waiting map[string]bool
+	filed   []filedSend
+	// waitCtx ends the waits when waitStop is called; waits counts them.
+	waitCtx  context.Context
+	waitStop context.CancelFunc
+	waits    sync.WaitGroup
 }
 
 // New builds a Server that wants token on every write; LoadToken reads it
@@ -85,7 +97,9 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		scanCaps:  map[string]escl.Caps{},
 		now:       time.Now,
 		born:      time.Now(),
+		waiting:   map[string]bool{},
 	}
+	s.waitCtx, s.waitStop = context.WithCancel(context.Background())
 	s.hub = s.newHub()
 	return s
 }

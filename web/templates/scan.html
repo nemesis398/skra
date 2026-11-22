@@ -5,7 +5,7 @@
      row is not swapped by the event stream, so a title being typed stays;
      skra.js shows it while the shown scan has pages. */}}
 {{define "scanpage"}}{{with .Scan}}{{if .Unsaved}}<div id="scan-unsaved"><div class="sec"><b>unsaved</b><span class="rule"></span></div>
-{{range .Unsaved}}<div class="unsaved" data-unsaved="{{.ID}}"><span>An unsaved scan from {{.From}} with {{.Pages}}.</span><span class="btns"><button type="button" class="btn sm" data-scan="continue" data-session="{{.ID}}"><i>&#xF040A;</i>continue</button><button type="button" class="btn sm" data-scan="discard" data-session="{{.ID}}" data-confirm-title="Discard this scan?" data-confirm="The scan and its {{.Pages}} are deleted, not saved." data-confirm-label="discard {{.Pages}}"><i>&#xF01B4;</i>discard</button></span></div>
+{{range .Unsaved}}<div class="unsaved" data-unsaved="{{.ID}}"><span>An unsaved scan from {{.From}} with {{.Pages}}.{{with .Note}} {{.}}{{end}}</span>{{if .Waiting}}<span class="wait">waiting for Paperless</span>{{else}}<span class="btns"><button type="button" class="btn sm" data-scan="continue" data-session="{{.ID}}"><i>&#xF040A;</i>continue</button><button type="button" class="btn sm" data-scan="discard" data-session="{{.ID}}" data-confirm-title="Discard this scan?" data-confirm="The scan and its {{.Pages}} are deleted, not saved." data-confirm-label="discard {{.Pages}}"><i>&#xF01B4;</i>discard</button></span>{{end}}</div>
 {{end}}</div>{{end}}{{end}}<div class="sec"><b>scan</b><span class="rule"></span></div>
 <div class="panel" id="scan">
   <div class="frow"><label class="k" for="scan-scanner">scanner</label><span id="scan-scanners" data-src="/scan/scanners"><span class="wait">looking for scanners</span></span><span class="btns"><button type="button" class="btn sm" data-scan="find"><i>&#xF0450;</i>look again</button></span></div>
@@ -40,7 +40,8 @@
      skra.js shows the one the page started, and forgets it when it is gone.
      Each page is its picture, turned by a class, with its number under it;
      turn and drop show while no scan runs. */}}
-{{define "scan"}}<div id="scans">{{range .}}{{$id := .ID}}{{$running := .Running}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 <div class="strip">{{range .Pages}}<div class="pg"><div class="th"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}" alt="page {{.N}}"></div><div class="pgbar">{{if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="-90" title="Turn page {{.N}} to the left" aria-label="Turn page {{.N}} to the left"><i>&#xF0465;</i></button>{{end}}<span class="n">{{.N}}</span>{{if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="90" title="Turn page {{.N}} to the right" aria-label="Turn page {{.N}} to the right"><i>&#xF0467;</i></button><button type="button" data-scan="drop" data-n="{{.N}}" title="Drop page {{.N}}" aria-label="Drop page {{.N}}"><i>&#xF0156;</i></button>{{end}}</div></div>{{end}}{{if and .Pages (not .Running)}}<button type="button" class="more" data-scan="more"><i>&#xF0415;</i>scan more</button>{{end}}</div>
-</div>{{end}}</div>{{end}}
+</div>{{end}}{{range .Filed}}<div class="filed">In Paperless: {{.Title}} · <a href="{{.URL}}">open</a></div>
+{{end}}</div>{{end}}

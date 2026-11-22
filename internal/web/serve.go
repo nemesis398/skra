@@ -125,6 +125,7 @@ func (s *Server) Serve(ln net.Listener, idle time.Duration) error {
 	}
 	srv := s.httpServer(port)
 	if idle <= 0 {
+		s.resumeSends()
 		return srv.Serve(ln)
 	}
 	c := newIdleClock(idle)
@@ -132,6 +133,7 @@ func (s *Server) Serve(ln net.Listener, idle time.Duration) error {
 	s.idleMu.Lock()
 	s.idle = c
 	s.idleMu.Unlock()
+	s.resumeSends() // after the idle clock, so their waits hold it
 	inner := srv.Handler
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.start()

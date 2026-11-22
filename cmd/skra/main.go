@@ -76,6 +76,9 @@ func run() error {
 		},
 		Scans: scans,
 	}
+	if cfg.Paperless != nil {
+		deps.Paperless = paperless.New(cfg.Paperless.URL, cfg.Paperless.TokenFile, nil)
+	}
 	return web.New(cfg, deps, token).Serve(ln, idleFor(activated, cfg))
 }
 

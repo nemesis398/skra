@@ -156,6 +156,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
 	mux.HandleFunc("POST /scan/{id}/discard", s.discardScan)
+	s.paperlessRoutes(mux)
 }
 
 // listScanners asks for the scanners afresh and remembers them.
@@ -374,7 +375,10 @@ func (s *Server) scanViews() []scanJobView {
 // started.
 func (s *Server) scanFragment() (string, error) {
 	var buf bytes.Buffer
-	err := s.tpl.ExecuteTemplate(&buf, "scan", s.scanViews())
+	err := s.tpl.ExecuteTemplate(&buf, "scan", struct {
+		Jobs  []scanJobView
+		Filed []filedSend
+	}{s.scanViews(), s.filedSends()})
 	return buf.String(), err
 }
 
@@ -731,9 +735,12 @@ type scanPageView struct {
 }
 
 // unsavedView is one scan kept from before: when it began and its pages.
+// Waiting says it is on its way to Paperless, and Note why an earlier send
+// did not end in Paperless.
 type unsavedView struct {
-	ID, From, Pages string
-	Count           int
+	ID, From, Pages, Note string
+	Count                 int
+	Waiting               bool
 }
 
 // scanPage is the Scan tab's own part. It lists the scans that wait to be
@@ -747,8 +754,16 @@ func (s *Server) scanPage() *scanPageView {
 	now := s.now()
 	for _, sess := range s.keptScans() {
 		n := len(sess.PageList())
-		v.Unsaved = append(v.Unsaved, unsavedView{ID: sess.ID, From: scanFrom(sess.Created, now),
-			Pages: plural(n, "page", "pages"), Count: n})
+		u := unsavedView{ID: sess.ID, From: scanFrom(sess.Created, now), Pages: plural(n, "page", "pages"), Count: n}
+		if send, ok := sess.Send(); ok {
+			switch send.State {
+			case scan.Sending, scan.Accepted:
+				u.Waiting = true
+			case scan.Overdue:
+				u.Note = overdueText(send)
+			}
+		}
+		v.Unsaved = append(v.Unsaved, u)
 	}
 	return v
 }
@@ -866,6 +881,11 @@ func (s *Server) claim(w http.ResponseWriter, id string) (sess *scan.Session, re
 	case j.busy:
 		s.scanMu.Unlock()
 		scanReply(w, http.StatusConflict, scanBusyText, "need")
+		return nil, nil, false
+	}
+	if send, ok := sess.Send(); ok && (send.State == scan.Sending || send.State == scan.Accepted) {
+		s.scanMu.Unlock()
+		scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
 		return nil, nil, false
 	}
 	j.busy = true

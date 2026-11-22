@@ -9,6 +9,7 @@ import (
 
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/paperless"
 	"github.com/nemesis398/skra/internal/printer"
 	"github.com/nemesis398/skra/internal/scan"
 	"github.com/nemesis398/skra/internal/store"
@@ -60,6 +61,20 @@ type ScannerClient interface {
 
 var _ ScannerClient = (*escl.Client)(nil)
 
+// Paperless lists the *paperless.Client methods the Scan tab calls, so tests
+// can stand in the fake Paperless or a client of their own.
+type Paperless interface {
+	Account(ctx context.Context) (string, error)
+	DocumentTypes(ctx context.Context) ([]paperless.Item, error)
+	Correspondents(ctx context.Context) ([]paperless.Item, error)
+	CreateCorrespondent(ctx context.Context, name string) (paperless.Item, error)
+	Upload(ctx context.Context, u paperless.Upload, pdf io.Reader) (task string, err error)
+	FindByFileName(ctx context.Context, name string) (id int, found bool, err error)
+	DocumentURL(id int) string
+}
+
+var _ Paperless = (*paperless.Client)(nil)
+
 // Deps are the collaborators the handlers use. Query asks one printer for its
 // live status; it may be nil, and then no printer is ever queried. ReadLog
 // returns the last n lines of the CUPS journal; it may be nil, and then
@@ -73,7 +88,9 @@ var _ ScannerClient = (*escl.Client)(nil)
 // Scanners lists the scanners the Scan tab offers; it may be nil, and then
 // there are none. Scanner makes a client for the scanner at an eSCL root; it
 // may be nil, and then escl.New does. Scans keeps the scans while they are
-// open; it may be nil, and then nothing can be scanned.
+// open; it may be nil, and then nothing can be scanned. Paperless is where a
+// scan may be sent; it is nil when the config names no Paperless, and then
+// the Scan tab offers none.
 type Deps struct {
 	CUPS     CUPS
 	Store    *store.Store
@@ -84,4 +101,6 @@ type Deps struct {
 	Scanners func(ctx context.Context) []escl.Scanner
 	Scanner  func(url string) (ScannerClient, error)
 	Scans    *scan.Store
+
+	Paperless Paperless
 }

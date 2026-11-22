@@ -1,0 +1,10 @@
+{{/* The save row's Paperless part, a request of its own so a Paperless that
+     is slow or away does not hold the Scan tab: where the scan goes, the
+     document types and the correspondents to pick from, and why there are
+     none when Paperless did not answer. */}}
+{{define "paperless"}}<div id="scan-paperless">
+<div class="frow"><span class="k">sends</span><span class="path">→ {{.Host}}{{with .Account}} as {{.}}{{end}}</span></div>
+<div class="frow"><label class="k" for="paperless-type">type</label><select class="f" id="paperless-type" name="document_type"><option value="">let Paperless decide</option>{{range .Types}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></div>
+<div class="frow"><label class="k" for="paperless-correspondent">from</label><input class="f" id="paperless-correspondent" name="correspondent_new" list="paperless-correspondents" autocomplete="off" spellcheck="false"><datalist id="paperless-correspondents">{{range .Correspondents}}<option value="{{.Name}}" data-id="{{.ID}}">{{end}}</datalist></div>
+<div class="scanmsg{{if .Err}} away{{end}}" id="paperless-note"{{if not .Err}} hidden{{end}}>{{.Err}}</div>
+</div>{{end}}
