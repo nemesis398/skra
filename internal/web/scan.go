@@ -528,6 +528,9 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		case s.scanBusy(id):
 			scanReply(w, http.StatusConflict, scanBusyText, "need")
 			return
+		case sending(sess):
+			scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
+			return
 		}
 	}
 	if sess != nil && len(sess.PageList()) == 0 {
@@ -582,9 +585,10 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	jctx, jcancel := context.WithTimeout(context.Background(), scanLimit)
 	j := &scanJob{session: sess, scanner: sc, started: time.Now(), created: created, cancel: jcancel,
 		done: make(chan struct{}), running: true, msg: scanStartingText}
-	// The claim of a save or discard and this one exclude each other, so no
-	// page comes into a session that a save is about to delete. A session
-	// that went in the meantime is checked under the same lock.
+	// The claim of a save, discard or send and this one exclude each other,
+	// so no page comes into a session that a save is about to delete or a
+	// send has locked. A session that went or was sent in the meantime is
+	// checked under the same lock.
 	s.scanMu.Lock()
 	refuse, msg := 0, ""
 	switch old := s.scanJobs[sess.ID]; {
@@ -592,6 +596,8 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		refuse, msg = http.StatusConflict, scanRunningText
 	case old != nil && old.busy:
 		refuse, msg = http.StatusConflict, scanBusyText
+	case !created && sending(sess):
+		refuse, msg = http.StatusConflict, scan.ErrSending.Error()
 	case !created:
 		if _, err := s.deps.Scans.Get(sess.ID); err != nil {
 			refuse, msg = http.StatusNotFound, scanGoneText
@@ -883,7 +889,7 @@ func (s *Server) claim(w http.ResponseWriter, id string) (sess *scan.Session, re
 		scanReply(w, http.StatusConflict, scanBusyText, "need")
 		return nil, nil, false
 	}
-	if send, ok := sess.Send(); ok && (send.State == scan.Sending || send.State == scan.Accepted) {
+	if sending(sess) {
 		s.scanMu.Unlock()
 		scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
 		return nil, nil, false
@@ -903,6 +909,13 @@ func (s *Server) claim(w http.ResponseWriter, id string) (sess *scan.Session, re
 		return nil, nil, false
 	}
 	return sess, release, true
+}
+
+// sending reports whether the scan is on its way to Paperless or accepted
+// there, so its pages must not change.
+func sending(sess *scan.Session) bool {
+	send, ok := sess.Send()
+	return ok && (send.State == scan.Sending || send.State == scan.Accepted)
 }
 
 // findScan finds the session a request names. When it answers false it has

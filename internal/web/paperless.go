@@ -47,11 +47,16 @@ const (
 	overdueFormat    = "Paperless took the file at %s but has not filed it. Look in Paperless before you send it again."
 	sendFailedText   = "Could not send the scan: "
 	sendBrokenText   = "Could not send the scan. Try again."
+	corrInDoubtText  = "Paperless may not have made the correspondent: send again, and skrá looks the name up first."
 	waitingPaperless = "waiting for Paperless"
 )
 
 // errOverdue ends a wait that reached the cap.
 var errOverdue = errors.New("the send is overdue")
+
+// waitEnding, when a test sets it, runs in a wait that went overdue once it
+// recorded that, so the test can send again as the wait ends.
+var waitEnding func()
 
 // paperlessLists is what the save row offers: the account and the lists, as
 // fetched at a time.
@@ -218,7 +223,14 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), paperlessTimeout)
 		item, err := s.deps.Paperless.CreateCorrespondent(ctx, name)
 		cancel()
-		if err != nil {
+		var pe *paperless.Error
+		switch {
+		case errors.As(err, &pe) && pe.Kind == paperless.InDoubt:
+			// Nothing was uploaded, so there is nothing to wait for.
+			s.record(r, "scan.send", "Paperless", detail, errors.New(corrInDoubtText))
+			scanReply(w, http.StatusBadGateway, corrInDoubtText, "away")
+			return
+		case err != nil:
 			s.sendRefused(w, r, err, detail)
 			return
 		}
@@ -356,21 +368,24 @@ func (s *Server) startWait(sess *scan.Session, send scan.Send) {
 	go func() {
 		defer s.waits.Done()
 		defer release()
-		defer func() {
-			s.plMu.Lock()
-			delete(s.waiting, sess.ID)
-			s.plMu.Unlock()
-		}()
 		sw := sendWait{at: send.At, now: s.now, find: func(ctx context.Context) (int, bool, error) {
 			return s.deps.Paperless.FindByFileName(ctx, send.FileName)
 		}}
 		id, err := sw.run(s.waitCtx)
+		// The scan is let go before the send is marked overdue, which frees
+		// it, so a send pressed from then on starts a wait of its own.
+		s.plMu.Lock()
+		delete(s.waiting, sess.ID)
+		s.plMu.Unlock()
 		switch {
 		case err == nil:
 			s.sendFiled(sess, send, id)
 		case s.waitCtx.Err() != nil: // the server stops
 		default:
 			s.sendOverdue(sess, send, err)
+			if waitEnding != nil {
+				waitEnding()
+			}
 		}
 	}()
 }

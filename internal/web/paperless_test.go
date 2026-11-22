@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nemesis398/skra/internal/config"
+	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/paperless"
 	"github.com/nemesis398/skra/internal/paperless/fakepaperless"
 	"github.com/nemesis398/skra/internal/scan"
@@ -249,11 +250,42 @@ func TestSendTwiceUploadsOnce(t *testing.T) {
 	})
 }
 
+// jobScanner is a scanner with a feeder in gray at 100 dpi that counts the
+// jobs it is given and has no paper.
+type jobScanner struct {
+	mu   sync.Mutex
+	jobs int
+}
+
+func (*jobScanner) Capabilities(context.Context) (escl.Caps, error) {
+	return escl.Caps{Sources: []escl.Source{{Name: "Feeder"}}, Colors: []string{"Grayscale8"}, Resolutions: []int{100}}, nil
+}
+func (*jobScanner) Status(context.Context) (escl.Status, error) { return escl.Status{}, nil }
+func (c *jobScanner) Start(context.Context, escl.Settings) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.jobs++
+	return "1", nil
+}
+func (*jobScanner) NextPage(context.Context, string) (io.ReadCloser, error) { return nil, io.EOF }
+func (*jobScanner) Cancel(context.Context, string) error                    { return nil }
+
+func (c *jobScanner) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jobs
+}
+
 func TestWaitingScanIsLocked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFake(t)
 		f.NeverFile()
 		rig := newSendRig(t, f, "", "")
+		sc := &jobScanner{}
+		rig.s.deps.Scanners = func(context.Context) []escl.Scanner {
+			return []escl.Scanner{{Name: fakeScannerName, URL: scannerURL, Declared: true}}
+		}
+		rig.s.deps.Scanner = func(string) (ScannerClient, error) { return sc, nil }
 		sess := addPages(t, rig.scans, scannerURL, 2)
 		if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != http.StatusOK {
 			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
@@ -261,17 +293,26 @@ func TestWaitingScanIsLocked(t *testing.T) {
 		for _, tc := range []struct {
 			name, path string
 			form       url.Values
+			want       string // the answer, when it must be this one
 		}{
-			{"rotate", "/page/1/rotate", url.Values{"by": {"90"}}},
-			{"drop", "/page/1/drop", nil},
-			{"save", "/save", url.Values{"format": {"pdf"}}},
-			{"discard", "/discard", nil},
-			{"send", "/send", url.Values{"title": {"Brief"}}},
+			{"rotate", "/scan/" + sess.ID + "/page/1/rotate", url.Values{"by": {"90"}}, ""},
+			{"drop", "/scan/" + sess.ID + "/page/1/drop", nil, ""},
+			{"save", "/scan/" + sess.ID + "/save", url.Values{"format": {"pdf"}}, ""},
+			{"discard", "/scan/" + sess.ID + "/discard", nil, ""},
+			{"send", "/scan/" + sess.ID + "/send", url.Values{"title": {"Brief"}}, ""},
+			{"scan more", "/scan/start", url.Values{"session": {sess.ID}, "scanner": {scannerURL},
+				"source": {"Feeder"}, "duplex": {"false"}, "color": {"Grayscale8"}, "resolution": {"100"},
+				"size": {"A4"}}, scan.ErrSending.Error()},
 		} {
 			// No t.Run: a synctest bubble allows none.
-			if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+tc.path, tc.form); rec.Code != http.StatusConflict {
+			rec := postTo(rig.s, rig.h, tc.path, tc.form)
+			if rec.Code != http.StatusConflict || (tc.want != "" && rec.Body.String() != tc.want) {
 				t.Errorf("%s: %d %q, want 409", tc.name, rec.Code, rec.Body.String())
 			}
+		}
+		synctest.Wait()
+		if n := sc.count(); n != 0 {
+			t.Errorf("the scanner got %d jobs while the scan waits for Paperless", n)
 		}
 		body := get(rig.h, "/scan").Body.String()
 		if !strings.Contains(body, "waiting for Paperless") || strings.Contains(body, `data-scan="discard" data-session="`+sess.ID+`"`) {
@@ -415,6 +456,75 @@ func TestTokenRefusedDuringWaitStops(t *testing.T) {
 			t.Errorf("events = %+v", ev)
 		}
 	})
+}
+
+// A send pressed as the wait before it goes overdue gets a wait of its own.
+func TestSendAgainAsTheWaitGoesOverdue(t *testing.T) {
+	t.Cleanup(func() { waitEnding = nil })
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		f.NeverFile()
+		rig := newSendRig(t, f, "", "")
+		sess := addPages(t, rig.scans, scannerURL, 2)
+		again := make(chan *httptest.ResponseRecorder, 1)
+		var once sync.Once
+		waitEnding = func() {
+			once.Do(func() {
+				f.ResumeFiling()
+				again <- rig.send(sess.ID, url.Values{"title": {"Brief"}})
+			})
+		}
+		if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != http.StatusOK {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(sendWaitCap + time.Second)
+		synctest.Wait()
+		select {
+		case rec := <-again:
+			if rec.Code != http.StatusOK {
+				t.Fatalf("send again: %d %q", rec.Code, rec.Body.String())
+			}
+		default:
+			t.Fatal("the first wait did not go overdue")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !gone(t, rig.scans, sess.ID) {
+			t.Error("the scan sent again is still kept after Paperless filed it")
+		}
+		if ev := rig.sends(t); len(ev) != 2 || !ev[0].OK || ev[1].OK {
+			t.Errorf("events = %+v", ev)
+		}
+	})
+}
+
+// lostCorrespondent is a Paperless whose answer to a new correspondent is
+// lost on its way back.
+type lostCorrespondent struct{ Paperless }
+
+func (lostCorrespondent) CreateCorrespondent(context.Context, string) (paperless.Item, error) {
+	return paperless.Item{}, &paperless.Error{Kind: paperless.InDoubt}
+}
+
+func TestLostCorrespondentSendsNothing(t *testing.T) {
+	f := newFake(t)
+	rig := newSendRig(t, f, "", "")
+	rig.s.deps.Paperless = lostCorrespondent{rig.s.deps.Paperless}
+	sess := addPages(t, rig.scans, scannerURL, 1)
+	want := "Paperless may not have made the correspondent: send again, and skrá looks the name up first."
+	rec := rig.send(sess.ID, url.Values{"title": {"Brief"}, "correspondent_new": {"Neu GmbH"}})
+	if rec.Code != http.StatusBadGateway || rec.Body.String() != want {
+		t.Fatalf("send: %d %q, want 502 %q", rec.Code, rec.Body.String(), want)
+	}
+	if ev := rig.sends(t); len(ev) != 1 || ev[0].OK || !strings.HasSuffix(ev[0].Detail, ": "+want) {
+		t.Errorf("events = %+v", ev)
+	}
+	if docs := f.Documents(); len(docs) != 0 {
+		t.Errorf("documents = %+v", docs)
+	}
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/rotate", url.Values{"by": {"90"}}); rec.Code != http.StatusOK {
+		t.Errorf("rotate after the lost answer: %d %q", rec.Code, rec.Body.String())
+	}
 }
 
 func TestTwoScansWaitAtOnce(t *testing.T) {
