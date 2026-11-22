@@ -232,3 +232,98 @@ func TestScanFolderPath(t *testing.T) {
 		}
 	}
 }
+
+func TestPaperlessIsOptional(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `{}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Paperless != nil {
+		t.Errorf("Paperless = %+v, want nil", cfg.Paperless)
+	}
+}
+
+func TestPaperlessURLMustBeHTTPS(t *testing.T) {
+	tests := []struct {
+		name    string
+		url     string
+		wantErr bool
+	}{
+		{"http", "http://h", true},
+		{"path", "https://h/x", true},
+		{"user info", "https://u:p@h", true},
+		{"no host", "https://", true},
+		{"query", "https://h?x=1", true},
+		{"fragment", "https://h#f", true},
+		{"bare host", "https://h", false},
+		{"root path", "https://h/", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(writeConfig(t, `{"paperless": {"url": "`+tc.url+`", "token_file": "/t"}}`))
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				if cfg.Paperless == nil || cfg.Paperless.URL != tc.url {
+					t.Errorf("Paperless = %+v", cfg.Paperless)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Load(%q) = nil error", tc.url)
+			}
+			if !strings.Contains(err.Error(), "paperless.url") {
+				t.Errorf("error %q does not name paperless.url", err)
+			}
+		})
+	}
+}
+
+func TestPaperlessTokenFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		file    string
+		want    string
+		wantErr bool
+	}{
+		{"home", "~/t", filepath.Join(os.Getenv("HOME"), "t"), false},
+		{"absolute", "/a/../t", "/t", false},
+		{"relative", "t", "", true},
+		{"empty", "", "", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(writeConfig(t, `{"paperless": {"url": "https://h", "token_file": "`+tc.file+`"}}`))
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "paperless.token_file") {
+					t.Fatalf("err = %v, want one naming paperless.token_file", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Paperless.TokenFile != tc.want {
+				t.Errorf("TokenFile = %q, want %q", cfg.Paperless.TokenFile, tc.want)
+			}
+		})
+	}
+}
+
+func TestPaperlessTokenFileExpandsHome(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `{"paperless": {"url": "https://h", "token_file": "~/t"}}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := filepath.Join(os.Getenv("HOME"), "t"); cfg.Paperless.TokenFile != want {
+		t.Errorf("TokenFile = %q, want %q", cfg.Paperless.TokenFile, want)
+	}
+}
+
+func TestPaperlessUnknownKeyIsAnError(t *testing.T) {
+	_, err := Load(writeConfig(t, `{"paperless": {"url": "https://h", "token_file": "/t", "x": 1}}`))
+	if err == nil {
+		t.Fatal("Load accepted an unknown key inside paperless")
+	}
+}

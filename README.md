@@ -153,6 +153,11 @@ unknown key is an error.
 | `cupsd_conf_managed` | `false` | Set it when `cupsd.conf` is managed elsewhere, and the debug switch turns off. |
 | `scan_folder` | `~/Nextcloud/Documents/Scans` | Where a scan is saved. An absolute path, or one that starts with `~/`. skra creates it on the first save. |
 | `scanners` | none | Scanners to list before the ones the network announces, each as `{"name": "Brother", "url": "http://192.0.2.7/eSCL"}`: a name to show and the `http` or `https` address of its eSCL root. |
+| `paperless` | none | Paperless to send scans to, as `{"url": "https://paperless.example", "token_file": "~/.config/skra/paperless-token"}`. `url` is `https` only. |
+
+The token file holds the Paperless API token and has mode `0600`. Fill it once
+with `install -m 0600 /dev/null ~/.config/skra/paperless-token && rbw get 'Paperless - API token' mboehme > ~/.config/skra/paperless-token`.
+skrá refuses to start when it is missing, empty or open to others.
 
 ## 🧪 The harness
 

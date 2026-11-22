@@ -33,6 +33,9 @@ type Config struct {
 	Scanners []Scanner `json:"scanners"`
 	// ScanFolder is the folder scans are saved to unless Mika picks another.
 	ScanFolder string `json:"scan_folder"`
+	// Paperless is the Paperless-ngx scans are sent to. Nil when the key is
+	// absent.
+	Paperless *Paperless `json:"paperless"`
 
 	// idle is IdleExit as Load parsed it.
 	idle time.Duration
@@ -47,6 +50,13 @@ func (c Config) IdleDuration() time.Duration { return c.idle }
 type Scanner struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
+}
+
+// Paperless is where scans are sent: the https address of a Paperless-ngx and
+// the file that holds its API token.
+type Paperless struct {
+	URL       string `json:"url"`
+	TokenFile string `json:"token_file"`
 }
 
 func defaults() Config {
@@ -93,6 +103,11 @@ func Load(path string) (Config, error) {
 	if cfg.ScanFolder, err = scanFolder(cfg.ScanFolder); err != nil {
 		return Config{}, fmt.Errorf("scan_folder: %w", err)
 	}
+	if cfg.Paperless != nil {
+		if cfg.Paperless.TokenFile, err = tokenFile(cfg.Paperless.TokenFile); err != nil {
+			return Config{}, fmt.Errorf("paperless.token_file: %w", err)
+		}
+	}
 	if err := validate(cfg); err != nil {
 		return Config{}, err
 	}
@@ -118,6 +133,21 @@ func scanFolder(dir string) (string, error) {
 	return filepath.Clean(dir), nil
 }
 
+// tokenFile expands a leading ~/ and requires an absolute path, the way
+// scanFolder does. The path comes back cleaned.
+func tokenFile(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("empty; name the file that holds the Paperless API token")
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		path = filepath.Join(os.Getenv("HOME"), rest)
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%q is not an absolute path; write it as /… or ~/…", path)
+	}
+	return filepath.Clean(path), nil
+}
+
 func validate(cfg Config) error {
 	if err := requireLoopback(cfg.Listen); err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -126,6 +156,37 @@ func validate(cfg Config) error {
 		if err := checkScanner(sc); err != nil {
 			return fmt.Errorf("scanners[%d]: %w", i, err)
 		}
+	}
+	if cfg.Paperless != nil {
+		if err := checkPaperlessURL(cfg.Paperless.URL); err != nil {
+			return fmt.Errorf("paperless.url: %w", err)
+		}
+	}
+	return nil
+}
+
+// checkPaperlessURL accepts an https address with a host and nothing else:
+// no user name or password, no path beyond /, no query and no fragment. The
+// API token goes to this address, so it never travels over plain http.
+func checkPaperlessURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("%q is not an https address", raw)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%q carries a user name", raw)
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("no host in %q", raw)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return fmt.Errorf("%q has a path; give only the host, such as https://paperless.example", raw)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return fmt.Errorf("%q has a query or fragment; give only the host, such as https://paperless.example", raw)
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/paperless"
 	"github.com/nemesis398/skra/internal/printer"
 	"github.com/nemesis398/skra/internal/scan"
 	"github.com/nemesis398/skra/internal/store"
@@ -31,6 +32,11 @@ func run() error {
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
 		return err
+	}
+	if cfg.Paperless != nil {
+		if _, err := paperless.ReadToken(cfg.Paperless.TokenFile); err != nil {
+			return err
+		}
 	}
 	db, err := store.Open(cfg.StateDir)
 	if err != nil {
