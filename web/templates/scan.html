@@ -16,10 +16,13 @@
 <div class="sec"><b>pages</b><span class="rule"></span></div>
 <div id="scan-job"><div class="empty">The pages show here as they come from the scanner.</div></div>
 {{with .Scan}}<div class="panel" id="scan-save" hidden>
-  <div class="frow"><label class="k" for="scan-title">title</label><input class="f" id="scan-title" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="the date and time stand in for an empty title"><span class="hint"></span></div>
-  <div class="frow"><span class="k">format</span><span>{{template "seg" .Format}}</span><span class="hint">PNG and JPEG give a file a page</span></div>
-  <div class="frow"><span class="k">saves</span><span class="path" id="scan-path">{{.Folder}}</span></div>
-  <div class="scanmsg" id="save-note" hidden></div>
+  {{if .Paperless}}<div class="frow" id="scan-dest"><span class="k">save to</span><span>{{template "seg" .Dest}}</span><span class="hint"></span></div>
+  {{end}}<div class="frow"><label class="k" for="scan-title">title</label><input class="f" id="scan-title" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="the date and time stand in for an empty title"><span class="hint"></span></div>
+  {{if gt (len .Folders) 1}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><label class="k" for="scan-folder">folder</label><select class="f" name="folder" id="scan-folder">{{range .Folders}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select><span class="hint"></span></div>
+  {{end}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">format</span><span>{{template "seg" .Format}}</span><span class="hint">PNG and JPEG give a file a page</span></div>
+  <div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">saves</span><span class="path" id="scan-path">{{.Folder}}</span></div>
+  {{if .Paperless}}<div id="scan-paperless-slot" hidden></div>
+  {{end}}<div class="scanmsg" id="save-note" hidden></div>
   <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?"><i>&#xF01B4;</i>discard</button><button type="button" class="btn" data-scan="save"><i>&#xF0193;</i>save</button></div>
 </div>{{end}}{{end}}
 

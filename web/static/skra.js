@@ -741,6 +741,9 @@ document.addEventListener("drop", (e) => {
 // the path the server says a save would write, asked again as the title,
 // the format or the number of pages changes. A scan kept from before is
 // offered above the form; continue shows it, as it is in the scan fragment.
+// With Paperless configured the save row has a switch, Folder or Paperless;
+// the last choice, and the last folder, are kept in localStorage. The Paperless
+// part of the row is fetched the first time Paperless is picked.
 let scanSession = "";
 let scanRunning = false;
 let lastScans = "";
@@ -939,6 +942,7 @@ function showSaveRow() {
   const job = shownJob();
   row.hidden = !job;
   for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld;
+  showSaveLabel();
   const key = job ? `${job.dataset.session} ${job.dataset.pages}` : "";
   if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
   if (key && key !== scanPathFor) {
@@ -950,12 +954,114 @@ function showSaveRow() {
 
 const saveFormat = () => document.querySelector('#scan-save [data-group="format"] button.on')?.dataset.pick ?? "pdf";
 
+// remembered reads and keeps a choice in localStorage, which a browser may
+// refuse; then the choice lasts the page only.
+const remembered = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch (err) {
+    return null;
+  }
+};
+const remember = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {}
+};
+
+let scanDest = "folder"; // "folder" or "paperless"
+let paperlessAsked = false;
+
+// saveFolder is the folder picked, as a field of the name and save requests;
+// there is none with one folder.
+const saveFolder = () => $("scan-folder")?.value;
+
+// correspondentFields is the correspondent as the send takes it: the id of
+// the list entry the typed text names, trimmed and ignoring case, or else
+// the typed text as a new name.
+function correspondentFields() {
+  const typed = $("paperless-correspondent")?.value.trim() ?? "";
+  if (!typed) return {};
+  const key = typed.toLowerCase();
+  const hit = [...document.querySelectorAll("#paperless-correspondents option")].find((o) => o.value.trim().toLowerCase() === key);
+  return hit ? { correspondent: hit.dataset.id } : { correspondent_new: typed };
+}
+
+// showNewMark says "new" beside the correspondent field while the typed
+// name is one Paperless does not have.
+function showNewMark() {
+  const mark = $("paperless-new");
+  if (mark) mark.hidden = !("correspondent_new" in correspondentFields());
+}
+
+// showSaveLabel names the save button for where the scan goes.
+function showSaveLabel() {
+  const b = scanButton("save");
+  if (!b) return;
+  const n = Number(shownJob()?.dataset.pages ?? 0);
+  b.lastChild.textContent = scanDest === "paperless" ? `send ${n} ${n === 1 ? "page" : "pages"}` : "save";
+}
+
+// loadPaperless puts the Paperless part into the save row, once per page
+// load; Paperless that gave no lists, or skrá that did not answer, is asked
+// again the next time Paperless is picked.
+async function loadPaperless() {
+  const slot = $("scan-paperless-slot");
+  if (!slot || paperlessAsked) return;
+  paperlessAsked = true;
+  const wait = document.createElement("div");
+  wait.className = "wait";
+  wait.textContent = "asking Paperless for its lists";
+  slot.replaceChildren(wait);
+  try {
+    const res = await fetch("/scan/paperless", { cache: "no-store" });
+    const text = await res.text();
+    if (!res.ok) {
+      paperlessAsked = false;
+      slot.replaceChildren();
+      scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+      return;
+    }
+    slot.innerHTML = text;
+    if (!$("paperless-note").hidden) paperlessAsked = false;
+    showNewMark();
+  } catch (err) {
+    paperlessAsked = false;
+    slot.replaceChildren();
+    scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  }
+}
+
+// pickDest shows the Folder or the Paperless half of the save row.
+function pickDest(dest) {
+  scanDest = dest;
+  remember("skra.scan.dest", dest);
+  for (const x of document.querySelectorAll("#scan-dest [data-pick]")) {
+    x.classList.toggle("on", x.dataset.pick === dest);
+    x.setAttribute("aria-pressed", String(x.dataset.pick === dest));
+  }
+  for (const row of document.querySelectorAll('#scan-save [data-dest="folder"]')) row.hidden = dest === "paperless";
+  $("scan-paperless-slot").hidden = dest !== "paperless";
+  showSaveLabel();
+  if (dest === "paperless") loadPaperless();
+  else showScanPath();
+}
+
+// The last choices come back with the page.
+{
+  const folder = $("scan-folder");
+  const was = remembered("skra.scan.folder");
+  if (folder && was && [...folder.options].some((o) => o.value === was)) folder.value = was;
+  if ($("scan-dest") && remembered("skra.scan.dest") === "paperless") pickDest("paperless");
+}
+
 // showScanPath asks the server for the path a save would write now.
 async function showScanPath() {
   const job = shownJob();
-  if (!job) return;
+  if (!job || scanDest === "paperless") return;
   const mine = ++scanPathAsked;
   const q = new URLSearchParams({ title: $("scan-title").value, format: saveFormat() });
+  if (saveFolder()) q.set("folder", saveFolder());
   try {
     const res = await fetch(`/scan/${encodeURIComponent(job.dataset.session)}/name?${q}`, { cache: "no-store" });
     const text = await res.text();
@@ -967,21 +1073,38 @@ async function showScanPath() {
   }
 }
 
+// saveScan saves the shown scan into the folder, or sends it to Paperless.
+// A 200 or a 202 forgets it: a send answered 202 is in Paperless's hands and
+// the server waits for it.
 async function saveScan(b) {
   const id = scanSession;
   if (!id) return;
+  const paperless = scanDest === "paperless";
+  const form = new URLSearchParams({ title: $("scan-title").value });
+  if (paperless) {
+    form.set("document_type", $("paperless-type")?.value ?? "");
+    for (const [k, v] of Object.entries(correspondentFields())) form.set(k, v);
+  } else {
+    form.set("format", saveFormat());
+    if (saveFolder()) form.set("folder", saveFolder());
+  }
   scanHeld = true;
   showScanButtons();
   try {
-    const res = await post(`/scan/${encodeURIComponent(id)}/save`, new URLSearchParams({ title: $("scan-title").value, format: saveFormat() }));
+    const res = await post(`/scan/${encodeURIComponent(id)}/${paperless ? "send" : "save"}`, form);
     const text = (await res.text()).trim();
+    const cls = res.headers.get("X-Skra-Class") ?? "bad";
     if (!res.ok) {
-      scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+      scanNote(text || `skrá answered ${res.status}.`, cls, "save-note");
       return;
     }
     $("scan-title").value = "";
+    if (paperless) {
+      for (const el of [$("paperless-type"), $("paperless-correspondent")]) if (el) el.value = "";
+      showNewMark();
+    }
     if (scanSession === id) forgetScan();
-    scanNote(text, ""); // the save row went with the scan
+    scanNote(text, paperless ? res.headers.get("X-Skra-Class") ?? "" : ""); // the save row went with the scan
   } catch (err) {
     say("Could not reach skrá. Is it still running?", true);
   } finally {
@@ -1064,7 +1187,8 @@ document.addEventListener("click", (e) => {
       x.classList.toggle("on", x === pick);
       x.setAttribute("aria-pressed", String(x === pick));
     }
-    if (pick.closest("#scan-save")) showScanPath();
+    if (pick.closest("#scan-dest")) pickDest(pick.dataset.pick);
+    else if (pick.closest("#scan-save")) showScanPath();
     return;
   }
   const b = e.target.closest("button[data-scan]");
@@ -1081,9 +1205,14 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("change", (e) => {
   if (e.target.id === "scan-scanner") loadScanForm();
+  if (e.target.id === "scan-folder") {
+    remember("skra.scan.folder", e.target.value);
+    showScanPath();
+  }
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "scan-title") showScanPath();
+  if (e.target.id === "paperless-correspondent") showNewMark();
 });
 document.addEventListener("keydown", (e) => {
   if (e.target.id === "scan-title" && e.key === "Enter" && !scanButton("save").disabled) saveScan(scanButton("save"));

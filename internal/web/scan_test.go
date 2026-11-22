@@ -1312,3 +1312,86 @@ func TestNameFollowsTheFolder(t *testing.T) {
 		t.Errorf("the page's folders: %+v", v.Folders)
 	}
 }
+
+func TestSaveRowSwitch(t *testing.T) {
+	f := newFake(t)
+	f.AddDocumentType("Official notice")
+	with := get(newSendRig(t, f, "", "").h, "/scan").Body.String()
+	for _, want := range []string{`data-group="dest"`, `data-pick="folder" aria-pressed="true">Folder</button>`,
+		`data-pick="paperless" aria-pressed="false">Paperless</button>`, `id="scan-paperless-slot"`} {
+		if !strings.Contains(with, want) {
+			t.Errorf("with Paperless the scan page lacks %q", want)
+		}
+	}
+	rig := newScanRig(t, 1, nil)
+	without := get(rig.h, "/scan").Body.String()
+	for _, not := range []string{`data-group="dest"`, "Folder", "Paperless", "scan-paperless-slot", "data-dest"} {
+		if strings.Contains(without, not) {
+			t.Errorf("without Paperless the scan page has %q", not)
+		}
+	}
+}
+
+func TestSaveRowFolderSelect(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		folders []config.Folder
+		want    []string
+		not     []string
+	}{
+		{"two folders", []config.Folder{{Name: "Scans", Path: "/srv/scans"}, {Name: "Haushalt", Path: "/srv/haushalt"}},
+			[]string{`<select class="f" name="folder" id="scan-folder">`, `<option value="Scans">Scans</option>`,
+				`<option value="Haushalt">Haushalt</option>`}, nil},
+		{"one folder", []config.Folder{{Name: "Scans", Path: "/srv/scans"}}, nil, []string{"<select", `name="folder"`, "scan-folder"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newScanRig(t, 1, nil)
+			rig.s.cfg.ScanFolders = tc.folders
+			body := get(rig.h, "/scan").Body.String()
+			body = body[strings.Index(body, `id="scan-save"`):]
+			body = body[:strings.Index(body, `data-scan="save"`)]
+			for _, want := range tc.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("the save row lacks %q", want)
+				}
+			}
+			for _, not := range tc.not {
+				if strings.Contains(body, not) {
+					t.Errorf("the save row has %q", not)
+				}
+			}
+		})
+	}
+}
+
+func TestPaperlessPartFields(t *testing.T) {
+	f := newFake(t)
+	f.AddDocumentType("Official notice")
+	f.AddCorrespondent("IKK classic")
+	rig := newSendRig(t, f, "", "")
+	rec := get(rig.h, "/scan/paperless")
+	if rec.Code != 200 {
+		t.Fatalf("GET /scan/paperless: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	// The title is the Scan tab's #scan-title, shared with the folder half,
+	// so the part has no title field of its own.
+	for _, want := range []string{
+		`<select class="f" id="paperless-type" name="document_type"><option value="">let Paperless decide</option><option value="`,
+		`>Official notice</option>`,
+		`list="paperless-correspondents"`, `<datalist id="paperless-correspondents">`,
+		`<option value="IKK classic" data-id="`,
+		`→ 127.0.0.1:1 as mboehme`,
+		`id="paperless-new" hidden>new</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Paperless part lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `name="title"`) {
+		t.Errorf("the Paperless part has a title field of its own")
+	}
+	if page := get(rig.h, "/scan").Body.String(); !strings.Contains(page, `id="scan-title"`) {
+		t.Errorf("the scan page has no #scan-title for the Paperless title")
+	}
+}

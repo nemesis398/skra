@@ -740,6 +740,10 @@ type scanPageView struct {
 	Folders []folderView
 	Format  segView
 	Unsaved []unsavedView
+	// Paperless says Paperless is configured: the save row then has the
+	// switch between the folder and Paperless, which Dest is.
+	Paperless bool
+	Dest      segView
 }
 
 // folderView is one scan folder to pick: its name and its path with ~ for the
@@ -761,6 +765,10 @@ type unsavedView struct {
 func (s *Server) scanPage() *scanPageView {
 	v := &scanPageView{
 		Format: segFirst("format", slices.Clone(saveFormats), "pdf"),
+	}
+	if s.deps.Paperless != nil {
+		v.Paperless = true
+		v.Dest = segFirst("dest", []choice{{Value: "folder", Label: "Folder"}, {Value: "paperless", Label: "Paperless"}}, "folder")
 	}
 	for _, f := range s.folders() {
 		v.Folders = append(v.Folders, folderView{Name: f.Name, Path: homeShort(f.Path) + "/"})
