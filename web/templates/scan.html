@@ -3,7 +3,8 @@
      pages of the scan come with the event stream's scan fragment. Scans
      kept from before are offered first, to continue or discard. The save
      row is not swapped by the event stream, so a title being typed stays;
-     skra.js shows it while the shown scan has pages. */}}
+     skra.js shows it while the shown scan has pages. Above it, with
+     Paperless, skra.js draws the fragment's lines of the filed sends. */}}
 {{define "scanpage"}}{{with .Scan}}{{if .Unsaved}}<div id="scan-unsaved"><div class="sec"><b>unsaved</b><span class="rule"></span></div>
 {{range .Unsaved}}<div class="unsaved" data-unsaved="{{.ID}}"><span>An unsaved scan from {{.From}} with {{.Pages}}.{{with .Note}} {{.}}{{end}}</span>{{if .Waiting}}<span class="wait">waiting for Paperless</span>{{else}}<span class="btns"><button type="button" class="btn sm" data-scan="continue" data-session="{{.ID}}"><i>&#xF040A;</i>continue</button><button type="button" class="btn sm" data-scan="discard" data-session="{{.ID}}" data-confirm-title="Discard this scan?" data-confirm="The scan and its {{.Pages}} are deleted, not saved." data-confirm-label="discard {{.Pages}}"><i>&#xF01B4;</i>discard</button></span>{{end}}</div>
 {{end}}</div>{{end}}{{end}}<div class="sec"><b>scan</b><span class="rule"></span></div>
@@ -15,7 +16,8 @@
 </div>
 <div class="sec"><b>pages</b><span class="rule"></span></div>
 <div id="scan-job"><div class="empty">The pages show here as they come from the scanner.</div></div>
-{{with .Scan}}<div class="panel" id="scan-save" hidden>
+{{with .Scan}}{{if .Paperless}}<div id="scan-filed" hidden></div>
+{{end}}<div class="panel" id="scan-save" hidden>
   {{if .Paperless}}<div class="frow" id="scan-dest"><span class="k">save to</span><span>{{template "seg" .Dest}}</span><span class="hint"></span></div>
   {{end}}<div class="frow"><label class="k" for="scan-title">title</label><input class="f" id="scan-title" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="the date and time stand in for an empty title"><span class="hint"></span></div>
   {{if gt (len .Folders) 1}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><label class="k" for="scan-folder">folder</label><select class="f" name="folder" id="scan-folder">{{range .Folders}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select><span class="hint"></span></div>

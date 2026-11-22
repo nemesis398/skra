@@ -371,9 +371,33 @@ func TestScanFoldersList(t *testing.T) {
 	}
 }
 
+// encoding/json matches a key ignoring case, so the check of which key the
+// file names does too.
+func TestScanFoldersKeyIgnoresCase(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{name: "Scan_Folders", body: `{"Scan_Folders":[{"name":"A","path":"/a"},{"name":"B","path":"/b"}]}`},
+		{name: "SCAN_FOLDERS", body: `{"SCAN_FOLDERS":[{"name":"A","path":"/a"},{"name":"B","path":"/b"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(writeConfig(t, tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []Folder{{Name: "A", Path: "/a"}, {Name: "B", Path: "/b"}}
+			if len(cfg.ScanFolders) != 2 || cfg.ScanFolders[0] != want[0] || cfg.ScanFolders[1] != want[1] || cfg.ScanFolder != "/a" {
+				t.Errorf("ScanFolders = %+v, ScanFolder = %q; want %+v", cfg.ScanFolders, cfg.ScanFolder, want)
+			}
+		})
+	}
+}
+
 func TestScanFoldersRefused(t *testing.T) {
 	for _, c := range []struct{ name, body string }{
 		{"both keys", `{"scan_folder":"/x","scan_folders":[{"name":"A","path":"/a"}]}`},
+		{"both keys in another case", `{"SCAN_FOLDER":"/x","Scan_Folders":[{"name":"A","path":"/a"}]}`},
+		{"the list in another case", `{"scan_folder":"/x","Scan_Folders":[{"name":"A","path":"/a"}]}`},
+		{"the folder in another case", `{"SCAN_FOLDER":"/x","scan_folders":[{"name":"A","path":"/a"}]}`},
+		{"empty list in another case", `{"Scan_Folders":[]}`},
 		{"empty list", `{"scan_folders":[]}`},
 		{"null", `{"scan_folders":null}`},
 		{"empty name", `{"scan_folders":[{"name":"","path":"/a"}]}`},

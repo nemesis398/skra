@@ -172,6 +172,10 @@ select.f option { background:var(--mantle); color:var(--text); }
 #scan-save { margin-top:0.923rem; }
 #scan-save .path { grid-column:2 / 4; overflow-wrap:anywhere; }
 #paperless-new { color:var(--peach); }
+/* the sends Paperless filed, newest first, each linked to its document */
+.filed { margin:0.462rem 1.231rem 0; background:var(--mantle); padding:0.385rem 0.923rem 0.385rem 1.538rem; color:var(--sub0); }
+.filed a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); }
+.filed a:hover { text-decoration-color:var(--accent); }
 .unsaved { margin:0.462rem 1.231rem 0; background:var(--mantle); padding:0.385rem 0.923rem 0.385rem 1.538rem;
   display:flex; justify-content:space-between; align-items:center; gap:0.923rem; min-height:2.462rem; }
 .unsaved .btns { display:flex; gap:2px; }

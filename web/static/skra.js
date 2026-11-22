@@ -909,6 +909,7 @@ function scanEvent(html) {
 function showScans(fresh = false) {
   const t = document.createElement("template");
   t.innerHTML = lastScans;
+  showFiled(t.content);
   const jobs = [...t.content.querySelectorAll(".scanjob")];
   if (!scanSession) scanSession = jobs.findLast((j) => j.dataset.running === "true")?.dataset.session ?? "";
   const mine = jobs.find((j) => j.dataset.session === scanSession);
@@ -924,6 +925,17 @@ function showScans(fresh = false) {
   scanRunning = mine.dataset.running === "true";
   if (mine.dataset.gone === "true") scanSession = "";
   showScanButtons();
+}
+
+// showFiled draws the fragment's lines of the sends Paperless filed into
+// their slot, which the Scan tab has only with Paperless. A filed scan is
+// gone from the fragment, so its line must not wait for the shown scan.
+function showFiled(frag) {
+  const slot = $("scan-filed");
+  if (!slot) return;
+  const lines = [...frag.querySelectorAll(".filed")];
+  slot.replaceChildren(...lines);
+  slot.hidden = !lines.length;
 }
 
 // forgetScan clears the strip once the shown scan is saved or discarded.

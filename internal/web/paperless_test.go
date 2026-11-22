@@ -241,7 +241,7 @@ func TestSendTwiceUploadsOnce(t *testing.T) {
 		if !(codes[0] == http.StatusOK) != (codes[1] == http.StatusOK) || other.Code != http.StatusConflict {
 			t.Fatalf("codes = %v", codes)
 		}
-		if body := other.Body.String(); body != scanBusyText && body != scan.ErrSending.Error() {
+		if body := other.Body.String(); body != scan.ErrSending.Error() {
 			t.Errorf("the second answer is %q", body)
 		}
 		if docs := f.Documents(); len(docs) != 1 {
@@ -739,4 +739,77 @@ func TestTokenNeverLeaves(t *testing.T) {
 			t.Error("no events were recorded")
 		}
 	})
+}
+
+// The Scan tab has a slot of its own for the sends Paperless filed, and the
+// scan fragment brings the line of a filed send, linked to its document.
+func TestFiledLineShowsInTheScanTab(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		rig := newSendRig(t, f, "", "")
+		if body := get(rig.h, "/scan").Body.String(); !strings.Contains(body, `id="scan-filed"`) {
+			t.Errorf("the scan tab has no slot for the filed sends:\n%s", body)
+		}
+		sess := addPages(t, rig.scans, scannerURL, 1)
+		if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != http.StatusOK {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		docs := f.Documents()
+		if len(docs) != 1 {
+			t.Fatalf("documents = %+v", docs)
+		}
+		frag, err := rig.s.scanFragment()
+		want := `<div class="filed">In Paperless: Brief · <a href="` + f.URL() + "/documents/" + strconv.Itoa(docs[0].ID) + `/details">open</a></div>`
+		if err != nil || !strings.Contains(frag, want) {
+			t.Errorf("scan fragment (%v) lacks %s:\n%s", err, want, frag)
+		}
+	})
+	t.Run("no paperless", func(t *testing.T) {
+		rig := newScanRig(t, 1, nil)
+		if body := get(rig.h, "/scan").Body.String(); strings.Contains(body, "scan-filed") {
+			t.Errorf("the scan tab without Paperless has the slot:\n%s", body)
+		}
+	})
+}
+
+// A send left waiting when paperless was taken out of the config has no wait
+// to run, so the start marks it overdue, and the scan can be saved.
+func TestNoPaperlessFreesAWaitingScan(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		accept bool
+	}{
+		{name: "sending"},
+		{name: "accepted", accept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, _ := newSaveRig(t, nil)
+			sess := rig.session(t, 2)
+			if _, err := sess.BeginSend("Brief", 0, 0, saveDay); err != nil {
+				t.Fatal(err)
+			}
+			if tc.accept {
+				if err := sess.Accept("task"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ln := &testListener{done: make(chan struct{})}
+			done := make(chan error, 1)
+			go func() { done <- rig.s.Serve(ln, 0) }()
+			ln.Close()
+			<-done
+			if stateOf(sess) != scan.Overdue {
+				t.Errorf("state after start = %q, want overdue", stateOf(sess))
+			}
+			if body := get(rig.h, "/scan").Body.String(); !strings.Contains(body, "Paperless took the file at") {
+				t.Errorf("the kept list lacks the overdue note:\n%s", body)
+			}
+			rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}})
+			if rec.Code != http.StatusOK {
+				t.Errorf("save: %d %q", rec.Code, rec.Body.String())
+			}
+		})
+	}
 }

@@ -130,8 +130,9 @@ func scanErrText(err error) (msg, class string) {
 // scanJob is the last scan of one session. Only one runs per session; the
 // fields below done change with s.scanMu held. created says the job's start
 // made the session; such a session is discarded again when the job took no
-// page, and gone says that happened. busy says a save, discard, turn or drop
-// holds the session, and no scan may start into it meanwhile.
+// page, and gone says that happened. busy says a save, discard, turn, drop
+// or send holds the session, and no scan may start into it meanwhile;
+// sendHeld says the one that holds it is a send.
 type scanJob struct {
 	session *scan.Session
 	scanner escl.Scanner
@@ -143,6 +144,7 @@ type scanJob struct {
 	running    bool
 	gone       bool
 	busy       bool
+	sendHeld   bool
 	msg, class string
 }
 
@@ -893,12 +895,28 @@ func (s *Server) forget(id string) {
 // that one page, and one another request holds; a start refuses a held one
 // in turn. When it answers false it has answered the request.
 func (s *Server) claim(w http.ResponseWriter, id string) (sess *scan.Session, release func(), ok bool) {
+	return s.claimFor(w, id, false)
+}
+
+// claimSend is claim for a send. While it holds the session, as during the
+// upload, a second send is told that the scan is on its way to Paperless.
+func (s *Server) claimSend(w http.ResponseWriter, id string) (sess *scan.Session, release func(), ok bool) {
+	return s.claimFor(w, id, true)
+}
+
+func (s *Server) claimFor(w http.ResponseWriter, id string, send bool) (sess *scan.Session, release func(), ok bool) {
 	if sess, ok = s.findScan(w, id); !ok {
 		return nil, nil, false
 	}
 	s.scanMu.Lock()
 	j := s.jobOf(sess)
+	// The send is tested first, so a second send is told the scan is on its
+	// way, not that it is being saved.
 	switch {
+	case sending(sess) || j.sendHeld:
+		s.scanMu.Unlock()
+		scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
+		return nil, nil, false
 	case j.running:
 		s.scanMu.Unlock()
 		scanReply(w, http.StatusConflict, scanRunningText, "need")
@@ -908,16 +926,11 @@ func (s *Server) claim(w http.ResponseWriter, id string) (sess *scan.Session, re
 		scanReply(w, http.StatusConflict, scanBusyText, "need")
 		return nil, nil, false
 	}
-	if sending(sess) {
-		s.scanMu.Unlock()
-		scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
-		return nil, nil, false
-	}
-	j.busy = true
+	j.busy, j.sendHeld = true, send
 	s.scanMu.Unlock()
 	release = func() {
 		s.scanMu.Lock()
-		j.busy = false
+		j.busy, j.sendHeld = false, false
 		s.scanMu.Unlock()
 	}
 	// The one that held it before may have saved or discarded it.

@@ -162,14 +162,18 @@ func Load(path string) (Config, error) {
 // scanFolders checks and expands scan_folder or scan_folders, which a file
 // may not both hold, and leaves cfg.ScanFolders with at least one folder and
 // cfg.ScanFolder at the first. data is the file, read again only to see
-// which of the two keys it names: the default scan_folder is no key.
+// which of the two keys it names: the default scan_folder is no key. The
+// keys are matched ignoring case, as encoding/json matches them.
 func scanFolders(cfg *Config, data []byte) error {
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(data, &keys); err != nil {
 		return fmt.Errorf("parse config: %w", err)
 	}
-	_, hasOne := keys["scan_folder"]
-	_, hasList := keys["scan_folders"]
+	hasOne, hasList := false, false
+	for k := range keys {
+		hasOne = hasOne || strings.EqualFold(k, "scan_folder")
+		hasList = hasList || strings.EqualFold(k, "scan_folders")
+	}
 	if !hasList {
 		dir, err := scanFolder(cfg.ScanFolder)
 		if err != nil {

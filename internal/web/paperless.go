@@ -197,7 +197,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	sess, unclaim, ok := s.claim(w, r.PathValue("id"))
+	sess, unclaim, ok := s.claimSend(w, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -436,9 +436,11 @@ func (s *Server) recordWait(target, detail string, err error) {
 }
 
 // resumeSends starts the wait of every kept scan whose send is on its way
-// or accepted, as one that an earlier process left.
+// or accepted, as one that an earlier process left. Without Paperless in the
+// config no wait can run, so such a send is marked overdue instead, which
+// frees the scan to be saved or discarded.
 func (s *Server) resumeSends() {
-	if s.deps.Paperless == nil || s.deps.Scans == nil {
+	if s.deps.Scans == nil {
 		return
 	}
 	list, err := s.deps.Scans.List()
@@ -448,6 +450,12 @@ func (s *Server) resumeSends() {
 	}
 	for _, sess := range list {
 		if send, ok := sess.Send(); ok && (send.State == scan.Sending || send.State == scan.Accepted) {
+			if s.deps.Paperless == nil {
+				if err := sess.Overdue(); err != nil {
+					log.Printf("skra: marking the send of scan %s overdue: %v", sess.ID, err)
+				}
+				continue
+			}
 			s.adopt(sess)
 			s.startWait(sess, send)
 		}
