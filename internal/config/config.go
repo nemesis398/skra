@@ -31,8 +31,14 @@ type Config struct {
 	// Scanners are scanners Mika names by hand, listed before the ones the
 	// network announces.
 	Scanners []Scanner `json:"scanners"`
-	// ScanFolder is the folder scans are saved to unless Mika picks another.
+	// ScanFolder is the folder scans are saved to unless Mika picks another:
+	// the old single-folder key. After Load it holds the first folder of
+	// ScanFolders.
 	ScanFolder string `json:"scan_folder"`
+	// ScanFolders are the folders a scan can be saved to, picked by name; the
+	// first is the default. Load never leaves it empty: without the key it is
+	// one folder "Scans" at ScanFolder.
+	ScanFolders []Folder `json:"scan_folders"`
 	// Paperless is the Paperless-ngx scans are sent to. Nil when the key is
 	// absent.
 	Paperless *Paperless `json:"paperless"`
@@ -52,6 +58,38 @@ type Scanner struct {
 	URL  string `json:"url"`
 }
 
+// Folder is a folder scans can be saved to: the name the page shows and its
+// absolute path.
+type Folder struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// defaultFolderName names the one folder of a config without scan_folders.
+const defaultFolderName = "Scans"
+
+// Folder returns the scan folder with that name, or the first one for an
+// empty name. A Config that did not come from Load and has only ScanFolder
+// has that one folder, named Scans.
+func (c Config) Folder(name string) (Folder, bool) {
+	folders := c.ScanFolders
+	if len(folders) == 0 && c.ScanFolder != "" {
+		folders = []Folder{{Name: defaultFolderName, Path: c.ScanFolder}}
+	}
+	if len(folders) == 0 {
+		return Folder{}, false
+	}
+	if name == "" {
+		return folders[0], true
+	}
+	for _, f := range folders {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return Folder{}, false
+}
+
 // Paperless is where scans are sent: the https address of a Paperless-ngx and
 // the file that holds its API token.
 type Paperless struct {
@@ -60,14 +98,16 @@ type Paperless struct {
 }
 
 func defaults() Config {
+	scans := filepath.Join(os.Getenv("HOME"), "Nextcloud", "Documents", "Scans")
 	return Config{
-		Listen:     "127.0.0.1:7631",
-		CUPSSocket: "/run/cups/cups.sock",
-		User:       os.Getenv("USER"),
-		StateDir:   filepath.Join(os.Getenv("HOME"), ".local", "state", "skra"),
-		IdleExit:   "5m",
-		idle:       5 * time.Minute,
-		ScanFolder: filepath.Join(os.Getenv("HOME"), "Nextcloud", "Documents", "Scans"),
+		Listen:      "127.0.0.1:7631",
+		CUPSSocket:  "/run/cups/cups.sock",
+		User:        os.Getenv("USER"),
+		StateDir:    filepath.Join(os.Getenv("HOME"), ".local", "state", "skra"),
+		IdleExit:    "5m",
+		idle:        5 * time.Minute,
+		ScanFolder:  scans,
+		ScanFolders: []Folder{{Name: defaultFolderName, Path: scans}},
 	}
 }
 
@@ -84,8 +124,10 @@ func DefaultPath() string {
 // Load reads path over the defaults. A missing file gives the defaults. An
 // unknown key, a listen address on another host than 127.0.0.1 or localhost
 // or without a port from 1 to 65535, an idle_exit that is not a duration, a
-// scanner without a name or without a plain http or https URL, or a
-// scan_folder that is empty or neither absolute nor under ~/ is an error.
+// scanner without a name or without a plain http or https URL, a scan_folder
+// that is empty or neither absolute nor under ~/, or a scan_folders list that
+// is empty, holds such a path, a folder without a name or one name twice, or
+// comes with scan_folder, is an error.
 func Load(path string) (Config, error) {
 	cfg := defaults()
 	data, err := os.ReadFile(path)
@@ -100,8 +142,8 @@ func Load(path string) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	if cfg.ScanFolder, err = scanFolder(cfg.ScanFolder); err != nil {
-		return Config{}, fmt.Errorf("scan_folder: %w", err)
+	if err := scanFolders(&cfg, data); err != nil {
+		return Config{}, err
 	}
 	if cfg.Paperless != nil {
 		if cfg.Paperless.TokenFile, err = tokenFile(cfg.Paperless.TokenFile); err != nil {
@@ -115,6 +157,51 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("idle_exit: %w", err)
 	}
 	return cfg, nil
+}
+
+// scanFolders checks and expands scan_folder or scan_folders, which a file
+// may not both hold, and leaves cfg.ScanFolders with at least one folder and
+// cfg.ScanFolder at the first. data is the file, read again only to see
+// which of the two keys it names: the default scan_folder is no key.
+func scanFolders(cfg *Config, data []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	_, hasOne := keys["scan_folder"]
+	_, hasList := keys["scan_folders"]
+	if !hasList {
+		dir, err := scanFolder(cfg.ScanFolder)
+		if err != nil {
+			return fmt.Errorf("scan_folder: %w", err)
+		}
+		cfg.ScanFolder = dir
+		cfg.ScanFolders = []Folder{{Name: defaultFolderName, Path: dir}}
+		return nil
+	}
+	if hasOne {
+		return errors.New("scan_folders: the config holds scan_folder as well; list that folder in scan_folders and drop scan_folder")
+	}
+	if len(cfg.ScanFolders) == 0 {
+		return errors.New("scan_folders: empty; list at least one folder, such as {\"name\":\"Scans\",\"path\":\"~/Nextcloud/Documents/Scans\"}")
+	}
+	seen := make(map[string]bool, len(cfg.ScanFolders))
+	for i, f := range cfg.ScanFolders {
+		if strings.TrimSpace(f.Name) == "" {
+			return fmt.Errorf("scan_folders[%d]: no name", i)
+		}
+		if seen[f.Name] {
+			return fmt.Errorf("scan_folders[%d]: the name %q comes twice", i, f.Name)
+		}
+		seen[f.Name] = true
+		dir, err := scanFolder(f.Path)
+		if err != nil {
+			return fmt.Errorf("scan_folders[%d] (%s): %w", i, f.Name, err)
+		}
+		cfg.ScanFolders[i].Path = dir
+	}
+	cfg.ScanFolder = cfg.ScanFolders[0].Path
+	return nil
 }
 
 // scanFolder turns a leading ~/ into the home directory and requires an

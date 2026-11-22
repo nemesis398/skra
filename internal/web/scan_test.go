@@ -1229,3 +1229,86 @@ func TestAGoneScanSaysSo(t *testing.T) {
 		t.Errorf("a gone scan ends with %q in %q", msg, class)
 	}
 }
+
+// twoFolders gives the save rig two scan folders, First and Second, each a
+// directory of its own that does not exist yet.
+func twoFolders(t *testing.T, rig *scanRig) (first, second string) {
+	t.Helper()
+	base := t.TempDir()
+	first, second = filepath.Join(base, "first"), filepath.Join(base, "second")
+	rig.s.cfg.ScanFolder = first
+	rig.s.cfg.ScanFolders = []config.Folder{{Name: "First", Path: first}, {Name: "Second", Path: second}}
+	return first, second
+}
+
+func TestSaveIntoANamedFolder(t *testing.T) {
+	rig, _ := newSaveRig(t, nil)
+	first, second := twoFolders(t, rig)
+	sess := rig.session(t, 1)
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "folder": {"Second"}})
+	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in second.` {
+		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
+	}
+	file := filepath.Join(second, "2026-11-14 X.pdf")
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the file is not in the second folder: %v", err)
+	}
+	if _, err := os.Stat(first); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the first folder was written to: %v", err)
+	}
+	if e := lastEvent(t, rig.s); e.Action != "scan.save" || e.Target != file {
+		t.Errorf("logged %+v, want scan.save of %s", e, file)
+	}
+}
+
+func TestSaveRefusesAnUnknownFolder(t *testing.T) {
+	rig, _ := newSaveRig(t, nil)
+	first, second := twoFolders(t, rig)
+	sess := rig.session(t, 1)
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "folder": {"Elsewhere"}})
+	if rec.Code != 400 || rec.Body.String() != "Pick one of the folders in the list." {
+		t.Errorf("an unknown folder: status %d, %q", rec.Code, rec.Body.String())
+	}
+	for _, dir := range []string{first, second} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was written to: %v", dir, err)
+		}
+	}
+	if n := rig.pages(t, sess.ID); n != 1 {
+		t.Errorf("the refused save left %d pages, want 1", n)
+	}
+	if rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&folder=Elsewhere"); rec.Code != 400 ||
+		rec.Body.String() != "Pick one of the folders in the list." {
+		t.Errorf("the name of an unknown folder: status %d, %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSaveWithoutFolderTakesTheFirst(t *testing.T) {
+	rig, _ := newSaveRig(t, nil)
+	first, second := twoFolders(t, rig)
+	sess := rig.session(t, 1)
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}})
+	if rec.Code != 200 {
+		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(first, "2026-11-14 X.pdf")); err != nil {
+		t.Errorf("the file is not in the first folder: %v", err)
+	}
+	if _, err := os.Stat(second); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the second folder was written to: %v", err)
+	}
+}
+
+func TestNameFollowsTheFolder(t *testing.T) {
+	rig, _ := newSaveRig(t, nil)
+	_, second := twoFolders(t, rig)
+	sess := rig.session(t, 1)
+	rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&folder=Second")
+	if want := filepath.Join(second, "2026-11-14 t.pdf"); rec.Code != 200 || rec.Body.String() != want {
+		t.Errorf("name: status %d, %q; want %q", rec.Code, rec.Body.String(), want)
+	}
+	v := rig.s.scanPage()
+	if len(v.Folders) != 2 || v.Folders[1] != (folderView{Name: "Second", Path: second + "/"}) {
+		t.Errorf("the page's folders: %+v", v.Folders)
+	}
+}

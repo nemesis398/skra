@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/scan"
 )
@@ -736,9 +737,14 @@ var (
 // saved, to continue or discard.
 type scanPageView struct {
 	Folder  string
+	Folders []folderView
 	Format  segView
 	Unsaved []unsavedView
 }
+
+// folderView is one scan folder to pick: its name and its path with ~ for the
+// home and a closing /.
+type folderView struct{ Name, Path string }
 
 // unsavedView is one scan kept from before: when it began and its pages.
 // Waiting says it is on its way to Paperless, and Note why an earlier send
@@ -754,8 +760,13 @@ type unsavedView struct {
 // the event stream's scan fragment.
 func (s *Server) scanPage() *scanPageView {
 	v := &scanPageView{
-		Folder: homeShort(s.cfg.ScanFolder) + "/",
 		Format: segFirst("format", slices.Clone(saveFormats), "pdf"),
+	}
+	for _, f := range s.folders() {
+		v.Folders = append(v.Folders, folderView{Name: f.Name, Path: homeShort(f.Path) + "/"})
+	}
+	if len(v.Folders) > 0 {
+		v.Folder = v.Folders[0].Path
 	}
 	now := s.now()
 	for _, sess := range s.keptScans() {
@@ -1031,6 +1042,38 @@ func andMore(first string, count int) string {
 	return fmt.Sprintf("%s and %d more", first, count-1)
 }
 
+// pickFolderText answers a folder name that is not in the config.
+const pickFolderText = "Pick one of the folders in the list."
+
+// folders are the scan folders from the config, the first being the default.
+// A Config built without Load may hold only ScanFolder, which is then the one
+// folder.
+func (s *Server) folders() []config.Folder {
+	if len(s.cfg.ScanFolders) > 0 {
+		return s.cfg.ScanFolders
+	}
+	if f, ok := s.cfg.Folder(""); ok {
+		return []config.Folder{f}
+	}
+	return nil
+}
+
+// pickFolder resolves the folder a save names, the first for an empty name,
+// to its path. Without a folder in the config it answers 503, for a name not
+// in the config 400; then it returns false and the caller writes nothing.
+func (s *Server) pickFolder(w http.ResponseWriter, name string) (string, bool) {
+	if len(s.folders()) == 0 {
+		scanReply(w, http.StatusServiceUnavailable, noFolderText, "bad")
+		return "", false
+	}
+	f, ok := s.cfg.Folder(name)
+	if !ok || f.Path == "" {
+		scanReply(w, http.StatusBadRequest, pickFolderText, "bad")
+		return "", false
+	}
+	return f.Path, true
+}
+
 // saveName answers the path a save would write now, with ~ for the home, so
 // the page shows it as the title is typed and before anything is written. It
 // is the name scan.Save picks, " (2)" included when the plain one is taken.
@@ -1045,11 +1088,11 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, pickFormatText, "bad")
 		return
 	}
-	if s.cfg.ScanFolder == "" {
-		scanReply(w, http.StatusServiceUnavailable, noFolderText, "bad")
+	folder, ok := s.pickFolder(w, q.Get("folder"))
+	if !ok {
 		return
 	}
-	paths, err := scan.Names(s.cfg.ScanFolder, q.Get("title"), format, len(sess.PageList()), s.now())
+	paths, err := scan.Names(folder, q.Get("title"), format, len(sess.PageList()), s.now())
 	if err != nil {
 		scanReply(w, http.StatusBadRequest, noPagesText, "need")
 		return
@@ -1070,9 +1113,8 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, pickFormatText, "bad")
 		return
 	}
-	folder := s.cfg.ScanFolder
-	if folder == "" {
-		scanReply(w, http.StatusServiceUnavailable, noFolderText, "bad")
+	folder, ok := s.pickFolder(w, r.PostFormValue("folder"))
+	if !ok {
 		return
 	}
 	n := len(sess.PageList())

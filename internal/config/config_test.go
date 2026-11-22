@@ -327,3 +327,84 @@ func TestPaperlessUnknownKeyIsAnError(t *testing.T) {
 		t.Fatal("Load accepted an unknown key inside paperless")
 	}
 }
+
+func TestScanFoldersDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg, err := Load(writeConfig(t, `{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Folder{Name: "Scans", Path: filepath.Join(home, "Nextcloud", "Documents", "Scans")}
+	if len(cfg.ScanFolders) != 1 || cfg.ScanFolders[0] != want {
+		t.Errorf("no key: ScanFolders = %+v, want [%+v]", cfg.ScanFolders, want)
+	}
+	cfg, err = Load(writeConfig(t, `{"scan_folder":"/x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ScanFolders) != 1 || cfg.ScanFolders[0] != (Folder{Name: "Scans", Path: "/x"}) {
+		t.Errorf("scan_folder alone: ScanFolders = %+v, want [{Scans /x}]", cfg.ScanFolders)
+	}
+	cfg, err = Load("/nonexistent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ScanFolders) != 1 || cfg.ScanFolders[0] != want {
+		t.Errorf("no file: ScanFolders = %+v, want [%+v]", cfg.ScanFolders, want)
+	}
+}
+
+func TestScanFoldersList(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg, err := Load(writeConfig(t, `{"scan_folders":[{"name":"A","path":"~/a"},{"name":"B","path":"/b"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Folder{{Name: "A", Path: filepath.Join(home, "a")}, {Name: "B", Path: "/b"}}
+	if len(cfg.ScanFolders) != 2 || cfg.ScanFolders[0] != want[0] || cfg.ScanFolders[1] != want[1] {
+		t.Errorf("ScanFolders = %+v, want %+v", cfg.ScanFolders, want)
+	}
+	if cfg.ScanFolder != want[0].Path {
+		t.Errorf("ScanFolder = %q, want the first folder %q", cfg.ScanFolder, want[0].Path)
+	}
+}
+
+func TestScanFoldersRefused(t *testing.T) {
+	for _, c := range []struct{ name, body string }{
+		{"both keys", `{"scan_folder":"/x","scan_folders":[{"name":"A","path":"/a"}]}`},
+		{"empty list", `{"scan_folders":[]}`},
+		{"null", `{"scan_folders":null}`},
+		{"empty name", `{"scan_folders":[{"name":"","path":"/a"}]}`},
+		{"blank name", `{"scan_folders":[{"name":"  ","path":"/a"}]}`},
+		{"same name twice", `{"scan_folders":[{"name":"A","path":"/a"},{"name":"A","path":"/b"}]}`},
+		{"relative path", `{"scan_folders":[{"name":"A","path":"a"}]}`},
+		{"empty path", `{"scan_folders":[{"name":"A","path":""}]}`},
+	} {
+		_, err := Load(writeConfig(t, c.body))
+		if err == nil || !strings.Contains(err.Error(), "scan_folders") {
+			t.Errorf("%s: error %v, want one that names scan_folders", c.name, err)
+		}
+	}
+}
+
+func TestFolderByName(t *testing.T) {
+	cfg := Config{ScanFolders: []Folder{{Name: "A", Path: "/a"}, {Name: "B", Path: "/b"}}}
+	if f, ok := cfg.Folder(""); !ok || f.Name != "A" {
+		t.Errorf(`Folder("") = %+v, %v; want A`, f, ok)
+	}
+	if f, ok := cfg.Folder("B"); !ok || f.Path != "/b" {
+		t.Errorf(`Folder("B") = %+v, %v; want B`, f, ok)
+	}
+	if _, ok := cfg.Folder("C"); ok {
+		t.Error(`Folder("C") found a folder`)
+	}
+	old := Config{ScanFolder: "/old"}
+	if f, ok := old.Folder(""); !ok || f != (Folder{Name: "Scans", Path: "/old"}) {
+		t.Errorf(`a Config with only ScanFolder: Folder("") = %+v, %v; want {Scans /old}`, f, ok)
+	}
+	if _, ok := (Config{}).Folder(""); ok {
+		t.Error("a Config without folders found one")
+	}
+}
