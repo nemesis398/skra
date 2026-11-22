@@ -63,12 +63,42 @@ func settings(source string, duplex bool) string {
 
 func post(t *testing.T, srv *httptest.Server, body string) *http.Response {
 	t.Helper()
-	resp, err := http.Post(srv.URL+"/eSCL/ScanJobs", "text/xml", strings.NewReader(body))
+	return postAs(t, srv, "application/xml", body)
+}
+
+func postAs(t *testing.T, srv *httptest.Server, contentType, body string) *http.Response {
+	t.Helper()
+	resp, err := http.Post(srv.URL+"/eSCL/ScanJobs", contentType, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	return resp
+}
+
+// TestTextXMLGetsTheGlassDefault pins the Brother's quirk: settings sent as
+// text/xml are ignored, and the job scans the glass in color at 200 dpi.
+func TestTextXMLGetsTheGlassDefault(t *testing.T) {
+	for _, ct := range []string{"text/xml", "text/xml; charset=utf-8", ""} {
+		s := fakescanner.New(fakescanner.Options{})
+		srv := httptest.NewServer(s)
+		resp := postAs(t, srv, ct, settings("Feeder", true))
+		srv.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("%q: POST = %d, want 201", ct, resp.StatusCode)
+		}
+		got := s.LastSettings()
+		if got.InputSource != "Platen" || got.ColorMode != "RGB24" || got.XResolution != 200 || got.Duplex {
+			t.Errorf("%q: LastSettings = %+v, want the glass in color at 200 dpi", ct, got)
+		}
+	}
+	s := fakescanner.New(fakescanner.Options{})
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	postAs(t, srv, "application/xml; charset=utf-8", settings("Feeder", true))
+	if got := s.LastSettings(); got.InputSource != "Feeder" || got.ColorMode != "Grayscale8" {
+		t.Errorf("application/xml with a charset: LastSettings = %+v, want the request's settings", got)
+	}
 }
 
 // nextPage fetches the next document and, for a 200, returns the decoded

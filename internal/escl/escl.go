@@ -345,7 +345,10 @@ func (c *Client) Start(ctx context.Context, s Settings) (job string, err error) 
 	if err != nil {
 		return "", fmt.Errorf("escl: %w", err)
 	}
-	req.Header.Set("Content-Type", "text/xml")
+	// application/xml, not text/xml: the Brother MFC-J6975DW ignores
+	// ScanSettings sent as text/xml and scans its default (the glass, color,
+	// 200 dpi) without a word.
+	req.Header.Set("Content-Type", "application/xml")
 	resp, err := c.do(ctx, req)
 	if err != nil {
 		return "", err

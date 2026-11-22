@@ -17,6 +17,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -179,6 +180,12 @@ func (s *Scanner) createJob(w http.ResponseWriter, r *http.Request) {
 	if err := xml.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		http.Error(w, "ScanSettings: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	// The Brother MFC-J6975DW reads the ScanSettings only when they come as
+	// application/xml. Sent as text/xml, it takes the job and scans its own
+	// default instead: the glass, in color, at 200 dpi (measured 2026-11-22).
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/xml" {
+		in = scanSettings{InputSource: "Platen", ColorMode: "RGB24", XResolution: 200, YResolution: 200}
 	}
 	set := Settings{
 		InputSource:        strings.TrimSpace(in.InputSource),
