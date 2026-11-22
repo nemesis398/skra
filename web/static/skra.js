@@ -1096,6 +1096,12 @@ async function saveScan(b) {
     const cls = res.headers.get("X-Skra-Class") ?? "bad";
     if (!res.ok) {
       scanNote(text || `skrá answered ${res.status}.`, cls, "save-note");
+      // A type or correspondent Paperless no longer has: the server dropped
+      // its lists, so fetch the part again, which also empties both fields.
+      if (paperless && res.status === 502 && cls === "need") {
+        paperlessAsked = false;
+        loadPaperless();
+      }
       return;
     }
     $("scan-title").value = "";
