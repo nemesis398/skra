@@ -54,6 +54,9 @@ var (
 	ErrNotJPEG = errors.New("The scanner sent a page that is not a JPEG picture.")
 	// ErrPageTooBig is the refusal of a page past the size cap.
 	ErrPageTooBig = errors.New("The scanner sent a page that is too large to keep.")
+	// ErrSending is the refusal of a change to a scan that is on its way
+	// to Paperless, as the pages of it must not change under it.
+	ErrSending = errors.New("This scan is already on its way to Paperless.")
 
 	errBadPage = errors.New("scan: there is no such page")
 	errBadTurn = errors.New("scan: a page turns by 90 or -90 degrees")
@@ -79,6 +82,33 @@ type Page struct {
 	DPI           int    // from the settings the scan was asked for
 }
 
+// SendState says how far a send to Paperless has come.
+type SendState string
+
+const (
+	// Sending is a send that is on its way: the file is written and
+	// handed over, but Paperless has not taken it yet.
+	Sending SendState = "sending"
+	// Accepted is a send that Paperless has taken and given a task.
+	Accepted SendState = "accepted"
+	// Overdue is a send that Paperless has not filed in time. The pages
+	// are free again, as the document was not made.
+	Overdue SendState = "overdue"
+)
+
+// Send is one send of a scan to Paperless: the file that goes there, what it
+// holds and how far it has come.
+type Send struct {
+	N             int       // the number of the send; the first is 1
+	FileName      string    // the name of the file, such as skra-<id>-1.pdf
+	Title         string    // the title of the document in Paperless
+	DocumentType  int       // the type of the document in Paperless
+	Correspondent int       // the correspondent of the document in Paperless
+	State         SendState // how far the send has come
+	Task          string    // the task Paperless gave the document
+	At            time.Time // when the send began
+}
+
 // manifest is what session.json holds.
 type manifest struct {
 	ID       string
@@ -86,7 +116,8 @@ type manifest struct {
 	Settings escl.Settings
 	Pages    []Page
 	Created  time.Time
-	Next     int // the number the next page file gets
+	Next     int   // the number the next page file gets
+	Send     *Send `json:",omitempty"` // the send to Paperless, if there is one
 }
 
 // Store is the scans directory. It is safe for concurrent use.
@@ -239,9 +270,10 @@ type Session struct {
 	dir string
 
 	mu      sync.Mutex
-	next    int  // the number the next page file gets
-	pending int  // pages being streamed in, which count against the cap
-	gone    bool // the session was discarded
+	next    int   // the number the next page file gets
+	pending int   // pages being streamed in, which count against the cap
+	gone    bool  // the session was discarded
+	send    *Send // the send to Paperless, if there is one
 }
 
 // load reads the session in dir and checks it. It also removes what a crash
@@ -288,6 +320,7 @@ func load(dir, id string) (*Session, error) {
 		Created:  m.Created,
 		dir:      dir,
 		next:     next,
+		send:     m.Send,
 	}, nil
 }
 
@@ -306,6 +339,7 @@ func (s *Session) save() error {
 		Pages:    s.Pages,
 		Created:  s.Created,
 		Next:     s.next,
+		Send:     s.send,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("scan: %w", err)
@@ -340,6 +374,113 @@ func (s *Session) PageList() []Page {
 	return slices.Clone(s.Pages)
 }
 
+// locked reports whether the pages of the session are on their way to
+// Paperless, as they must not change under a send. The caller holds s.mu.
+func (s *Session) locked() bool {
+	return s.send != nil && (s.send.State == Sending || s.send.State == Accepted)
+}
+
+// Send returns the send of the session and whether there is one. A send of any
+// state is returned, also one that was cancelled or that ran out of time, as
+// the number of the sends goes on.
+func (s *Session) Send() (Send, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.send == nil {
+		return Send{}, false
+	}
+	return *s.send, true
+}
+
+// BeginSend records that the scan is on its way to Paperless and locks the
+// pages, so nothing changes them under the send. It refuses with ErrSending
+// while a send is on its way or has been accepted.
+//
+// The send gets the next number, which goes on after a cancelled or overdue
+// send, so every file of a session has its own name. The file name is
+// skra-<id>-<n>.pdf.
+func (s *Session) BeginSend(title string, docType, corr int, at time.Time) (Send, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked() {
+		return Send{}, ErrSending
+	}
+	n := 1
+	if s.send != nil {
+		n = s.send.N + 1
+	}
+	send := &Send{
+		N:             n,
+		FileName:      fmt.Sprintf("skra-%s-%d.pdf", s.ID, n),
+		Title:         title,
+		DocumentType:  docType,
+		Correspondent: corr,
+		State:         Sending,
+		At:            at,
+	}
+	old := s.send
+	s.send = send
+	if err := s.save(); err != nil {
+		s.send = old
+		return Send{}, err
+	}
+	return *send, nil
+}
+
+// Accept records that Paperless has taken the document and given it a task.
+// It refuses when there is no send on its way.
+func (s *Session) Accept(task string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.send == nil || s.send.State != Sending {
+		return errors.New("scan: there is no send on its way")
+	}
+	old := *s.send
+	s.send.State = Accepted
+	s.send.Task = task
+	if err := s.save(); err != nil {
+		s.send.State = old.State
+		s.send.Task = old.Task
+		return err
+	}
+	return nil
+}
+
+// Overdue records that Paperless has not filed the document in time. The
+// pages are free again, as no document was made of them.
+func (s *Session) Overdue() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.send == nil || (s.send.State != Sending && s.send.State != Accepted) {
+		return errors.New("scan: there is no send on its way")
+	}
+	old := s.send.State
+	s.send.State = Overdue
+	if err := s.save(); err != nil {
+		s.send.State = old
+		return err
+	}
+	return nil
+}
+
+// CancelSend records that the send was refused before it began, so no
+// document can exist of it. The pages are free again, but the number of the
+// send stays, so the next file of the session has another name.
+func (s *Session) CancelSend() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.send == nil {
+		return errors.New("scan: there is no send to cancel")
+	}
+	old := s.send.State
+	s.send.State = ""
+	if err := s.save(); err != nil {
+		s.send.State = old
+		return err
+	}
+	return nil
+}
+
 // AddPage streams r into the next page file and reads the JPEG header for the
 // size. A reader that is not a JPEG, that fails, or that runs past the size
 // cap leaves no file behind. The session is not locked while r is read, so a
@@ -349,6 +490,10 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 	if s.gone {
 		s.mu.Unlock()
 		return Page{}, ErrGone
+	}
+	if s.locked() {
+		s.mu.Unlock()
+		return Page{}, ErrSending
 	}
 	if len(s.Pages)+s.pending >= maxPages {
 		s.mu.Unlock()
@@ -372,6 +517,11 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 	s.pending--
 	if err == nil && s.gone {
 		err = ErrGone
+	}
+	// A send may have begun while the page was read in, and the pages must
+	// not change under it.
+	if err == nil && s.locked() {
+		err = ErrSending
 	}
 	if err == nil {
 		s.Pages = append(s.Pages, page)
@@ -438,6 +588,9 @@ func (s *Session) Rotate(n, by int) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.locked() {
+		return ErrSending
+	}
 	i, err := s.page(n)
 	if err != nil {
 		return err
@@ -456,6 +609,9 @@ func (s *Session) Rotate(n, by int) error {
 func (s *Session) Drop(n int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.locked() {
+		return ErrSending
+	}
 	i, err := s.page(n)
 	if err != nil {
 		return err

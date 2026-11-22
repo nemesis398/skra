@@ -5,6 +5,7 @@ package scan
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/jpeg"
@@ -12,9 +13,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nemesis398/skra/internal/escl"
 )
@@ -537,5 +540,248 @@ func TestConcurrentUse(t *testing.T) {
 	wg.Wait()
 	if n := len(s.PageList()); n != 6 {
 		t.Errorf("%d pages, want 6", n)
+	}
+}
+
+// sendNow is the time a send is begun at.
+var sendNow = time.Date(2026, 11, 14, 9, 41, 7, 0, time.UTC)
+
+// sendName is the name of the file of the n-th send of a session with the id.
+func sendName(id string, n int) string {
+	return "skra-" + id + "-" + strconv.Itoa(n) + ".pdf"
+}
+
+// TestBeginSendLocks: a scan on its way to Paperless cannot be changed.
+func TestBeginSendLocks(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 2)
+	before := s.PageList()
+
+	got, err := s.BeginSend("Invoice", 3, 7, sendNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.N != 1 {
+		t.Errorf("N = %d, want 1", got.N)
+	}
+	if want := sendName(s.ID, 1); got.FileName != want {
+		t.Errorf("FileName = %q, want %q", got.FileName, want)
+	}
+	if got.Title != "Invoice" || got.DocumentType != 3 || got.Correspondent != 7 {
+		t.Errorf("send = %+v, want the title, the type and the correspondent", got)
+	}
+	if got.State != Sending {
+		t.Errorf("State = %q, want %q", got.State, Sending)
+	}
+	if !got.At.Equal(sendNow) {
+		t.Errorf("At = %v, want %v", got.At, sendNow)
+	}
+	if got.Task != "" {
+		t.Errorf("Task = %q, want none", got.Task)
+	}
+
+	// A second send is refused, and so is every change to the pages.
+	if _, err := s.BeginSend("Again", 1, 1, sendNow); !errors.Is(err, ErrSending) {
+		t.Errorf("a second BeginSend = %v, want ErrSending", err)
+	}
+	if err := s.Rotate(1, 90); !errors.Is(err, ErrSending) {
+		t.Errorf("Rotate while sending = %v, want ErrSending", err)
+	}
+	if err := s.Drop(1); !errors.Is(err, ErrSending) {
+		t.Errorf("Drop while sending = %v, want ErrSending", err)
+	}
+	if _, err := s.AddPage(bytes.NewReader(jpegBytes(t, 8, 6))); !errors.Is(err, ErrSending) {
+		t.Errorf("AddPage while sending = %v, want ErrSending", err)
+	}
+	if after := s.PageList(); len(after) != len(before) || after[0].Rotate != before[0].Rotate {
+		t.Errorf("pages = %+v, want %+v unchanged", after, before)
+	}
+	// The refused send did not count.
+	rec, ok := s.Send()
+	if !ok || rec.N != 1 {
+		t.Errorf("send = %+v, %v; want the first send", rec, ok)
+	}
+}
+
+// TestAcceptKeepsTheLock: an accepted send keeps the pages locked.
+func TestAcceptKeepsTheLock(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+
+	if err := s.Accept("task-1"); err == nil {
+		t.Fatal("Accept without a send was taken")
+	}
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Accept("task-1"); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := s.Send()
+	if !ok {
+		t.Fatal("no send after Accept")
+	}
+	if rec.State != Accepted {
+		t.Errorf("State = %q, want %q", rec.State, Accepted)
+	}
+	if rec.Task != "task-1" {
+		t.Errorf("Task = %q, want task-1", rec.Task)
+	}
+	// Still locked.
+	if err := s.Rotate(1, 90); !errors.Is(err, ErrSending) {
+		t.Errorf("Rotate after Accept = %v, want ErrSending", err)
+	}
+	if _, err := s.BeginSend("Again", 1, 1, sendNow); !errors.Is(err, ErrSending) {
+		t.Errorf("a second BeginSend after Accept = %v, want ErrSending", err)
+	}
+	// A second Accept has nothing to accept.
+	if err := s.Accept("task-2"); err == nil {
+		t.Error("a second Accept was taken")
+	}
+}
+
+// TestSendSurvivesReload: the send is in the manifest, so it is there after a
+// restart.
+func TestSendSurvivesReload(t *testing.T) {
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	if _, err := s.BeginSend("Invoice", 4, 9, sendNow); err != nil {
+		t.Fatal(err)
+	}
+
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st2.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := got.Send()
+	if !ok {
+		t.Fatal("no send after the reload")
+	}
+	if rec.N != 1 || rec.FileName != sendName(s.ID, 1) {
+		t.Errorf("send = %+v, want the first send of the session", rec)
+	}
+	if rec.State != Sending {
+		t.Errorf("State = %q, want %q", rec.State, Sending)
+	}
+	if rec.Title != "Invoice" || rec.DocumentType != 4 || rec.Correspondent != 9 {
+		t.Errorf("send = %+v, want the title, the type and the correspondent", rec)
+	}
+	if !rec.At.Equal(sendNow) {
+		t.Errorf("At = %v, want %v", rec.At, sendNow)
+	}
+	// The lock is there too.
+	if err := got.Rotate(1, 90); !errors.Is(err, ErrSending) {
+		t.Errorf("Rotate after the reload = %v, want ErrSending", err)
+	}
+}
+
+// TestCancelSendUnlocksAndKeepsN: a clean refusal frees the pages, but the
+// count of sends goes on, so the next file has another number.
+func TestCancelSendUnlocksAndKeepsN(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelSend(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rotate(1, 90); err != nil {
+		t.Errorf("Rotate after CancelSend = %v, want no error", err)
+	}
+	next, err := s.BeginSend("Invoice", 1, 1, sendNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.N != 2 {
+		t.Errorf("N = %d, want 2", next.N)
+	}
+	if want := sendName(s.ID, 2); next.FileName != want {
+		t.Errorf("FileName = %q, want %q", next.FileName, want)
+	}
+}
+
+// TestOverdueUnlocks: a send that was not filed in time frees the pages.
+func TestOverdueUnlocks(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Overdue(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rotate(1, 90); err != nil {
+		t.Errorf("Rotate after Overdue = %v, want no error", err)
+	}
+	rec, ok := s.Send()
+	if !ok {
+		t.Fatal("no send after Overdue")
+	}
+	if rec.State != Overdue {
+		t.Errorf("State = %q, want %q", rec.State, Overdue)
+	}
+	if rec.N != 1 {
+		t.Errorf("N = %d, want 1", rec.N)
+	}
+	next, err := s.BeginSend("Invoice", 1, 1, sendNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.N != 2 {
+		t.Errorf("N = %d, want 2", next.N)
+	}
+	if want := sendName(s.ID, 2); next.FileName != want {
+		t.Errorf("FileName = %q, want %q", next.FileName, want)
+	}
+}
+
+// TestOldManifestLoads: a manifest from before the send was known loads and
+// leaves the pages free.
+func TestOldManifestLoads(t *testing.T) {
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+
+	mf := filepath.Join(dir, "scans", s.ID, "session.json")
+	data, err := os.ReadFile(mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old map[string]any
+	if err := json.Unmarshal(data, &old); err != nil {
+		t.Fatal(err)
+	}
+	delete(old, "Send")
+	oldData, err := json.MarshalIndent(old, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mf, oldData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st2.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := got.Send(); ok {
+		t.Errorf("send = %+v, want none", rec)
+	}
+	if err := got.Rotate(1, 90); err != nil {
+		t.Errorf("Rotate on an old manifest = %v, want no error", err)
 	}
 }

@@ -808,3 +808,34 @@ func TestGoneIsExported(t *testing.T) {
 		t.Errorf("AddPage after Discard: %v, want ErrGone", err)
 	}
 }
+
+// TestWritePDFOfMatchesSave: the PDF that goes to Paperless is the PDF that
+// Save writes.
+func TestWritePDFOfMatchesSave(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 2)
+	if err := s.Rotate(2, 90); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := WritePDFOf(s, &buf); err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	paths, err := Save(s, folder, "t", "pdf", saveNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("Save wrote %q, want one file", paths)
+	}
+	written, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buf.Bytes(), written) {
+		t.Errorf("WritePDFOf wrote %d bytes, Save wrote %d different bytes", buf.Len(), len(written))
+	}
+}
