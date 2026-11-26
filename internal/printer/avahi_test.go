@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,4 +182,78 @@ func TestTXTMap(t *testing.T) {
 	if !maps.Equal(got, want) {
 		t.Errorf("txtMap = %v, want %v", got, want)
 	}
+}
+
+// resolver answers resolveAll's resolve from a table: a Found, or an error
+// for a name without one.
+func resolver(found map[string]Found) func(item) (Found, error) {
+	return func(it item) (Found, error) {
+		if f, ok := found[it.name]; ok {
+			return f, nil
+		}
+		return Found{}, errors.New("timeout reached")
+	}
+}
+
+func TestResolveAllKeepsTheLastAddress(t *testing.T) {
+	forgetLastFound(t)
+	a := item{"Brother", "_uscan._tcp", "local"}
+	if got, err := resolveAll([]item{a}, resolver(map[string]Found{"Brother": {Name: "Brother", Host: "10.0.0.5", Port: 80}})); err != nil || len(got) != 1 {
+		t.Fatalf("first resolve: %v, %v", got, err)
+	}
+	got, err := resolveAll([]item{a}, resolver(nil))
+	if err != nil {
+		t.Fatalf("a failed resolve with a last address: %v", err)
+	}
+	if len(got) != 1 || got[0].Host != "10.0.0.5" || got[0].Port != 80 {
+		t.Errorf("got %v, want Brother at its last address 10.0.0.5:80", got)
+	}
+}
+
+func TestResolveAllNamesTheUnanswered(t *testing.T) {
+	forgetLastFound(t)
+	b := item{"Canon", "_uscan._tcp", "local"}
+	c := item{"Brother", "_uscan._tcp", "local"}
+	got, err := resolveAll([]item{b, c}, resolver(map[string]Found{"Brother": {Name: "Brother", Host: "10.0.0.5", Port: 80}}))
+	if !errors.Is(err, ErrUnanswered) || !strings.Contains(err.Error(), `"Canon"`) {
+		t.Errorf("err = %v, want ErrUnanswered naming Canon", err)
+	}
+	if len(got) != 1 || got[0].Name != "Brother" {
+		t.Errorf("got %v, want only Brother", got)
+	}
+}
+
+func TestResolveAllReplacesTheLastAddress(t *testing.T) {
+	forgetLastFound(t)
+	a := item{"Brother", "_uscan._tcp", "local"}
+	for _, host := range []string{"10.0.0.5", "10.0.0.7"} {
+		if _, err := resolveAll([]item{a}, resolver(map[string]Found{"Brother": {Name: "Brother", Host: host, Port: 80}})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := resolveAll([]item{a}, resolver(nil))
+	if err != nil || len(got) != 1 || got[0].Host != "10.0.0.7" {
+		t.Errorf("got %v, %v, want Brother at 10.0.0.7", got, err)
+	}
+}
+
+// The last address belongs to one service type: an https announcement does
+// not stand in for the http one.
+func TestResolveAllKeysByType(t *testing.T) {
+	forgetLastFound(t)
+	plain := item{"Brother", "_uscan._tcp", "local"}
+	secure := item{"Brother", "_uscans._tcp", "local"}
+	if _, err := resolveAll([]item{secure}, resolver(map[string]Found{"Brother": {Name: "Brother", Host: "10.0.0.5", Port: 443}})); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveAll([]item{plain}, resolver(nil)); !errors.Is(err, ErrUnanswered) || len(got) != 0 {
+		t.Errorf("got %v, %v, want nothing and ErrUnanswered", got, err)
+	}
+}
+
+// forgetLastFound empties the last addresses for one test and after it.
+func forgetLastFound(t *testing.T) {
+	t.Helper()
+	lastFound.Clear()
+	t.Cleanup(lastFound.Clear)
 }

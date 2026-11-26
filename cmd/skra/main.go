@@ -64,7 +64,7 @@ func run() error {
 			return printer.Query(ctx, deviceURI, printer.Avahi{})
 		},
 		Resolver: printer.Avahi{},
-		Scanners: func(ctx context.Context) []escl.Scanner {
+		Scanners: func(ctx context.Context) ([]escl.Scanner, bool) {
 			return escl.Find(ctx, cfg.Scanners, printer.Avahi{})
 		},
 		Scanner: func(url string) (web.ScannerClient, error) {

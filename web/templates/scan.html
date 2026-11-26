@@ -29,7 +29,7 @@
 </div>{{end}}{{end}}
 
 {{/* The scanner drop-down, or why there is none. */}}
-{{define "scanners"}}{{if .}}<select class="f" id="scan-scanner" name="scanner">{{range .}}<option value="{{.URL}}">{{.Name}}</option>{{end}}</select>{{else}}<span class="wait">No scanner found. Check that it is on and on this network, or add it to scanners in the config.</span>{{end}}{{end}}
+{{define "scanners"}}{{if .Scanners}}<select class="f" id="scan-scanner" name="scanner">{{range .Scanners}}<option value="{{.URL}}">{{.Name}}</option>{{end}}</select>{{else if .Unanswered}}<span class="wait">No scanner answered in time. Press look again.</span>{{else}}<span class="wait">No scanner found. Check that it is on and on this network, or add it to scanners in the config.</span>{{end}}{{end}}
 
 {{/* What the picked scanner can do, as rows of buttons named by group.
      A scanner that does not answer says so in Overlay0. */}}

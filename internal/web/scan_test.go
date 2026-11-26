@@ -75,11 +75,11 @@ func newScanRig(t *testing.T, pages int, wrap func(next http.Handler) http.Handl
 		CUPS:  &fakeCUPS{},
 		Store: db,
 		Scans: scans,
-		Scanners: func(context.Context) []escl.Scanner {
+		Scanners: func(context.Context) ([]escl.Scanner, bool) {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
 			rig.listed++
-			return []escl.Scanner{{Name: fakeScannerName, URL: rig.url, Declared: true}}
+			return []escl.Scanner{{Name: fakeScannerName, URL: rig.url, Declared: true}}, false
 		},
 		Scanner: func(u string) (ScannerClient, error) {
 			rig.mu.Lock()
@@ -253,6 +253,25 @@ func TestScannerList(t *testing.T) {
 	}
 	if _, made, reqs := rig.counts(); made != 0 || len(reqs) != 0 {
 		t.Errorf("listing scanners spoke to one: made %d, sent %v", made, reqs)
+	}
+}
+
+// An empty scanner list says whether a scanner was seen but did not answer
+// in time, or none was found.
+func TestScannerListEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		unanswered bool
+		want       string
+	}{
+		{true, "No scanner answered in time. Press look again."},
+		{false, "No scanner found. Check that it is on and on this network"},
+	} {
+		rig := newScanRig(t, 3, nil)
+		rig.s.deps.Scanners = func(context.Context) ([]escl.Scanner, bool) { return nil, tc.unanswered }
+		body := get(rig.h, "/scan/scanners").Body.String()
+		if !strings.Contains(body, tc.want) {
+			t.Errorf("unanswered %v: the list lacks %q:\n%s", tc.unanswered, tc.want, body)
+		}
 	}
 }
 

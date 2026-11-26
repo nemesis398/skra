@@ -5,6 +5,7 @@ package escl
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log"
 	"net"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/printer"
@@ -51,21 +53,28 @@ const ippPort = 631
 // https is listed once, with the https URL; one announced at a configured URL
 // is listed only as configured. Scanners on this machine, such as a USB
 // scanner shared by ipp-usb, are kept. Find never fails: a browser that
-// fails, or no browser at all, leaves the configured scanners.
-func Find(ctx context.Context, cfg []config.Scanner, b Browser) []Scanner {
+// fails, or no browser at all, leaves the configured scanners. unanswered
+// reports that a scanner was announced but did not answer in time and is
+// missing from the list.
+func Find(ctx context.Context, cfg []config.Scanner, b Browser) (list []Scanner, unanswered bool) {
 	out := make([]Scanner, 0, len(cfg))
 	for _, c := range cfg {
 		out = append(out, Scanner{Name: c.Name, URL: c.URL, Declared: true})
 	}
 	if b == nil {
-		return out
+		return out, false
 	}
 
 	// A failed browse is logged, so a scanner missing from the list can be
-	// traced to avahi.
+	// traced to avahi. A scanner that did not answer its resolve was logged
+	// by the browser already.
+	var missed atomic.Bool
 	browse := func(regtype string) []Found {
 		found, err := b.Browse(ctx, regtype)
-		if err != nil {
+		switch {
+		case errors.Is(err, printer.ErrUnanswered):
+			missed.Store(true)
+		case err != nil:
 			log.Printf("skra: browsing %s: %v", regtype, err)
 		}
 		return found
@@ -113,7 +122,7 @@ func Find(ctx context.Context, cfg []config.Scanner, b Browser) []Scanner {
 		announced = append(announced, c.s)
 	}
 	slices.SortStableFunc(announced, func(a, b Scanner) int { return cmp.Compare(a.Name, b.Name) })
-	return append(out, announced...)
+	return append(out, announced...), missed.Load()
 }
 
 // announcedScanner builds the scanner a browse result describes. The TXT key

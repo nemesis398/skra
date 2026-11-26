@@ -162,18 +162,19 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	s.paperlessRoutes(mux)
 }
 
-// listScanners asks for the scanners afresh and remembers them.
-func (s *Server) listScanners(ctx context.Context) []escl.Scanner {
+// listScanners asks for the scanners afresh and remembers them. unanswered
+// reports that a scanner was seen but did not answer in time.
+func (s *Server) listScanners(ctx context.Context) (list []escl.Scanner, unanswered bool) {
 	if s.deps.Scanners == nil {
-		return nil
+		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, findTimeout)
 	defer cancel()
-	list := s.deps.Scanners(ctx)
+	list, unanswered = s.deps.Scanners(ctx)
 	s.scanMu.Lock()
 	s.scanners = list
 	s.scanMu.Unlock()
-	return list
+	return list, unanswered
 }
 
 // knownScanner finds the scanner at u among those last listed, and lists them
@@ -196,7 +197,8 @@ func (s *Server) knownScanner(ctx context.Context, u string) (escl.Scanner, bool
 	if ok {
 		return sc, true
 	}
-	return find(s.listScanners(ctx))
+	list, _ := s.listScanners(ctx)
+	return find(list)
 }
 
 func (s *Server) scannerClient(u string) (ScannerClient, error) {
@@ -233,8 +235,16 @@ func (s *Server) scannerCaps(ctx context.Context, c ScannerClient, u string, fre
 
 // --- the fragments ---
 
+// scannersView is the scanner list, and whether a scanner was seen but did
+// not answer in time, for the empty list's text.
+type scannersView struct {
+	Scanners   []escl.Scanner
+	Unanswered bool
+}
+
 func (s *Server) scannerList(w http.ResponseWriter, r *http.Request) {
-	s.fragment(w, "scanners", s.listScanners(r.Context()), renderFailedText)
+	list, unanswered := s.listScanners(r.Context())
+	s.fragment(w, "scanners", scannersView{list, unanswered}, renderFailedText)
 }
 
 type scanFormView struct {

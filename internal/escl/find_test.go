@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"slices"
@@ -57,7 +58,7 @@ func TestFindMergesAndDedupes(t *testing.T) {
 		"_uscans._tcp": {brother(443)},
 	}}
 	cfg := []config.Scanner{{Name: "skrá fake scanner", URL: "http://127.0.0.1:8632/eSCL"}}
-	got := Find(context.Background(), cfg, b)
+	got, _ := Find(context.Background(), cfg, b)
 	want := []Scanner{
 		{Name: "skrá fake scanner", URL: "http://127.0.0.1:8632/eSCL", Declared: true},
 		{Name: "Brother MFC-J6975DW", URL: "https://192.168.178.31:443/eSCL", UUID: brotherUUID},
@@ -80,7 +81,7 @@ func TestFindPrefersHTTPS(t *testing.T) {
 		"_uscans._tcp": {brother(443)},
 		"_uscan._tcp":  {plain},
 	}}
-	got := Find(context.Background(), nil, b)
+	got, _ := Find(context.Background(), nil, b)
 	if len(got) != 1 || got[0].URL != "https://192.168.178.31:443/eSCL" {
 		t.Errorf("Find = %+v", got)
 	}
@@ -92,7 +93,7 @@ func TestFindWithoutUUID(t *testing.T) {
 		"_uscan._tcp":  {{Name: "Canon", Host: "192.168.178.50", Port: 80, TXT: map[string]string{"rs": "eSCL"}}, {Name: "HP", Host: "192.168.178.51", Port: 8080}},
 		"_uscans._tcp": {{Name: "Canon", Host: "192.168.178.50", Port: 443, TXT: map[string]string{"rs": "eSCL"}}},
 	}}
-	got := Find(context.Background(), nil, b)
+	got, _ := Find(context.Background(), nil, b)
 	want := []Scanner{
 		{Name: "Canon", URL: "https://192.168.178.50:443/eSCL"},
 		{Name: "HP", URL: "http://192.168.178.51:8080/eSCL"},
@@ -111,7 +112,7 @@ func TestFindKeepsConfiguredOnBrowseError(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	got := Find(context.Background(), cfg, b)
+	got, _ := Find(context.Background(), cfg, b)
 	if !slices.Equal(got, []Scanner{{Name: "Brother", URL: "http://192.168.178.31/eSCL", Declared: true}}) {
 		t.Errorf("Find = %+v", got)
 	}
@@ -134,10 +135,10 @@ func TestFindKeepsConfiguredOnBrowseError(t *testing.T) {
 		found: map[string][]Found{"_uscans._tcp": {brother(443)}},
 		err:   map[string]error{"_uscan._tcp": errors.New("avahi failed")},
 	}
-	if got := Find(context.Background(), nil, b); len(got) != 1 || got[0].Name != "Brother MFC-J6975DW" {
+	if got, _ := Find(context.Background(), nil, b); len(got) != 1 || got[0].Name != "Brother MFC-J6975DW" {
 		t.Errorf("Find = %+v", got)
 	}
-	if got := Find(context.Background(), nil, nil); len(got) != 0 {
+	if got, _ := Find(context.Background(), nil, nil); len(got) != 0 {
 		t.Errorf("Find without a browser = %+v", got)
 	}
 }
@@ -147,7 +148,7 @@ func TestFindConfiguredWinsOverAnnounced(t *testing.T) {
 	// Its https announcement does not come back beside it either.
 	b := &fakeBrowser{found: map[string][]Found{"_uscan._tcp": {brother(80)}, "_uscans._tcp": {brother(443)}}}
 	cfg := []config.Scanner{{Name: "Office", URL: "http://192.168.178.31:80/eSCL"}}
-	got := Find(context.Background(), cfg, b)
+	got, _ := Find(context.Background(), cfg, b)
 	if !slices.Equal(got, []Scanner{{Name: "Office", URL: "http://192.168.178.31:80/eSCL", Declared: true}}) {
 		t.Errorf("Find = %+v", got)
 	}
@@ -162,7 +163,7 @@ func TestFindKeepsLocalScanners(t *testing.T) {
 		{Name: "Other CUPS", Host: "192.168.178.9", Port: 631, TXT: map[string]string{"rs": "eSCL"}},
 		{Name: "IPv6", Host: "fe80::1%wlp4s0", Port: 80, TXT: map[string]string{"rs": "eSCL"}},
 	}}}
-	got := Find(context.Background(), nil, b)
+	got, _ := Find(context.Background(), nil, b)
 	want := []Scanner{
 		{Name: "EPSON ET-4850 Series", URL: "http://127.0.0.1:60000/eSCL", UUID: "cfe92100-67c4-11d4-a45f-e0bb9e2a9fbf"},
 		{Name: "IPv6", URL: "http://[fe80::1%25wlp4s0]:80/eSCL"},
@@ -174,5 +175,35 @@ func TestFindKeepsLocalScanners(t *testing.T) {
 		if _, err := New(s.URL); err != nil {
 			t.Errorf("New(%q): %v", s.URL, err)
 		}
+	}
+}
+
+// A browse whose error wraps printer.ErrUnanswered still gives what it
+// found, and Find reports that a scanner did not answer, without logging the
+// error a second time: Browse logged each resolve.
+func TestFindReportsAnUnansweredScanner(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	b := &fakeBrowser{
+		found: map[string][]Found{"_uscans._tcp": {brother(443)}},
+		err:   map[string]error{"_uscan._tcp": fmt.Errorf("%w: %q", printer.ErrUnanswered, "Canon")},
+	}
+	got, unanswered := Find(context.Background(), nil, b)
+	if !unanswered {
+		t.Error("unanswered = false, want true")
+	}
+	if len(got) != 1 || got[0].Name != "Brother MFC-J6975DW" {
+		t.Errorf("got %v, want the Brother", got)
+	}
+	if strings.Contains(buf.String(), "Canon") {
+		t.Errorf("logged again: %q", buf.String())
+	}
+}
+
+func TestFindWithAPlainBrowseErrorIsNotUnanswered(t *testing.T) {
+	b := &fakeBrowser{err: map[string]error{"_uscan._tcp": errors.New("no system bus"), "_uscans._tcp": errors.New("no system bus")}}
+	if got, unanswered := Find(context.Background(), nil, b); unanswered || len(got) != 0 {
+		t.Errorf("got %v, unanswered %v, want nothing and false", got, unanswered)
 	}
 }

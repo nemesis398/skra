@@ -85,8 +85,9 @@ var _ Paperless = (*paperless.Client)(nil)
 // may be nil, and then a dnssd address is taken without that check; the live
 // status query still never connects there.
 //
-// Scanners lists the scanners the Scan tab offers; it may be nil, and then
-// there are none. Scanner makes a client for the scanner at an eSCL root; it
+// Scanners lists the scanners the Scan tab offers, and reports whether a
+// scanner was seen but did not answer in time; it may be nil, and then there
+// are none. Scanner makes a client for the scanner at an eSCL root; it
 // may be nil, and then escl.New does. Scans keeps the scans while they are
 // open; it may be nil, and then nothing can be scanned. Paperless is where a
 // scan may be sent; it is nil when the config names no Paperless, and then
@@ -98,7 +99,7 @@ type Deps struct {
 	ReadLog  func(ctx context.Context, n int) ([]string, error)
 	Resolver printer.Resolver
 
-	Scanners func(ctx context.Context) []escl.Scanner
+	Scanners func(ctx context.Context) ([]escl.Scanner, bool)
 	Scanner  func(url string) (ScannerClient, error)
 	Scans    *scan.Store
 

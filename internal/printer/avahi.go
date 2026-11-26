@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -153,7 +155,8 @@ type Found struct {
 // Browse asks avahi for the services of type regtype, such as _uscan._tcp, in
 // the local domain, and resolves each. It collects announcements until avahi
 // says it has sent what it knows, or for two seconds. A service that does not
-// resolve is left out. Services on this machine are kept: the caller decides
+// resolve is listed at its last address, or left out and named in an error
+// wrapping ErrUnanswered, beside the services it did find. Services on this machine are kept: the caller decides
 // what it may talk to. The caller's context bounds the whole call.
 func (Avahi) Browse(ctx context.Context, regtype string) ([]Found, error) {
 	conn, err := dbus.SystemBus()
@@ -186,17 +189,53 @@ func (Avahi) Browse(ctx context.Context, regtype string) ([]Found, error) {
 	if err != nil {
 		return nil, fmt.Errorf("avahi could not browse %s: %w", regtype, err)
 	}
-	var found []Found
-	for _, it := range items {
+	return resolveAll(items, func(it item) (Found, error) {
 		r, err := resolveService(ctx, conn, it.name, it.regtype, it.domain)
 		if err != nil {
-			continue
+			return Found{}, err
 		}
 		addr, zone, err := r.ip()
 		if err != nil {
+			return Found{}, err
+		}
+		return Found{Name: it.name, Host: addr.WithZone(zone).String(), Port: r.port, TXT: txtMap(r.txt)}, nil
+	})
+}
+
+// ErrUnanswered is wrapped by Browse's error when a service was announced
+// but did not answer its resolve, and skra knew no earlier address for it.
+var ErrUnanswered = errors.New("did not answer in time")
+
+// lastFound holds the last Found each item resolved to, so a service whose
+// resolve stalls, such as a scanner that dozes, is still listed at the
+// address it last had.
+var lastFound sync.Map // item -> Found
+
+// resolveAll resolves each item. A failed resolve is logged; the item is
+// then listed at its last address, if it ever resolved, and otherwise left
+// out and named in an error that wraps ErrUnanswered, beside the services
+// that did resolve.
+func resolveAll(items []item, resolve func(item) (Found, error)) ([]Found, error) {
+	var found []Found
+	var unanswered []string
+	for _, it := range items {
+		f, err := resolve(it)
+		if err == nil {
+			lastFound.Store(it, f)
+			found = append(found, f)
 			continue
 		}
-		found = append(found, Found{Name: it.name, Host: addr.WithZone(zone).String(), Port: r.port, TXT: txtMap(r.txt)})
+		log.Printf("skra: resolving %q (%s): %v", it.name, it.regtype, err)
+		if last, ok := lastFound.Load(it); ok {
+			f := last.(Found)
+			log.Printf("skra: listing %q at its last address %s", it.name, f.Host)
+			found = append(found, f)
+			continue
+		}
+		unanswered = append(unanswered, strconv.Quote(it.name))
+	}
+	if len(unanswered) > 0 {
+		return found, fmt.Errorf("%w: %s", ErrUnanswered, strings.Join(unanswered, ", "))
 	}
 	return found, nil
 }

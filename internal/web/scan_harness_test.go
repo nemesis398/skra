@@ -79,7 +79,7 @@ func TestScanThroughTheFake(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(cfg, Deps{CUPS: testenv.Client(t), Store: db, Scans: scans,
-		Scanners: func(ctx context.Context) []escl.Scanner { return escl.Find(ctx, cfg.Scanners, nil) },
+		Scanners: func(ctx context.Context) ([]escl.Scanner, bool) { return escl.Find(ctx, cfg.Scanners, nil) },
 	}, NewToken())
 	t.Cleanup(s.stopScans)
 	h := s.Handler()
@@ -194,7 +194,7 @@ func TestThreePageFeederScanBecomesOnePDF(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(cfg, Deps{CUPS: testenv.Client(t), Store: db, Scans: scans,
-		Scanners: func(ctx context.Context) []escl.Scanner { return escl.Find(ctx, cfg.Scanners, nil) },
+		Scanners: func(ctx context.Context) ([]escl.Scanner, bool) { return escl.Find(ctx, cfg.Scanners, nil) },
 	}, NewToken())
 	t.Cleanup(s.stopScans)
 	// One clock for the server and the name the test expects, so a run

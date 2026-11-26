@@ -282,8 +282,8 @@ func TestWaitingScanIsLocked(t *testing.T) {
 		f.NeverFile()
 		rig := newSendRig(t, f, "", "")
 		sc := &jobScanner{}
-		rig.s.deps.Scanners = func(context.Context) []escl.Scanner {
-			return []escl.Scanner{{Name: fakeScannerName, URL: scannerURL, Declared: true}}
+		rig.s.deps.Scanners = func(context.Context) ([]escl.Scanner, bool) {
+			return []escl.Scanner{{Name: fakeScannerName, URL: scannerURL, Declared: true}}, false
 		}
 		rig.s.deps.Scanner = func(string) (ScannerClient, error) { return sc, nil }
 		sess := addPages(t, rig.scans, scannerURL, 2)
