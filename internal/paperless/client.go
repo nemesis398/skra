@@ -221,18 +221,21 @@ func (c *Client) FindByFileName(ctx context.Context, name string) (int, bool, er
 	return 0, false, nil
 }
 
-// Upload posts pdf to post_document and returns Paperless's task id. The
-// multipart body is written through a pipe, so the PDF is never all in
-// memory. Once a byte of the body went out, a failure without an answer is
-// InDoubt.
-func (c *Client) Upload(ctx context.Context, u Upload, pdf io.Reader) (string, error) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	mw := multipart.NewWriter(pw)
-	ctype := mw.FormDataContentType()
-	src := &source{r: pdf}
-	go func() { pw.CloseWithError(writeForm(mw, u, src)) }()
-	data, err := c.do(ctx, c.uploads, http.MethodPost, "/api/documents/post_document/", nil, pr, ctype)
+// Upload posts pdf, which holds size bytes, to post_document and returns
+// Paperless's task id. Paperless reads a body of unknown length as an empty
+// form, so the request carries its length: the head and the tail of the
+// multipart body are built up front and the PDF goes between them from pdf,
+// never all in memory. A pdf that does not hold size bytes is an error. Once
+// a byte of the body went out, a failure without an answer is InDoubt.
+func (c *Client) Upload(ctx context.Context, u Upload, pdf io.Reader, size int64) (string, error) {
+	head, tail, ctype, err := multipartFrame(u)
+	if err != nil {
+		return "", fmt.Errorf("build the Paperless request: %w", err)
+	}
+	src := &source{r: pdf, want: size}
+	body := io.MultiReader(bytes.NewReader(head), src, bytes.NewReader(tail))
+	length := int64(len(head)) + size + int64(len(tail))
+	data, err := c.do(ctx, c.uploads, http.MethodPost, "/api/documents/post_document/", nil, body, ctype, length)
 	if err != nil {
 		if serr := src.failure(); serr != nil && ctx.Err() == nil {
 			return "", fmt.Errorf("read the PDF for Paperless: %w", serr)
@@ -246,7 +249,11 @@ func (c *Client) Upload(ctx context.Context, u Upload, pdf io.Reader) (string, e
 	return task, nil
 }
 
-func writeForm(mw *multipart.Writer, u Upload, pdf io.Reader) error {
+// multipartFrame is the multipart body of u without the PDF: head ends where
+// the PDF starts and tail starts where it ends.
+func multipartFrame(u Upload) (head, tail []byte, ctype string, err error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
 	fields := map[string]string{}
 	if u.Title != "" {
 		fields["title"] = u.Title
@@ -259,32 +266,43 @@ func writeForm(mw *multipart.Writer, u Upload, pdf io.Reader) error {
 	}
 	for _, k := range slices.Sorted(maps.Keys(fields)) {
 		if err := mw.WriteField(k, fields[k]); err != nil {
-			return err
+			return nil, nil, "", err
 		}
 	}
 	h := textproto.MIMEHeader{}
 	h.Set("Content-Disposition", multipart.FileContentDisposition("document", u.FileName))
 	h.Set("Content-Type", "application/pdf")
-	part, err := mw.CreatePart(h)
-	if err != nil {
-		return err
+	if _, err := mw.CreatePart(h); err != nil {
+		return nil, nil, "", err
 	}
-	if _, err := io.Copy(part, pdf); err != nil {
-		return err
+	n := buf.Len()
+	if err := mw.Close(); err != nil {
+		return nil, nil, "", err
 	}
-	return mw.Close()
+	all := buf.Bytes()
+	return all[:n:n], all[n:], mw.FormDataContentType(), nil
 }
 
 // source records the first error reading the PDF, to tell it from a
 // network failure.
 type source struct {
-	r   io.Reader
-	mu  sync.Mutex
-	err error
+	r    io.Reader
+	want int64 // the bytes r must give: no fewer, no more
+	got  int64
+	mu   sync.Mutex
+	err  error
 }
 
 func (s *source) Read(p []byte) (int, error) {
 	n, err := s.r.Read(p)
+	s.got += int64(n)
+	if s.got > s.want {
+		n -= int(s.got - s.want)
+		s.got = s.want
+		err = errors.New("the PDF is longer than its size")
+	} else if err == io.EOF && s.got < s.want {
+		err = io.ErrUnexpectedEOF
+	}
 	if err != nil && err != io.EOF {
 		s.mu.Lock()
 		if s.err == nil {
@@ -350,7 +368,7 @@ func (c *Client) getJSON(ctx context.Context, path string, q url.Values, v any) 
 }
 
 // do sends one request and returns the body of a 2xx answer.
-func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q url.Values, body io.Reader, ctype string) ([]byte, error) {
+func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q url.Values, body io.Reader, ctype string, length ...int64) ([]byte, error) {
 	if c.base == nil {
 		return nil, newError(Unreachable, "", "the Paperless address is not an https URL", "")
 	}
@@ -361,11 +379,14 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q
 	u := *c.base
 	u.Path += path
 	u.RawQuery = q.Encode()
-	// NewRequest sets ContentLength and GetBody for a bytes.Reader; only the
-	// upload's pipe goes chunked.
+	// NewRequest sets ContentLength and GetBody for a bytes.Reader only; any
+	// other body goes chunked unless the caller gives its length.
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("build the Paperless request: %w", err)
+	}
+	if len(length) > 0 {
+		req.ContentLength = length[0]
 	}
 	sent := count(req)
 	req.Header.Set("Authorization", "Token "+token)

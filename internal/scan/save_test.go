@@ -11,6 +11,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -837,5 +838,41 @@ func TestWritePDFOfMatchesSave(t *testing.T) {
 	}
 	if !bytes.Equal(buf.Bytes(), written) {
 		t.Errorf("WritePDFOf wrote %d bytes, Save wrote %d different bytes", buf.Len(), len(written))
+	}
+}
+
+// TestSendPDFIsWritePDFOfInAnUnnamedFile: the file SendPDF returns holds the
+// bytes WritePDFOf writes, its size is the length, and the session directory
+// gets no new name.
+func TestSendPDFIsWritePDFOfInAnUnnamedFile(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 2)
+	if err := s.Rotate(2, 90); err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	if err := WritePDFOf(s, &want); err != nil {
+		t.Fatal(err)
+	}
+	before := names(t, s.dir)
+
+	f, size, err := s.SendPDF()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if after := names(t, s.dir); !slices.Equal(before, after) {
+		t.Errorf("session directory was %q, is %q", before, after)
+	}
+	if size != int64(want.Len()) {
+		t.Errorf("size = %d, want %d", size, want.Len())
+	}
+	got, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want.Bytes()) {
+		t.Errorf("the file holds %d bytes, WritePDFOf wrote %d different bytes", len(got), want.Len())
 	}
 }

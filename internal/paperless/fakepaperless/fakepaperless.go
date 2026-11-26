@@ -399,6 +399,12 @@ func (f *Fake) createCorrespondent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Fake) postDocument(w http.ResponseWriter, r *http.Request) {
+	// Paperless's Django reads a body of unknown length (chunked, or HTTP/2
+	// without content-length) as an empty form.
+	if r.ContentLength < 0 {
+		answer(w, http.StatusBadRequest, map[string][]string{"document": {"No file was submitted."}})
+		return
+	}
 	d, given, err := readDocument(r)
 	if err != nil {
 		answer(w, http.StatusBadRequest, map[string][]string{"document": {err.Error()}})

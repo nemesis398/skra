@@ -156,7 +156,7 @@ func TestUploadSendsTitleTypeAndCorrespondent(t *testing.T) {
 	f := newFake(t)
 	dt, co := f.AddDocumentType("Brief"), f.AddCorrespondent("IKK classic")
 	u := Upload{FileName: "skra-abc-1.pdf", Title: "Beitrag 2027", DocumentType: dt, Correspondent: co}
-	task, err := newClient(t, f).Upload(t.Context(), u, bytes.NewReader(pdf))
+	task, err := newClient(t, f).Upload(t.Context(), u, bytes.NewReader(pdf), int64(len(pdf)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestUploadSendsTitleTypeAndCorrespondent(t *testing.T) {
 
 func TestUploadOmitsZeroIDs(t *testing.T) {
 	f := newFake(t)
-	if _, err := newClient(t, f).Upload(t.Context(), Upload{FileName: "a.pdf", Title: "A"}, bytes.NewReader(pdf)); err != nil {
+	if _, err := newClient(t, f).Upload(t.Context(), Upload{FileName: "a.pdf", Title: "A"}, bytes.NewReader(pdf), int64(len(pdf))); err != nil {
 		t.Fatal(err)
 	}
 	if d := f.Documents()[0]; d.DocumentType != 0 || d.Correspondent != 0 {
@@ -183,7 +183,7 @@ func TestUploadOmitsZeroIDs(t *testing.T) {
 func TestUploadPDFErrorIsNotSent(t *testing.T) {
 	f := newFake(t)
 	broken := errors.New("the disk is gone")
-	_, err := newClient(t, f).Upload(t.Context(), Upload{FileName: "a.pdf"}, io.MultiReader(bytes.NewReader(pdf), errReader{broken}))
+	_, err := newClient(t, f).Upload(t.Context(), Upload{FileName: "a.pdf"}, io.MultiReader(bytes.NewReader(pdf), errReader{broken}), int64(len(pdf))+10)
 	var pe *Error
 	if !errors.Is(err, broken) || errors.As(err, &pe) {
 		t.Fatalf("err = %v", err)
@@ -201,7 +201,7 @@ func TestFindByFileName(t *testing.T) {
 	f := newFake(t)
 	f.FileAfter(300 * time.Millisecond)
 	c := newClient(t, f)
-	if _, err := c.Upload(t.Context(), Upload{FileName: "skra-abc-1.pdf"}, bytes.NewReader(pdf)); err != nil {
+	if _, err := c.Upload(t.Context(), Upload{FileName: "skra-abc-1.pdf"}, bytes.NewReader(pdf), int64(len(pdf))); err != nil {
 		t.Fatal(err)
 	}
 	find := func(name string) (int, bool) {
@@ -271,7 +271,7 @@ type kindCase struct {
 
 func upload(u Upload) func(context.Context, *Client) error {
 	return func(ctx context.Context, c *Client) error {
-		_, err := c.Upload(ctx, u, bytes.NewReader(pdf))
+		_, err := c.Upload(ctx, u, bytes.NewReader(pdf), int64(len(pdf)))
 		return err
 	}
 }
@@ -338,7 +338,7 @@ func kindCases(token string) []kindCase {
 		kindCase{name: "deadline mid-body", setup: switched(func(*fakepaperless.Fake) {}), call: func(ctx context.Context, c *Client) error {
 			ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 			defer cancel()
-			_, err := c.Upload(ctx, Upload{FileName: "a.pdf"}, &slowPDF{ctx: ctx})
+			_, err := c.Upload(ctx, Upload{FileName: "a.pdf"}, &slowPDF{ctx: ctx}, int64(len(pdf))+10)
 			return err
 		}, kind: InDoubt},
 	)
@@ -407,7 +407,7 @@ func TestRedirectToAnotherHostIsRefused(t *testing.T) {
 		{"Account", func() error { _, err := c.Account(t.Context()); return err }},
 		{"CreateCorrespondent", func() error { _, err := c.CreateCorrespondent(t.Context(), "Neu"); return err }},
 		{"Upload", func() error {
-			_, err := c.Upload(t.Context(), Upload{FileName: "a.pdf"}, bytes.NewReader(pdf))
+			_, err := c.Upload(t.Context(), Upload{FileName: "a.pdf"}, bytes.NewReader(pdf), int64(len(pdf)))
 			return err
 		}},
 	}
@@ -480,7 +480,7 @@ func TestUploadStreams(t *testing.T) {
 			}
 		}
 	}()
-	_, err := c.Upload(t.Context(), Upload{FileName: "big.pdf"}, &zeros{n: size})
+	_, err := c.Upload(t.Context(), Upload{FileName: "big.pdf"}, &zeros{n: size}, size)
 	close(done)
 	if err != nil {
 		t.Fatal(err)
@@ -566,7 +566,7 @@ func TestBodySizeIsSentWhenKnown(t *testing.T) {
 		chunked bool
 	}{
 		{"create correspondent", func(ctx context.Context, c *Client) error { _, err := c.CreateCorrespondent(ctx, "Neu"); return err }, false},
-		{"upload", upload(Upload{FileName: "a.pdf"}), true},
+		{"upload", upload(Upload{FileName: "a.pdf"}), false}, // Paperless reads a chunked upload as an empty form
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -612,6 +612,83 @@ func TestAnswerThatIsNotJSONGivesTheStatus(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "<") {
 				t.Fatalf("HTML in %q", err.Error())
+			}
+		})
+	}
+}
+
+// TestUploadSendsItsLength: the request carries a Content-Length that is
+// the number of body bytes, and the document part holds the PDF as given.
+func TestUploadSendsItsLength(t *testing.T) {
+	var (
+		declared, read int64 = -2, -2
+		got            []byte
+		name, title    string
+	)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		declared = r.ContentLength
+		body, err := io.ReadAll(r.Body)
+		read = int64(len(body))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		mr, err := r.MultipartReader()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for {
+			part, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			data, _ := io.ReadAll(part)
+			switch part.FormName() {
+			case "document":
+				got, name = data, part.FileName()
+			case "title":
+				title = string(data)
+			}
+		}
+		io.WriteString(w, `"task-1"`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, writeToken(t, "", "tok"), srv.Client())
+	task, err := c.Upload(t.Context(), Upload{FileName: "a.pdf", Title: "A"}, bytes.NewReader(pdf), int64(len(pdf)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task != "task-1" {
+		t.Errorf("task = %q", task)
+	}
+	if declared < 0 || declared != read {
+		t.Errorf("Content-Length %d, the server read %d bytes", declared, read)
+	}
+	if !bytes.Equal(got, pdf) || name != "a.pdf" || title != "A" {
+		t.Errorf("document %q %q (%q), title %q", got, name, pdf, title)
+	}
+}
+
+// TestUploadSizeMustMatch: a size other than the length of the reader is an
+// error and files nothing.
+func TestUploadSizeMustMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int64
+	}{
+		{"size too small", int64(len(pdf)) - 3},
+		{"size too large", int64(len(pdf)) + 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			_, err := newClient(t, f).Upload(t.Context(), Upload{FileName: "a.pdf"}, bytes.NewReader(pdf), tc.size)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if n := len(f.Documents()); n != 0 {
+				t.Fatalf("%d documents", n)
 			}
 		})
 	}

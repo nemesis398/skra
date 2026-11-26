@@ -608,7 +608,7 @@ func (stuckPaperless) CreateCorrespondent(ctx context.Context, _ string) (paperl
 	<-ctx.Done()
 	return paperless.Item{}, ctx.Err()
 }
-func (stuckPaperless) Upload(ctx context.Context, _ paperless.Upload, _ io.Reader) (string, error) {
+func (stuckPaperless) Upload(ctx context.Context, _ paperless.Upload, _ io.Reader, _ int64) (string, error) {
 	<-ctx.Done()
 	return "", ctx.Err()
 }

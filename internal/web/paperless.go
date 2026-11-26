@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -274,17 +273,20 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// upload streams the PDF of the scan to Paperless through a pipe, so the
-// PDF is never all in memory. It does not end with the request: a tab that
-// closes during the upload leaves the send to the wait.
+// upload sends the PDF of the scan to Paperless from a file of its own that
+// has no name, so the upload has a length and the PDF is never all in
+// memory. It does not end with the request: a tab that closes during the
+// upload leaves the send to the wait.
 func (s *Server) upload(sess *scan.Session, send scan.Send) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), uploadTimeout)
 	defer cancel()
-	pr, pw := io.Pipe()
-	go func() { pw.CloseWithError(scan.WritePDFOf(sess, pw)) }()
-	defer pr.Close() // ends the writer when the upload stopped reading
+	f, size, err := sess.SendPDF()
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
 	return s.deps.Paperless.Upload(ctx, paperless.Upload{FileName: send.FileName, Title: send.Title,
-		DocumentType: send.DocumentType, Correspondent: send.Correspondent}, pr)
+		DocumentType: send.DocumentType, Correspondent: send.Correspondent}, f, size)
 }
 
 // sendRefused answers a send that reached no document, and records it.

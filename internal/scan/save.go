@@ -252,6 +252,34 @@ func WritePDFOf(sess *Session, w io.Writer) error {
 	return writePDF(sess, sess.PageList(), w)
 }
 
+// SendPDF writes the PDF of sess, as WritePDFOf does, to a file of its own
+// and returns it, positioned at 0, with its size. The file has no name in
+// the session directory: it is removed at once, so a crash leaves nothing
+// behind. The caller closes the file.
+func (s *Session) SendPDF() (f *os.File, size int64, err error) {
+	f, err = os.CreateTemp(s.dir, "send-*.pdf")
+	if err != nil {
+		return nil, 0, fmt.Errorf("scan: %w", err)
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("scan: %w", err)
+	}
+	if err := WritePDFOf(s, f); err != nil {
+		_ = f.Close()
+		return nil, 0, err
+	}
+	size, err = f.Seek(0, io.SeekCurrent)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("scan: %w", err)
+	}
+	return f, size, nil
+}
+
 // writePDF writes the given pages of sess to w as one PDF, reading the page
 // files out of the session directory.
 func writePDF(sess *Session, pages []Page, w io.Writer) error {

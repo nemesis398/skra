@@ -469,7 +469,7 @@ func TestFakeRunsInsideSynctest(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := paperless.New(f.URL(), path, f.Client())
-		if _, err := c.Upload(t.Context(), paperless.Upload{FileName: "skra-a-1.pdf"}, strings.NewReader("%PDF-1.4")); err != nil {
+		if _, err := c.Upload(t.Context(), paperless.Upload{FileName: "skra-a-1.pdf"}, strings.NewReader("%PDF-1.4"), 8); err != nil {
 			t.Fatal(err)
 		}
 		if _, found, err := c.FindByFileName(t.Context(), "skra-a-1.pdf"); err != nil || found {
@@ -481,4 +481,51 @@ func TestFakeRunsInsideSynctest(t *testing.T) {
 			t.Fatalf("after an hour: %d, %v, %v", id, found, err)
 		}
 	})
+}
+
+// TestPostDocumentWithoutLengthIsRefused: Paperless reads a body of unknown
+// length as an empty form, so the fake answers 400 and files nothing.
+func TestPostDocumentWithoutLengthIsRefused(t *testing.T) {
+	f := New()
+	defer f.Close()
+	ctype, body := document(t, "a.pdf", nil)
+	data, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		body io.Reader
+	}{
+		{"multi reader", io.MultiReader(bytes.NewReader(data))},
+		{"pipe", func() io.Reader {
+			pr, pw := io.Pipe()
+			go func() { pw.Write(data); pw.Close() }()
+			return pr
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, f.URL()+"/api/documents/post_document/", tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// NewRequest leaves ContentLength 0 for these readers: the
+			// transport sends them chunked.
+			req.Header.Set("Authorization", token(f))
+			req.Header.Set("Accept", "application/json; version=10")
+			req.Header.Set("Content-Type", ctype)
+			resp, err := f.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			answer, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(answer), "No file was submitted.") {
+				t.Fatalf("status %d: %s", resp.StatusCode, answer)
+			}
+			if n := len(f.Documents()); n != 0 {
+				t.Fatalf("%d documents", n)
+			}
+		})
+	}
 }
