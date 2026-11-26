@@ -3,10 +3,13 @@
 package printer
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"maps"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -256,4 +259,28 @@ func forgetLastFound(t *testing.T) {
 	t.Helper()
 	lastFound.Clear()
 	t.Cleanup(lastFound.Clear)
+}
+
+// Every failed resolve leaves a log line, and so does listing a service at
+// its last address: a scanner missing from the list can be traced.
+func TestResolveAllLogs(t *testing.T) {
+	forgetLastFound(t)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	a := item{"Brother", "_uscan._tcp", "local"}
+	b := item{"Canon", "_uscan._tcp", "local"}
+	if _, err := resolveAll([]item{a}, resolver(map[string]Found{"Brother": {Name: "Brother", Host: "10.0.0.5", Port: 80}})); err != nil {
+		t.Fatal(err)
+	}
+	resolveAll([]item{a, b}, resolver(nil))
+	for _, want := range []string{
+		`skra: resolving "Brother" (_uscan._tcp): timeout reached`,
+		`skra: listing "Brother" at its last address 10.0.0.5`,
+		`skra: resolving "Canon" (_uscan._tcp): timeout reached`,
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, buf.String())
+		}
+	}
 }

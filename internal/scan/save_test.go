@@ -876,3 +876,19 @@ func TestSendPDFIsWritePDFOfInAnUnnamedFile(t *testing.T) {
 		t.Errorf("the file holds %d bytes, WritePDFOf wrote %d different bytes", len(got), want.Len())
 	}
 }
+
+// The send file's name is one the session loader sweeps as temporary, so a
+// crash between making it and removing its name leaves nothing behind.
+func TestSendPDFNameIsSwept(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	f, _, err := s.SendPDF()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if name := filepath.Base(f.Name()); !isTemp(name) {
+		t.Errorf("%q is not swept as a temporary file", name)
+	}
+}

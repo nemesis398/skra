@@ -185,8 +185,9 @@ func TestFindReportsAnUnansweredScanner(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	// The Brother comes in the same browse as the error.
 	b := &fakeBrowser{
-		found: map[string][]Found{"_uscans._tcp": {brother(443)}},
+		found: map[string][]Found{"_uscan._tcp": {brother(80)}},
 		err:   map[string]error{"_uscan._tcp": fmt.Errorf("%w: %q", printer.ErrUnanswered, "Canon")},
 	}
 	got, unanswered := Find(context.Background(), nil, b)

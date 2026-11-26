@@ -687,6 +687,15 @@ func TestUploadSizeMustMatch(t *testing.T) {
 			if err == nil {
 				t.Fatal("no error")
 			}
+			// A PDF of the wrong size is skrá's own fault, found before the
+			// body ended: a clean refusal, never in doubt.
+			var pe *Error
+			if errors.As(err, &pe) {
+				t.Errorf("err = %v (%v), want a PDF read error", err, pe.Kind)
+			}
+			if tc.size > int64(len(pdf)) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("err = %v, want io.ErrUnexpectedEOF for a PDF shorter than its size", err)
+			}
 			if n := len(f.Documents()); n != 0 {
 				t.Fatalf("%d documents", n)
 			}

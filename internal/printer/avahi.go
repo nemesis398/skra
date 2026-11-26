@@ -156,8 +156,9 @@ type Found struct {
 // the local domain, and resolves each. It collects announcements until avahi
 // says it has sent what it knows, or for two seconds. A service that does not
 // resolve is listed at its last address, or left out and named in an error
-// wrapping ErrUnanswered, beside the services it did find. Services on this machine are kept: the caller decides
-// what it may talk to. The caller's context bounds the whole call.
+// wrapping ErrUnanswered, beside the services it did find. Services on this
+// machine are kept: the caller decides what it may talk to. The caller's
+// context bounds the whole call.
 func (Avahi) Browse(ctx context.Context, regtype string) ([]Found, error) {
 	conn, err := dbus.SystemBus()
 	if err != nil {

@@ -254,10 +254,11 @@ func WritePDFOf(sess *Session, w io.Writer) error {
 
 // SendPDF writes the PDF of sess, as WritePDFOf does, to a file of its own
 // and returns it, positioned at 0, with its size. The file has no name in
-// the session directory: it is removed at once, so a crash leaves nothing
-// behind. The caller closes the file.
+// the session directory: it is removed at once, and its name is one the
+// session loader sweeps as a temporary file, so even a crash before the
+// removal leaves nothing behind. The caller closes the file.
 func (s *Session) SendPDF() (f *os.File, size int64, err error) {
-	f, err = os.CreateTemp(s.dir, "send-*.pdf")
+	f, err = os.CreateTemp(s.dir, manifestName+".send-*.tmp")
 	if err != nil {
 		return nil, 0, fmt.Errorf("scan: %w", err)
 	}
