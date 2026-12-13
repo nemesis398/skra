@@ -115,6 +115,7 @@ type Send struct {
 	Docs          int       `json:",omitempty"` // a partial send: the documents that arrived
 	Filed         int       `json:",omitempty"` // a partial send: the pages of those documents
 	Sent          int       `json:",omitempty"` // a partial send: the pages that were sent
+	Changed       bool      `json:",omitempty"` // a partial send: a page was added or dropped since
 }
 
 // manifest is what session.json holds.
@@ -525,6 +526,18 @@ func (s *Session) Partial(docs, pages int) error {
 	return nil
 }
 
+// changing marks a partial send as changed, for a page that is added or
+// dropped, and returns what takes the mark back. A turn does not change it,
+// and neither does a page of a scan whose send is in another state. The caller
+// holds s.mu.
+func (s *Session) changing() (undo func()) {
+	if s.send == nil || s.send.State != Partial || s.send.Changed {
+		return func() {}
+	}
+	s.send.Changed = true
+	return func() { s.send.Changed = false }
+}
+
 // CancelSend records that the send was refused before it began, so no
 // document can exist of it. The pages are free again, but the number of the
 // send stays, so the next file of the session has another name.
@@ -590,8 +603,10 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 	}
 	if err == nil {
 		s.Pages = append(s.Pages, page)
+		undo := s.changing()
 		if err = s.save(); err != nil {
 			s.Pages = s.Pages[:len(s.Pages)-1]
+			undo()
 		}
 	}
 	if err != nil {
@@ -683,8 +698,10 @@ func (s *Session) Drop(n int) error {
 	}
 	dropped := s.Pages[i]
 	s.Pages = slices.Delete(slices.Clone(s.Pages), i, i+1)
+	undo := s.changing()
 	if err := s.save(); err != nil {
 		s.Pages = slices.Insert(slices.Clone(s.Pages), i, dropped)
+		undo()
 		return err
 	}
 	// The manifest no longer lists the file, so a failure here leaves only

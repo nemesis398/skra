@@ -928,13 +928,19 @@ function showScans(fresh = false) {
   showScanButtons();
 }
 
-// showFiled draws the fragment's lines of the sends Paperless filed into
-// their slot, which the Scan tab has only with Paperless. A filed scan is
-// gone from the fragment, so its line must not wait for the shown scan.
+// showFiled draws the fragment's lines of the sends Paperless filed, and of
+// the kept scans whose send ended partial or overdue, into their slot, which
+// the Scan tab has only with Paperless. A filed scan is gone from the
+// fragment, so its line must not wait for the shown scan. The fragment is the
+// same for every tab, so a line of a kept scan is left out here when this tab
+// shows the scan or has its unsaved row above the form.
 function showFiled(frag) {
   const slot = $("scan-filed");
   if (!slot) return;
-  const lines = [...frag.querySelectorAll(".filed")];
+  const lines = [...frag.querySelectorAll(".filed, .kept")].filter((l) => {
+    const id = l.dataset.kept;
+    return !id || (id !== scanSession && !document.querySelector(`[data-unsaved="${id}"]`));
+  });
   slot.replaceChildren(...lines);
   slot.hidden = !lines.length;
 }
@@ -1174,11 +1180,14 @@ async function discardScan(b) {
 }
 
 // dropOffer removes the row that offers a scan kept from before, and the
-// heading with the last one.
+// heading with the last one, and the line the scan has among the filed sends.
 function dropOffer(id) {
   document.querySelector(`[data-unsaved="${id}"]`)?.remove();
   const box = $("scan-unsaved");
   if (box && !box.querySelector("[data-unsaved]")) box.remove();
+  document.querySelector(`[data-kept="${id}"]`)?.remove();
+  const slot = $("scan-filed");
+  if (slot && !slot.children.length) slot.hidden = true;
 }
 
 // continueScan shows a scan kept from before, to scan more into, turn, drop

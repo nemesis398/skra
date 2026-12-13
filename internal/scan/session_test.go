@@ -1182,3 +1182,100 @@ func TestSessionJSONOfBeforeLoads(t *testing.T) {
 		}
 	}
 }
+
+// TestPartialChangedByAddAndDrop: a page added to or dropped from a partial
+// scan marks the send changed, which a count could not tell from a drop and
+// an add; a turn does not, and the mark survives a restart and goes with the
+// next send.
+func TestPartialChangedByAddAndDrop(t *testing.T) {
+	partial := func(t *testing.T) (*Store, string, *Session) {
+		st, dir := newStore(t)
+		s := newSession(t, st)
+		addPages(t, s, 5)
+		if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Partial(1, 2); err != nil {
+			t.Fatal(err)
+		}
+		return st, dir, s
+	}
+	changed := func(s *Session) bool { rec, _ := s.Send(); return rec.Changed }
+
+	t.Run("turn", func(t *testing.T) {
+		_, _, s := partial(t)
+		if err := s.Rotate(1, 90); err != nil {
+			t.Fatal(err)
+		}
+		if changed(s) {
+			t.Error("a turn marked the send changed")
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		do   func(*Session) error
+	}{
+		{"drop", func(s *Session) error { return s.Drop(2) }},
+		{"add", func(s *Session) error { _, err := s.AddPage(bytes.NewReader(jpegBytes(t, 8, 8))); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dir, s := partial(t)
+			if err := tc.do(s); err != nil {
+				t.Fatal(err)
+			}
+			if !changed(s) {
+				t.Fatal("the send is not marked changed")
+			}
+			st2, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := st2.Get(s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !changed(got) {
+				t.Error("the mark did not survive a restart")
+			}
+			next, err := got.BeginSend("Invoice", 1, 1, sendNow)
+			if err != nil || next.Changed {
+				t.Errorf("next send = %+v, %v; want no mark", next, err)
+			}
+		})
+	}
+	t.Run("not partial", func(t *testing.T) {
+		st, _ := newStore(t)
+		s := newSession(t, st)
+		addPages(t, s, 2)
+		if err := s.Drop(1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Overdue(); err != nil {
+			t.Fatal(err)
+		}
+		addPages(t, s, 1)
+		if changed(s) {
+			t.Error("an overdue send was marked changed")
+		}
+	})
+	t.Run("a failed save", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("the root writes to a directory without write rights")
+		}
+		_, dir, s := partial(t)
+		sd := filepath.Join(dir, "scans", s.ID)
+		if err := os.Chmod(sd, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sd, 0o700) })
+		if err := s.Drop(1); err == nil {
+			t.Fatal("Drop on a scan that cannot be written was taken")
+		}
+		if changed(s) {
+			t.Error("a drop that failed marked the send changed")
+		}
+	})
+}

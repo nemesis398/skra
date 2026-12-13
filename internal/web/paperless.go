@@ -49,7 +49,8 @@ const (
 	sentText        = "Sent to Paperless, waiting for it to file the document."
 	badIDText       = "Pick the document type and the correspondent again."
 	overdueFormat   = "Paperless took the file at %s but has not filed it. Look in Paperless before you send it again."
-	partialFormat   = "Paperless made %s with %d of the %s you sent. Separator sheets do not count. Check them in Paperless, then discard this scan: sending it again would file them twice."
+	partialFormat   = "Paperless made %s with %d of the %s you sent. Separator sheets do not count. Check them in Paperless: if nothing is missing, discard this scan; if something is, drop the pages that arrived and send the rest."
+	changedFormat   = "Paperless made %s with %d of the %s you sent. This scan has changed since, so check which of its pages are still missing there before you send or discard it."
 	sendFailedText  = "Could not send the scan: "
 	sendBrokenText  = "Could not send the scan. Try again."
 	corrInDoubtText = "Paperless may not have made the correspondent: send again, and skrá looks the name up first."
@@ -259,6 +260,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusInternalServerError, sendBrokenText, "bad")
 		return
 	}
+	s.sendBegun(sess.ID)
 	task, err := s.upload(sess, send)
 	var pe *paperless.Error
 	switch {
@@ -333,10 +335,12 @@ type sendWait struct {
 }
 
 // run returns the documents when they hold all the pages. It returns them
-// with errPartial when some are there, the pages fall short, and either no
-// further document came for sendSettle or the cap after at has passed; with
-// the cap passed and no document, it returns errOverdue. It returns the
-// token's refusal, also after some documents, or the end of ctx.
+// with errPartial when some are there, the pages fall short, and either a look
+// that answered found nothing new for sendSettle or the cap after at has
+// passed; with the cap passed and no document, it returns errOverdue. A look
+// that failed never ends the wait on the settle time, as it saw nothing. It
+// returns the token's refusal with the documents seen before it, if any, or
+// the end of ctx.
 func (sw sendWait) run(ctx context.Context) ([]paperless.Document, error) {
 	deadline := sw.at.Add(sendWaitCap)
 	every := sendPollFirst
@@ -346,29 +350,33 @@ func (sw sendWait) run(ctx context.Context) ([]paperless.Document, error) {
 		fctx, cancel := context.WithTimeout(ctx, paperlessTimeout)
 		docs, err := sw.find(fctx)
 		cancel()
+		answered := err == nil
 		var pe *paperless.Error
 		switch {
-		case err == nil && len(docs) > 0 && pagesOf(docs) >= sw.pages:
+		case answered && len(docs) > 0 && pagesOf(docs) >= sw.pages:
 			return docs, nil
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		case errors.As(err, &pe) && pe.Kind == paperless.TokenRefused:
-			return nil, err
+			return seen, err
 		}
 		now := sw.now()
-		if err == nil && (len(docs) != len(seen) || pagesOf(docs) != pagesOf(seen)) {
+		if answered && (len(docs) != len(seen) || pagesOf(docs) != pagesOf(seen)) {
 			seen, changed = docs, now
 		}
 		left := deadline.Sub(now)
+		// The settle time counts only on a look that answered, and then it
+		// is still to come, or the wait ends: the wait below is never zero.
 		settle := changed.Add(sendSettle).Sub(now)
+		waiting := answered && len(seen) > 0
 		switch {
-		case len(seen) > 0 && (left <= 0 || settle <= 0):
+		case len(seen) > 0 && (left <= 0 || waiting && settle <= 0):
 			return seen, errPartial
 		case left <= 0:
 			return nil, errOverdue
 		}
 		wait := min(every, left)
-		if len(seen) > 0 {
+		if waiting {
 			wait = min(wait, settle)
 		}
 		t := time.NewTimer(wait)
@@ -422,7 +430,11 @@ func (s *Server) startWait(sess *scan.Session, send scan.Send) {
 			s.sendFiled(sess, send, docs)
 		case s.waitCtx.Err() != nil: // the server stops
 		case errors.Is(err, errPartial):
-			s.sendPartial(sess, send, docs)
+			s.sendPartial(sess, send, docs, "")
+		case len(docs) > 0:
+			// The token was refused after some documents came: they are in
+			// Paperless, so the send is partial, with the refusal first.
+			s.sendPartial(sess, send, docs, sendErrText(err))
 		default:
 			s.sendOverdue(sess, send, err)
 			if waitEnding != nil {
@@ -460,21 +472,70 @@ func (s *Server) sendFiled(sess *scan.Session, send scan.Send, docs []paperless.
 }
 
 // sendPartial frees the scan of a send that Paperless made fewer pages of
-// than were sent, and says what arrived. The scan is kept, because a part may
-// have failed in Paperless and then is only on paper; whoever looks decides.
-func (s *Server) sendPartial(sess *scan.Session, send scan.Send, docs []paperless.Document) {
+// than were sent, and says what arrived, after lead if there is one. The scan
+// is kept, because a part may have failed in Paperless and then is only on
+// paper; whoever looks decides.
+func (s *Server) sendPartial(sess *scan.Session, send scan.Send, docs []paperless.Document, lead string) {
 	// The pages were locked during the wait, so these are the pages sent.
-	now := scan.Send{Docs: len(docs), Filed: pagesOf(docs), Sent: len(sess.PageList())}
+	now := scan.Send{State: scan.Partial, Docs: len(docs), Filed: pagesOf(docs), Sent: len(sess.PageList())}
 	if err := sess.Partial(now.Docs, now.Filed); err != nil {
 		log.Printf("skra: marking the send of scan %s partial: %v", sess.ID, err)
 	}
-	s.sendUnfiled(sess, partialText(now), sendDetail(send.Title, now.Sent, sess.ID))
+	s.sendUnfiled(sess, lead, unfiledText(now, lead), sendDetail(send.Title, now.Sent, sess.ID))
 }
 
 // partialText says what a partial send made: the documents, the pages that
-// came of the pages sent, and what to do.
+// came of the pages sent, and what to do. Once a page was added or dropped it
+// says to look again instead.
 func partialText(send scan.Send) string {
-	return fmt.Sprintf(partialFormat, plural(send.Docs, "document", "documents"), send.Filed, plural(send.Sent, "page", "pages"))
+	format := partialFormat
+	if send.Changed {
+		format = changedFormat
+	}
+	return fmt.Sprintf(format, plural(send.Docs, "document", "documents"), send.Filed, plural(send.Sent, "page", "pages"))
+}
+
+// unfiledText is what a send says that ended partial or overdue: lead, the
+// token's sentence when that ended it, before the partial text, and in place
+// of the overdue one. A partial send that changed since says only its own.
+func unfiledText(send scan.Send, lead string) string {
+	switch send.State {
+	case scan.Partial:
+		if lead != "" && !send.Changed {
+			return lead + " " + partialText(send)
+		}
+		return partialText(send)
+	case scan.Overdue:
+		if lead != "" {
+			return lead
+		}
+		return overdueText(send)
+	}
+	return ""
+}
+
+// sendChanged says under the scan that a page dropped from a partial send
+// changed it, as the text under it told what to do with the pages that were
+// there.
+func (s *Server) sendChanged(sess *scan.Session) {
+	send, ok := sess.Send()
+	if !ok || send.State != scan.Partial || !send.Changed {
+		return
+	}
+	s.scanMu.Lock()
+	if j := s.scanJobs[sess.ID]; j != nil {
+		j.msg, j.class = unfiledText(send, ""), "need"
+	}
+	s.scanMu.Unlock()
+}
+
+// sendBegun drops what the scan said of the send before.
+func (s *Server) sendBegun(id string) {
+	s.scanMu.Lock()
+	if j := s.scanJobs[id]; j != nil {
+		j.msg, j.class, j.lead = "", "", ""
+	}
+	s.scanMu.Unlock()
 }
 
 // sendOverdue frees the scan of a send that Paperless did not file in time,
@@ -483,19 +544,20 @@ func (s *Server) sendOverdue(sess *scan.Session, send scan.Send, why error) {
 	if err := sess.Overdue(); err != nil {
 		log.Printf("skra: marking the send of scan %s overdue: %v", sess.ID, err)
 	}
-	msg := overdueText(send)
+	var lead string
 	if !errors.Is(why, errOverdue) {
-		msg = sendErrText(why)
+		lead = sendErrText(why)
 	}
-	s.sendUnfiled(sess, msg, sendDetail(send.Title, len(sess.PageList()), sess.ID))
+	send.State = scan.Overdue
+	s.sendUnfiled(sess, lead, unfiledText(send, lead), sendDetail(send.Title, len(sess.PageList()), sess.ID))
 }
 
 // sendUnfiled shows msg under a scan whose wait ended without all its pages
-// filed, and records it.
-func (s *Server) sendUnfiled(sess *scan.Session, msg, detail string) {
+// filed, and records it. lead is kept for the line the other tabs get.
+func (s *Server) sendUnfiled(sess *scan.Session, lead, msg, detail string) {
 	s.scanMu.Lock()
 	if j := s.scanJobs[sess.ID]; j != nil {
-		j.msg, j.class = msg, "need"
+		j.msg, j.class, j.lead = msg, "need", lead
 	}
 	s.scanMu.Unlock()
 	s.recordWait("Paperless", detail, errors.New(msg))

@@ -557,6 +557,12 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(r.URL.Query().Get("page_size")); err == nil && n > 0 {
 		size = n
 	}
+	// Like Paperless, the answer holds only the fields the query names, and
+	// the newest document comes first.
+	var only []string
+	if fields := r.URL.Query().Get("fields"); fields != "" {
+		only = strings.Split(fields, ",")
+	}
 	f.mu.Lock()
 	var found []map[string]any
 	for _, d := range f.docs {
@@ -565,10 +571,19 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 			if d.Pages > 0 {
 				count = d.Pages
 			}
-			found = append(found, map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName, "page_count": count})
+			all := map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName, "page_count": count}
+			if only != nil {
+				for k := range all {
+					if !slices.Contains(only, k) {
+						delete(all, k)
+					}
+				}
+			}
+			found = append(found, all)
 		}
 	}
 	f.mu.Unlock()
+	slices.Reverse(found) // the documents are kept oldest first
 	page(w, r, found, size)
 }
 

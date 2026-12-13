@@ -85,13 +85,21 @@ Paperless splits a stack at separator sheets and ASN stickers, and every part
 has the upload's file name. skrá therefore deletes the scan only when the
 documents with that name hold at least as many pages as it sent; several
 documents show one line, `In Paperless: <title>, 3 documents · open`, linked
-to the first. When some documents are there but their pages fall short, and no
-further one came for 5 minutes (or the 30 minutes are over), skrá keeps the
-scan, frees it, and says how many documents with how many of the pages
-arrived. A part may have failed in Paperless, for example on an ASN that
-exists already, and then it is only on paper. Paperless drops separator
-sheets, so a stack with them always ends that way: check the documents, then
-discard the scan. Sending it again would file them twice.
+to the first. When some documents are there but their pages fall short, and a
+look that answered found no further one for 5 minutes (or the 30 minutes are
+over), skrá keeps the scan, frees it, and says how many documents with how
+many of the pages arrived. A token Paperless refuses after some documents came
+ends it the same way, with the refusal said first. A part may have failed in
+Paperless, for example on an ASN that exists already, and then it is only on
+paper. Paperless drops separator sheets, so a stack with them always ends that
+way: check the documents. If nothing is missing, discard the scan; if
+something is, drop the pages that arrived and send the rest. Once a page was
+added or dropped, the text says to check again which pages are missing.
+Sending the whole scan again would file the pages twice.
+
+A scan whose send ended partial or overdue also shows as a line with
+`continue` and `discard` beside the filed ones, on every open Scan tab that
+does not show it already, so the tab that sent it hears of it too.
 
 Until you save or discard them, the pages wait in `scans/` under the state
 directory. A scan you did not save, because you closed the page or skra
