@@ -135,6 +135,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 	if which == "scan" {
 		data.V.Scan = s.scanPage()
 	}
+	data.V.PresetsOn = s.deps.Presets != ""
 	if err := s.tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "Could not render the page.", http.StatusInternalServerError)
 		return
@@ -153,6 +154,7 @@ var (
 	overviewSlots = []string{"printers", "opts", "queue", "queues", "recent", "need", "foot"}
 	historySlots  = []string{"history", "need", "foot"}
 	scanSlots     = []string{"scan", "need", "foot"}
+	settingsSlots = []string{"need", "foot"}
 )
 
 // fragmentsFor renders the pieces the event stream of the page swaps; page is
@@ -167,6 +169,8 @@ func (s *Server) fragmentsFor(page string, snap Snapshot) []fragment {
 		slots = historySlots
 	case "scan":
 		slots = scanSlots
+	case "settings":
+		slots = settingsSlots
 	}
 	for _, name := range slots {
 		var html string
@@ -210,6 +214,9 @@ type view struct {
 	DefaultName string
 	// Scan is the Scan tab's own part; only that tab draws it.
 	Scan *scanPageView
+	// PresetsOn says the config has a presets file; the Settings tab shows
+	// its tree only then.
+	PresetsOn bool
 }
 
 // moveTarget is a queue the move dialog offers.

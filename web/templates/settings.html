@@ -1,0 +1,35 @@
+{{/* The Settings tab. skra.js loads each tree from data-src and draws the
+     edit panel from /settings/presets/edit. The page asks no file itself. */}}
+{{define "settingspage"}}<div class="sec"><b>presets</b><span class="rule"></span></div>
+{{if .PresetsOn}}<div class="panel" id="settings-presets">
+  <div class="ptree" id="settings-scan" data-tree="scan" data-src="/settings/presets?t=scan"><span class="wait">looking for the scan presets</span></div>
+  <div class="ptree" id="settings-print" data-tree="print" data-src="/settings/presets?t=print"><span class="wait">looking for the print presets</span></div>
+</div>
+{{else}}<div class="empty">Presets are not set up.</div>
+{{end}}{{end}}
+
+{{/* One tree: the folders and presets of a part, flat, each row with its path
+     and the path of its folder, so skra.js can fold the folders. */}}
+{{define "presetTree"}}<div class="phead"><b>{{.Tree}}</b><span class="rule"></span>{{if and (not .Problem) (not .ReadOnly)}}<span class="btns">{{if eq .Tree "scan"}}<button type="button" class="btn sm" data-act="new-folder"><i>&#xF0257;</i>folder</button>{{end}}<button type="button" class="btn sm" data-act="new-preset"><i>&#xF0415;</i>preset</button></span>{{end}}</div>
+<div class="ptable" data-tree="{{.Tree}}" data-stamp="{{.Stamp}}">
+{{if .Problem}}<div class="scanmsg need">{{.Problem}}</div>
+{{else}}{{if .ReadOnly}}<div class="scanmsg need">These presets are read-only. {{.ReadOnly}}</div>
+{{end}}{{range .Rows}}<div class="prow d{{.Depth}}{{if .Folder}} folder{{end}}{{if .Problem}} bad{{end}}" data-name="{{.Name}}" data-p="{{.Path}}" data-in="{{.Parent}}"{{if .Folder}} data-folder="true"{{end}}><span class="pname">{{if .Folder}}<button type="button" class="tog" data-act="fold" aria-expanded="true" aria-label="Fold {{.Name}}">&#x25BE;</button>{{end}}{{if .Problem}}&#x26A0; {{end}}{{.Name}}</span><span class="pfacts">{{if .Problem}}{{.Problem}}{{else}}{{.Facts}}{{end}}{{if .Note}}<span class="pnote"> {{.Note}}</span>{{end}}</span><span class="pacts">{{if not .Problem}}<button type="button" class="btn sm" data-act="edit"><i>&#xF03EB;</i>edit</button>{{end}}</span></div>
+{{else}}<div class="empty">There are no presets here yet.</div>
+{{end}}{{end}}</div>{{end}}
+
+{{/* The edit panel of one preset or folder: a row per field with the value it
+     comes to, where it comes from, and a switch between taking the value over
+     and setting it here. An empty value set here clears the field to the
+     form's default. */}}
+{{define "presetEdit"}}<div class="panel pedit" id="preset-edit" data-t="{{.Tree}}" data-p="{{.Path}}" data-stamp="{{.Stamp}}">
+  <h3>{{.Title}}<span>{{.Sub}}</span></h3>
+  {{if .ReadOnly}}<div class="scanmsg need">These presets are read-only. {{.ReadOnly}}</div>
+  {{end}}{{range .Rows}}<div class="frow" data-key="{{.Key}}" data-kind="{{.Kind}}" data-own="{{.Own}}">
+    <span class="k">{{.Label}}</span>
+    <span class="pcell"><span class="seg" role="group" aria-label="{{.Label}}"><button type="button" data-mode="inherit" aria-pressed="{{not .Own}}">{{if eq $.Tree "print"}}default{{else}}take over{{end}}</button><button type="button" data-mode="set" aria-pressed="{{.Own}}">set here</button></span>{{if eq .Kind "int"}}<input class="f" type="number" min="{{.Min}}" max="{{.Max}}" value="{{.Value}}" data-val aria-label="{{.Label}}">{{else if eq .Kind "text"}}<input class="f" type="text" maxlength="200" value="{{.Value}}" autocomplete="off" spellcheck="false" data-val aria-label="{{.Label}}">{{else}}<select class="f" data-val aria-label="{{.Label}}"><option value=""{{if not .Value}} selected{{end}}>clear to the form's default</option>{{$v := .Value}}{{range .Choices}}<option value="{{.Value}}"{{if eq .Value $v}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{end}}</span>
+    <span class="hint"><span>{{.Shown}}</span> <span class="src">{{.Source}}</span>{{with .Overrides}} <span class="note">{{.}}</span>{{end}}{{with .Warning}} <span class="note">{{.}}</span>{{end}}</span>
+  </div>
+  {{end}}<div class="scanmsg" id="pedit-note" hidden></div>
+  <div class="row"><button type="button" class="btn" data-pedit="close">close</button><button type="button" class="btn" data-pedit="save"{{if .ReadOnly}} disabled{{end}}><i>&#xF0193;</i><span>save</span></button></div>
+</div>{{end}}

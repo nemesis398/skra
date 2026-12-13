@@ -15,6 +15,7 @@
     <a class="tab{{if eq .Page "scan"}} on{{end}}" id="tab-scan" href="/scan">Scan</a>
     <a class="tab{{if eq .Page "printers"}} on{{end}}" id="tab-printers" href="/printers">Printers</a>
     <a class="tab{{if eq .Page "history"}} on{{end}}" id="tab-history" href="/history">History</a>
+    <a class="tab{{if eq .Page "settings"}} on{{end}}" id="tab-settings" href="/settings">Settings</a>
     <a class="tab" href="http://localhost:631/admin">CUPS <i class="ext">&#xF03CC;</i></a>
     <div class="spacer"></div>
     {{template "need" .V}}
@@ -22,7 +23,7 @@
   </nav>
 
   <main id="main">
-{{if eq .Page "printers"}}{{template "printerspage" .V}}{{else if eq .Page "history"}}{{template "historypage" .V}}{{else if eq .Page "scan"}}{{template "scanpage" .V}}{{else}}{{template "overview" .V}}{{end}}
+{{if eq .Page "printers"}}{{template "printerspage" .V}}{{else if eq .Page "history"}}{{template "historypage" .V}}{{else if eq .Page "scan"}}{{template "scanpage" .V}}{{else if eq .Page "settings"}}{{template "settingspage" .V}}{{else}}{{template "overview" .V}}{{end}}
   </main>
 
   {{template "foot" .V}}

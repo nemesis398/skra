@@ -139,5 +139,6 @@ func (s *Server) handlerOn(port string) http.Handler {
 	s.printerRoutes(mux)
 	s.scanRoutes(mux)
 	s.presetRoutes(mux)
+	s.settingsRoutes(mux)
 	return Guard(mux, port, s.token)
 }
