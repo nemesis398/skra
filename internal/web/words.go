@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package web
+
+import "strconv"
+
+// paperNames are the readable names of the paper keywords people meet most.
+var paperNames = map[string]string{
+	"iso_a4_210x297mm":   "A4",
+	"na_letter_8.5x11in": "Letter",
+	"iso_a5_148x210mm":   "A5",
+	"na_index-4x6_4x6in": "10 × 15 cm",
+	"iso_a6_105x148mm":   "A6",
+}
+
+var sidesNames = map[string]string{
+	"one-sided":            "1-sided",
+	"two-sided-long-edge":  "2-sided, long edge",
+	"two-sided-short-edge": "2-sided, short edge",
+}
+
+// qualityNames name the IPP print-quality enums, and the words a preset keeps.
+var qualityNames = map[string]string{
+	"3": "draft", "4": "normal", "5": "high",
+	"draft": "draft", "normal": "normal", "high": "high",
+}
+
+// words is the readable name of a print option's value, for the print row and
+// the Settings tab alike. key is "paper" (a media keyword), "sides" or
+// "quality" (an IPP enum or the word a preset keeps). Any value it has no
+// name for, and any other key, comes back as it is.
+func words(key, value string) string {
+	var table map[string]string
+	switch key {
+	case "paper":
+		table = paperNames
+	case "sides":
+		table = sidesNames
+	case "quality":
+		table = qualityNames
+	}
+	if w, ok := table[value]; ok {
+		return w
+	}
+	return value
+}
+
+// qualityKey is the key of an IPP quality enum in the words of an optPrinter.
+func qualityKey(q int) string { return strconv.Itoa(q) }

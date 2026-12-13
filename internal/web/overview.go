@@ -234,6 +234,41 @@ type optPrinter struct {
 	Color        []string `json:"color"`
 	SidesDefault string   `json:"sidesDefault"`
 	ColorDefault string   `json:"colorDefault"`
+	// Quality and Media are what the queue lists, Media with the queue's
+	// default first; both are left out when it lists none, and the row then
+	// has no control for them. Words names each of their values: the quality
+	// enums as text, and the media keywords as paper sizes.
+	Quality        []int             `json:"quality,omitempty"`
+	QualityDefault int               `json:"qualityDefault,omitempty"`
+	Media          []string          `json:"media,omitempty"`
+	MediaDefault   string            `json:"mediaDefault,omitempty"`
+	Words          map[string]string `json:"words,omitempty"`
+}
+
+// printOptions fills the quality and paper part of an optPrinter.
+func printOptions(o *optPrinter, p cups.Printer) {
+	o.Quality = p.QualitySupported
+	if len(o.Quality) > 0 {
+		o.QualityDefault = p.QualityDefault
+		o.Words = make(map[string]string)
+		for _, q := range o.Quality {
+			o.Words[qualityKey(q)] = words("quality", qualityKey(q))
+		}
+	}
+	if len(p.MediaSupported) == 0 {
+		return
+	}
+	o.Media = slices.Clone(p.MediaSupported)
+	if i := slices.Index(o.Media, p.MediaDefault); i > 0 {
+		o.Media = slices.Insert(slices.Delete(o.Media, i, i+1), 0, p.MediaDefault)
+	}
+	o.MediaDefault = o.Media[0]
+	if o.Words == nil {
+		o.Words = make(map[string]string)
+	}
+	for _, m := range o.Media {
+		o.Words[m] = words("paper", m)
+	}
 }
 
 type printerView struct {
@@ -291,8 +326,10 @@ func (s *Server) view(snap Snapshot) view {
 	names := shortNames(snap.Printers)
 	opts := make([]optPrinter, 0, len(snap.Printers))
 	for _, p := range snap.Printers {
-		opts = append(opts, optPrinter{Name: p.Name, Label: names[p.Name], Sides: p.SidesSupported, Color: p.ColorSupported,
-			SidesDefault: p.SidesDefault, ColorDefault: p.ColorDefault})
+		o := optPrinter{Name: p.Name, Label: names[p.Name], Sides: p.SidesSupported, Color: p.ColorSupported,
+			SidesDefault: p.SidesDefault, ColorDefault: p.ColorDefault}
+		printOptions(&o, p)
+		opts = append(opts, o)
 	}
 	if raw, err := json.Marshal(opts); err == nil {
 		v.Opts = string(raw)

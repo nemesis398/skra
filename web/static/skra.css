@@ -73,6 +73,12 @@ button { font:inherit; color:inherit; background:none; border:0; cursor:pointer;
 .drop .hint b, .drop .hint button { color:var(--text); font-weight:400; }
 .drop .hint button { text-decoration:underline; text-decoration-color:var(--s2); }
 .opts { display:flex; gap:1.077rem; flex-wrap:wrap; justify-content:flex-end; }
+.opts select, .opts input { font:inherit; color:var(--text); background:transparent; border:0; border-bottom:2px solid var(--s1);
+  border-radius:0; padding:0.231rem 0.615rem; }
+.opts select:focus, .opts input:focus { outline:none; border-bottom-color:var(--accent); }
+.opts select option { background:var(--mantle); color:var(--text); }
+.opts label.num { color:var(--sub0); }
+.opts label.num input { width:3.5rem; padding:0.231rem 0.308rem; text-align:right; }
 .seg { display:flex; }
 .seg button { padding:0.231rem 0.615rem; color:var(--sub0); border-bottom:2px solid transparent; }
 .seg button.on { color:var(--text); border-bottom-color:var(--accent); }

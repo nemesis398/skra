@@ -119,7 +119,7 @@ func factWords(key string, raw json.RawMessage) string {
 		case key == "destination" && text == "paperless":
 			return "Paperless"
 		}
-		return text
+		return words(key, text)
 	}
 	var b bool
 	if json.Unmarshal(raw, &b) == nil {

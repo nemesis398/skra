@@ -15,6 +15,7 @@ import (
 
 	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/cups"
+	"github.com/nemesis398/skra/internal/ipp"
 	"github.com/nemesis398/skra/internal/store"
 	"github.com/nemesis398/skra/internal/testenv"
 )
@@ -150,5 +151,50 @@ func TestOversizedUploadLeavesNoJobAgainstHarness(t *testing.T) {
 	time.Sleep(time.Second) // cupsd notices the closed connection
 	if jobs := jobsNamed(t, c, name); len(jobs) != 0 {
 		t.Errorf("CUPS kept %d job(s) of an aborted upload: %+v", len(jobs), jobs)
+	}
+}
+
+func TestPrintCopiesAndPaperAgainstHarness(t *testing.T) {
+	s, c := harnessServer(t)
+	h := s.Handler()
+	name := fmt.Sprintf("skra-test web options %d.txt", time.Now().UnixNano())
+	cancelNamed(t, c, name)
+
+	fields := [][2]string{{"printer", "Virtual-MFC"}, {"copies", "2"}, {"paper", "iso_a5_148x210mm"}, {"hold", "true"}}
+	rec := upload(s, h, fields, name, strings.NewReader("hello from the options test\n"), -1)
+	if rec.Code != 200 {
+		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
+	}
+	jobs := jobsNamed(t, c, name)
+	if len(jobs) != 1 {
+		t.Fatalf("jobs = %+v, want one", jobs)
+	}
+	const getJobAttributes = 0x0009
+	res, err := c.Do(context.Background(), "/jobs/", ipp.NewRequest(getJobAttributes).
+		Op(ipp.URI("job-uri", "ipp://localhost/jobs/"+strconv.Itoa(jobs[0].ID)),
+			ipp.Keyword("requested-attributes", "copies", "media")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := res.Of(ipp.GroupJob)
+	if len(gs) != 1 {
+		t.Fatalf("CUPS sent %d job groups", len(gs))
+	}
+	if n, _ := gs[0].Int("copies"); n != 2 {
+		t.Errorf("copies = %d, want 2", n)
+	}
+	if m := gs[0].String("media"); m != "iso_a5_148x210mm" {
+		t.Errorf("media = %q, want iso_a5_148x210mm", m)
+	}
+
+	// A paper the queue does not list never reaches CUPS.
+	before := len(jobsNamed(t, c, name))
+	fields[2] = [2]string{"paper", "iso_a3_297x420mm"}
+	rec = upload(s, h, fields, name, strings.NewReader("hello\n"), -1)
+	if rec.Code != 400 || rec.Body.String() != "That paper is not one this printer offers." {
+		t.Errorf("unlisted paper: status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if after := len(jobsNamed(t, c, name)); after != before {
+		t.Errorf("a job was sent: %d jobs, was %d", after, before)
 	}
 }

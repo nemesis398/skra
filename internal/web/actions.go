@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -220,6 +221,13 @@ func (s *Server) testPage(w http.ResponseWriter, r *http.Request) {
 
 // --- printing a file ---
 
+const (
+	minCopies, maxCopies = 1, 99
+	copiesText           = "Copies are 1 to 99."
+	qualityText          = "That quality is not one this printer offers."
+	paperText            = "That paper is not one this printer offers."
+)
+
 // optionValue is what a sides or color option may look like: an IPP keyword.
 var optionValue = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
@@ -346,6 +354,25 @@ func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
 			} else {
 				opts.Color = val
 			}
+		case "copies", "quality":
+			n, err := strconv.Atoi(val)
+			switch {
+			case val == "": // not sent: the queue's own default applies
+			case field == "copies" && (err != nil || n < minCopies || n > maxCopies):
+				drain(r)
+				reply(w, http.StatusBadRequest, copiesText)
+				return
+			case field == "quality" && (err != nil || n < 1):
+				drain(r)
+				reply(w, http.StatusBadRequest, qualityText)
+				return
+			case field == "copies":
+				opts.Copies = n
+			default:
+				opts.Quality = n
+			}
+		case "paper":
+			opts.Media = val
 		case "hold":
 			opts.Hold, _ = strconv.ParseBool(val)
 		}
@@ -402,6 +429,16 @@ func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipa
 		return
 	}
 	printer = p.Name
+	// What the queue lists is the only list there is: a value it does not
+	// list is refused, and a queue that lists none takes none.
+	if opts.Media != "" && !slices.Contains(p.MediaSupported, opts.Media) {
+		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, paperText)
+		return
+	}
+	if opts.Quality != 0 && !slices.Contains(p.QualitySupported, opts.Quality) {
+		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, qualityText)
+		return
+	}
 	id, err := s.deps.CUPS.Print(ctx, printer, name, format, opts, br)
 	tooLarge := counted.over || isTooLarge(err)
 	if tooLarge {
