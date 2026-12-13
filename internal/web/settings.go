@@ -139,17 +139,22 @@ func factWords(key string, raw json.RawMessage) string {
 
 // shortFacts lists the values an entry sets itself.
 func shortFacts(rs []presets.Resolved) string {
-	var parts []string
+	var parts, cleared []string
 	for _, rf := range rs {
 		switch {
 		case !rf.Own:
 		case rf.Value != nil:
 			parts = append(parts, factWords(rf.Key, rf.Value))
 		case rf.Warning == "":
-			parts = append(parts, rf.Key+": default")
+			cleared = append(cleared, strings.ReplaceAll(rf.Key, "_", " ")+": default")
 		}
 	}
-	return strings.Join(parts, " · ")
+	// An imported preset clears all that it does not set; a list of those would
+	// push its values out of the row.
+	if len(cleared) > 2 {
+		cleared = []string{fmt.Sprintf("%d fields: default", len(cleared))}
+	}
+	return strings.Join(append(parts, cleared...), " · ")
 }
 
 func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {

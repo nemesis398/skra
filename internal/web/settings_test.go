@@ -990,3 +990,19 @@ func TestRefuseEditMapsEveryError(t *testing.T) {
 		}
 	}
 }
+
+func TestShortFactsPutValuesFirst(t *testing.T) {
+	null := func(key string) presets.Resolved { return presets.Resolved{Key: key, Own: true} }
+	ikk := presets.Resolved{Key: "correspondent", Value: json.RawMessage(`"IKK classic"`), Own: true}
+	for _, c := range []struct {
+		rs   []presets.Resolved
+		want string
+	}{
+		{[]presets.Resolved{null("title"), ikk}, "IKK classic · title: default"},
+		{[]presets.Resolved{null("source"), null("color"), null("document_type"), ikk}, "IKK classic · 3 fields: default"},
+	} {
+		if got := shortFacts(c.rs); got != c.want {
+			t.Errorf("shortFacts = %q, want %q", got, c.want)
+		}
+	}
+}
