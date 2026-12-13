@@ -1147,6 +1147,7 @@ async function saveScan(b) {
       for (const el of [$("paperless-type"), $("paperless-correspondent")]) if (el) el.value = "";
       showNewMark();
     }
+    refillPreset();
     if (scanSession === id) forgetScan();
     scanNote(text, paperless ? res.headers.get("X-Skra-Class") ?? "" : ""); // the save row went with the scan
   } catch (err) {
@@ -1365,6 +1366,7 @@ let presetPath = [];
 let presetStamp = "";
 let presetBase = {}; // the form's values right after the pick, by field
 let presetSrc = {}; // the words for the .src spans, by field
+let presetTitle = ""; // the title a pick filled in last; the next pick takes it away
 let presetAsked = 0; // the latest pick; an older one is dropped
 let presetWant = ""; // what the select was last set to
 let presetListAsked = 0;
@@ -1499,6 +1501,14 @@ function forgetPreset() {
   presetNotes([]);
 }
 
+// refillPreset puts back what the pick gave for the fields that a save
+// empties, so the next document of a pile goes out as the preset says.
+function refillPreset() {
+  if (!presetValue) return;
+  for (const k of ["title", "document_type", "correspondent"]) if (presetSrc[k]) presetWrite[k](presetBase[k] ?? "");
+  refreshSources();
+}
+
 // formReady waits for the scanner list and the form to settle, also when
 // another request for either starts meanwhile, and says whether the form is
 // there.
@@ -1591,8 +1601,10 @@ async function pickPreset(value) {
     ready = await formReady();
     if (mine !== presetAsked) return;
     if (!ready) {
+      // The form comes back with its defaults, so no earlier pick is in it.
       select.value = before;
       loadScanForm();
+      forgetPreset();
     }
   }
   if (!ready) {
@@ -1604,13 +1616,14 @@ async function pickPreset(value) {
   // The Paperless part, when the preset sends there, before anything is filled.
   let dest = scanDest;
   if ($("scan-dest") && fields.destination) dest = fields.destination.value ?? presetDefault.destination();
-  let lists = false;
   if ($("scan-dest") && dest === "paperless") {
     await loadPaperless();
     if (mine !== presetAsked) return;
-    lists = paperlessLists();
-    if (!lists) notes.push("The Paperless lists did not load, so type and correspondent stay empty.");
+    if (!paperlessLists()) notes.push("The Paperless lists did not load, so type and correspondent stay empty.");
   }
+  // With the lists there, type and correspondent are filled for a folder too:
+  // what an earlier pick left in them must not go along with a later send.
+  const lists = paperlessLists();
 
   // Everything is there; fill without waiting for anything.
   const tied = Boolean(shownJob());
@@ -1620,7 +1633,10 @@ async function pickPreset(value) {
   for (const key of presetKeys) {
     const f = fields[key];
     if (!f || key === "scanner" || (tied && key === "resolution")) continue;
-    if ((key === "document_type" || key === "correspondent") && !lists) continue;
+    if ((key === "document_type" || key === "correspondent") && !lists) {
+      presetWrite[key]("");
+      continue;
+    }
     const v = f.value ?? presetDefault[key]?.();
     if (v === null || v === undefined) continue;
     if (key === "document_type" && v && !typeOption(v)) {
@@ -1629,6 +1645,13 @@ async function pickPreset(value) {
       continue;
     }
     if (presetWrite[key](v) && f.value !== null) src[key] = words(f);
+  }
+  // A title typed by hand stays; one that an earlier pick filled in is that
+  // pick's, and would put this document under a wrong name.
+  if (fields.title) presetTitle = fields.title.value ?? "";
+  else {
+    if (presetTitle && $("scan-title").value === presetTitle) $("scan-title").value = "";
+    presetTitle = "";
   }
   presetValue = value;
   presetPath = path;

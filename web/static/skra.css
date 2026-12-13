@@ -116,6 +116,8 @@ td.ja .btn { margin-left:2px; }
 .dialog .f { width:100%; }
 .dialog .chk { color:var(--sub0); }
 .dialog .scanmsg { padding:0.308rem 0 0.615rem; }
+.dialog .row.wrap { flex-wrap:wrap; gap:0.308rem 2px; padding:0; margin-top:0.769rem; }
+.dialog .row.wrap .btn { max-width:100%; overflow-wrap:anywhere; white-space:normal; text-align:left; }
 .dialog .opts { justify-content:flex-start; margin-bottom:0.769rem; }
 .dialog select { background:var(--s0); color:var(--text); font:inherit; padding:0.231rem 0.615rem; border:0; border-bottom:2px solid var(--accent); border-radius:0; }
 
@@ -134,7 +136,7 @@ td.flags { color:var(--sub0); }
 .frow .hint { color:var(--o1); font-size:0.923rem; }
 .frow .src { color:var(--o1); font-size:0.923rem; }
 .frow .hint .src:not(:empty) { margin-left:0.615rem; }
-.frow .hint:not(:has(:not(.src))) .src:not(:empty) { margin-left:0; }
+.frow .hint:not(:has(> :not(.src, [hidden]))) .src { margin-left:0; }
 .frow .scanmsg { padding:0; }
 .f { font:inherit; color:var(--text); background:var(--base); border:0; border-bottom:2px solid var(--s1);
   padding:0.308rem 0.462rem; width:100%; }
