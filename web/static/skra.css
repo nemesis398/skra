@@ -131,7 +131,7 @@ table.q th { text-align:left; font-weight:400; color:var(--o1); font-size:.9rem;
 table.q td { padding:4px 8px; height:2rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 table.q tbody tr:hover td, tr.sel td { background:var(--s0); }
 tr.sel td:first-child { box-shadow:inset 2px 0 0 var(--accent); }
-table.q .r, td.ja { text-align:right; }
+table.q .r, td.jt, td.ja { text-align:right; }
 tr:hover td .btn, tr.sel td .btn, .prow:hover .btn, .prow.editing .btn { background:var(--s1); }
 tr td .btn:hover, .prow .btn:hover { background:var(--s2); }
 .c-q { width:22ch; } .c-id { width:7ch; } .c-pr, .c-qs { width:20ch; } .c-st { width:24ch; } .c-t { width:20ch; } .c-pg { width:8ch; }
