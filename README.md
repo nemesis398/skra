@@ -129,10 +129,11 @@ JPEG.
 A preset is a name for a set of options, so that a habit takes one pick
 instead of five. There are two kinds. A scan preset holds a scanner, source,
 color mode, resolution, paper size, file format, where to save, a folder, a
-title, and for Paperless a document type and a correspondent. A print preset holds a printer, sides, color, quality, paper
-size, a number of copies, and whether the job is held. A preset need not set
-every field. A field it leaves out stays as it was, and a field it sets to
-nothing goes back to the form's default.
+title, and for Paperless a document type and a correspondent. A print preset
+holds a printer, sides, color, quality, paper size, a number of copies, and
+whether the job is held. A preset need not set every field. A field it leaves
+out, or sets to nothing, goes to the form's default. Only the scanner, the
+printer and a title you typed by hand stay as they are.
 
 Scan presets sit in folders, and a preset takes over what the folders above it
 set, unless it sets the field itself. Print presets are one flat list.
@@ -360,9 +361,9 @@ ends the process.
   part of this version.
 - **A preset file that was broken by hand is not written over.** When
   `presets.json` is not valid JSON, or one key stands twice in one object,
-  skrá shows what is wrong, lets the file be read as far as it can, and
-  refuses every write until you fix it. After an edit by someone else, a save
-  says the presets changed and asks for a reload.
+  skrá shows what is wrong, and gives no presets and writes none until you
+  fix it. After an edit by someone else, a save says the presets changed and
+  asks for a reload.
 - **Print presets are flat and the row has one 2-sided choice.** There are no
   folders for prints. The print row offers 2-sided on the long edge, so a
   preset that asks for the short edge gets that choice, with a note.
