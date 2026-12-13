@@ -88,7 +88,7 @@ table.q th { text-align:left; font-weight:400; color:var(--o1); font-size:0.923r
 table.q td { padding:0.308rem 0.615rem; height:2.462rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 table.q tbody tr:hover td { background:var(--s0); }
 table.q .r { text-align:right; }
-.c-q { width:18rem; } .c-id { width:4.308rem; } .c-pr { width:11.538rem; } .c-st { width:16.923rem; } .c-t { width:11.538rem; } .c-pg { width:4.923rem; } .c-a { width:15.385rem; }
+.c-q { width:18rem; } .c-id { width:4.308rem; } .c-pr { width:11.538rem; } .c-st { width:16.923rem; } .c-t { width:13.846rem; } .c-pg { width:4.923rem; } .c-a { width:15.385rem; }
 td.jid { color:var(--sub0); }
 td.jn { font-weight:700; }
 td.jp { color:var(--sub0); }

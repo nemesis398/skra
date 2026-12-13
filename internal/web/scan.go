@@ -869,7 +869,7 @@ func scanFrom(t, now time.Time) string {
 	if y, m, d := t.Date(); y == now.Year() && m == now.Month() && d == now.Day() {
 		return t.Format("15:04")
 	}
-	return t.Format("Mon 2 Jan 15:04")
+	return t.Format("Mon 2006-01-02 15:04")
 }
 
 // homeShort writes a path under the home directory with ~, as the config
