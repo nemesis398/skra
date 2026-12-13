@@ -187,7 +187,7 @@ func TestDeleteNeedsConfirm(t *testing.T) {
 	page := get(h, "/printers").Body.String()
 
 	two := removeButton(page, "Virtual-MFC")
-	for _, want := range []string{`data-confirm-title="Remove the queue Virtual-MFC?"`, `data-confirm-label="Remove Virtual-MFC"`,
+	for _, want := range []string{`data-confirm-title="Remove the queue Virtual-MFC?"`, `data-confirm-label="remove Virtual-MFC"`,
 		"Its 2 waiting jobs are canceled with it.", "The printer itself is not touched"} {
 		if !strings.Contains(two, want) {
 			t.Errorf("remove button lacks %q: %s", want, two)
@@ -273,7 +273,7 @@ func TestCancelAllNamesTheCount(t *testing.T) {
 
 	page := get(h, "/printers").Body.String()
 	btn := regexp.MustCompile(`<button[^>]*data-act="cancel-all" data-q="Virtual-MFC"[^>]*>`).FindString(page)
-	if !strings.Contains(btn, "data-confirm-title=") || !strings.Contains(btn, "2 jobs") || !strings.Contains(btn, "data-confirm-label=") || !strings.Contains(btn, `data-keep="Keep them"`) {
+	if !strings.Contains(btn, "data-confirm-title=") || !strings.Contains(btn, "2 jobs") || !strings.Contains(btn, "data-confirm-label=") || !strings.Contains(btn, `data-keep="keep them"`) {
 		t.Errorf("cancel all does not ask first, or does not name the count: %q", btn)
 	}
 	if hallBtn := regexp.MustCompile(`<button[^>]*data-act="cancel-all" data-q="Hall"[^>]*>`).FindString(page); !strings.Contains(hallBtn, "1 job") {
@@ -747,7 +747,7 @@ func TestQueueTable(t *testing.T) {
 	_, h := actionServer(t, f)
 	page := get(h, "/printers").Body.String()
 	for _, want := range []string{
-		"<th>queue</th><th>printer</th><th>connection</th><th>state</th><th>notes</th>",
+		"<th>queue</th><th>printer</th><th class=\"jp\">connection</th><th>state</th><th>notes</th>",
 		`<td class="jn" title="Virtual-MFC">Virtual-MFC</td><td>Brother MFC-L2710DW</td>`, `<td class="jn" title="Hall">Hall</td><td>Hall Laser</td>`,
 		"network", `<td class="off">away</td>`, ">default<", ">rejects jobs<",
 		`data-act="configure" data-q="Virtual-MFC"`, `data-act="default" data-q="Hall"`,
@@ -861,7 +861,7 @@ func TestOnlyCleanAsksFirst(t *testing.T) {
 		}
 		if strings.Contains(b, `data-command="Clean"`) {
 			for _, want := range []string{`data-confirm="Cleaning the print heads uses ink. Clean them now?"`,
-				`data-confirm-label="Clean print heads"`, `data-keep="Not now"`, "data-confirm-title="} {
+				`data-confirm-label="clean print heads"`, `data-keep="not now"`, "data-confirm-title="} {
 				if !strings.Contains(b, want) {
 					t.Errorf("the Clean button lacks %q: %s", want, b)
 				}

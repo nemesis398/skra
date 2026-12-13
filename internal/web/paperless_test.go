@@ -1099,9 +1099,9 @@ func TestUnfiledScansHaveALineForEveryTab(t *testing.T) {
 	buttons := func(id, pages string) []string {
 		return []string{
 			`data-kept="` + id + `"`,
-			`<button type="button" class="btn sm" data-scan="continue" data-session="` + id + `"><i>&#xF040A;</i>continue</button>`,
+			`<button type="button" class="btn sm" data-scan="continue" data-session="` + id + `">continue</button>`,
 			`<button type="button" class="btn sm" data-scan="discard" data-session="` + id + `" data-confirm-title="Discard this scan?" data-confirm="The scan and its ` +
-				pages + ` are deleted, not saved." data-confirm-label="discard ` + pages + `"><i>&#xF01B4;</i>discard</button>`,
+				pages + ` are deleted, not saved." data-confirm-label="discard ` + pages + `">discard</button>`,
 		}
 	}
 	t.Run("partial", func(t *testing.T) {

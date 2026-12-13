@@ -662,7 +662,7 @@ func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) job
 		jv.State = fmt.Sprintf("printing · sheet %d", j.Sheets+1)
 		jv.ConfirmTitle = "Cancel " + quoted(jv.Name) + "?"
 		jv.ConfirmText = fmt.Sprintf("It is printing on the %s. The sheet in the printer may still come out.", jv.Printer)
-		jv.ConfirmLabel = fmt.Sprintf("Cancel job %d", j.ID)
+		jv.ConfirmLabel = fmt.Sprintf("cancel job %d", j.ID)
 	case 7:
 		jv.Class = "off"
 	case 6, 8:

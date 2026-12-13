@@ -121,15 +121,14 @@ function parseList(raw) {
 // value, with up to three as buttons and more as a select. restore is a
 // selector for the button, because the poll may have swapped it for a new
 // element while the dialog was open.
-function confirmBox(title, text, yes, no, restore, choices, glyph = "\u{F0156}") {
+function confirmBox(title, text, yes, no, restore, choices, kind = "sure") {
   return new Promise((resolve) => {
     const d = $("dialog");
     const back = document.activeElement;
     $("dlg-title").textContent = title;
     $("dlg-text").textContent = text;
-    const icon = document.createElement("i");
-    icon.textContent = glyph;
-    $("dlg-yes").replaceChildren(icon, yes);
+    $("dlg-yes").textContent = yes;
+    $("dlg-yes").className = `btn ${kind}`; // red for what cannot be undone, the accent for the rest
     $("dlg-no").textContent = no;
 
     let picked = choices?.[0]?.[0];
@@ -219,7 +218,7 @@ async function moveJob(b) {
   const targets = parseList(b.dataset.targets);
   if (targets.length === 0) return;
   const to = await confirmBox(b.dataset.moveTitle, `Choose the printer to move job ${job} to.`, b.dataset.moveLabel,
-    "Keep it here", `[data-act="move"][data-job="${job}"]`, targets.map((t) => [t.name, t.label]), "\u{F0054}");
+    "keep it here", `[data-act="move"][data-job="${job}"]`, targets.map((t) => [t.name, t.label]), "go");
   if (!to) return;
   await send(`/jobs/${encodeURIComponent(job)}/move`, new URLSearchParams({ to }), b);
 }
@@ -228,7 +227,7 @@ async function jobAction(b) {
   const { act, job } = b.dataset;
   if (act === "move") return moveJob(b);
   if (b.dataset.confirm) {
-    const ok = await confirmBox(b.dataset.confirmTitle, b.dataset.confirm, b.dataset.confirmLabel, "Keep printing",
+    const ok = await confirmBox(b.dataset.confirmTitle, b.dataset.confirm, b.dataset.confirmLabel, "keep printing",
       `[data-act="${act}"][data-job="${job}"]`);
     if (!ok) return;
   }
@@ -347,8 +346,7 @@ async function queueAction(b) {
     }
     case "remove":
     case "cancel-all": {
-      const glyph = act === "remove" ? "\u{F0A7A}" : "\u{F0156}";
-      if (!(await confirmBox(b.dataset.confirmTitle, b.dataset.confirm, b.dataset.confirmLabel, b.dataset.keep, restore, undefined, glyph))) return;
+      if (!(await confirmBox(b.dataset.confirmTitle, b.dataset.confirm, b.dataset.confirmLabel, b.dataset.keep, restore))) return;
       // The button says "remove"; the route is the CUPS operation, delete.
       if (!(await send(`${base}/${act === "remove" ? "delete" : act}`, undefined, b))) return;
       if (act === "remove" && panelFor === q) closePanel();
@@ -358,13 +356,13 @@ async function queueAction(b) {
       const targets = parseList(b.dataset.targets);
       if (targets.length === 0) return;
       const to = await confirmBox(b.dataset.moveTitle, b.dataset.moveText, b.dataset.moveLabel, b.dataset.keep, restore,
-        targets.map((t) => [t.name, t.label]), "\u{F0054}");
+        targets.map((t) => [t.name, t.label]), "go");
       if (to) await send(`${base}/move-all`, new URLSearchParams({ to }), b);
       return;
     }
     case "command":
       // Only Clean carries confirm texts, because it uses ink.
-      if (b.dataset.confirm && !(await confirmBox(b.dataset.confirmTitle, b.dataset.confirm, b.dataset.confirmLabel, b.dataset.keep, restore, undefined, "\u{F05B7}"))) return;
+      if (b.dataset.confirm && !(await confirmBox(b.dataset.confirmTitle, b.dataset.confirm, b.dataset.confirmLabel, b.dataset.keep, restore, undefined, "go"))) return;
       await send(`${base}/command`, new URLSearchParams({ command: b.dataset.command }), b);
       return;
     default: // default, pause, resume
@@ -1238,7 +1236,7 @@ async function discardScan(b) {
     label = `discard ${pages}`;
   }
   const restore = offered ? `[data-scan="discard"][data-session="${id}"]` : '#scan-save [data-scan="discard"]';
-  if (!(await confirmBox(b.dataset.confirmTitle, text, label, "Keep it", restore, undefined, "\u{F01B4}"))) return;
+  if (!(await confirmBox(b.dataset.confirmTitle, text, label, "keep it", restore))) return;
   const note = offered ? "scan-note" : "save-note";
   const shown = id === scanSession;
   b.disabled = true;
@@ -2324,7 +2322,7 @@ function openNew(btn) {
   cancel.textContent = "cancel";
   const add = document.createElement("button");
   add.type = "button";
-  add.className = "btn";
+  add.className = "btn go";
   add.dataset.pnew = "add";
   add.textContent = "add";
   row.append(cancel, add);
@@ -2462,7 +2460,7 @@ function openAct(row, kind = "") {
   const close = mk("button", "btn", "close");
   close.type = "button";
   close.dataset.do = "close";
-  const go = mk("button", "btn");
+  const go = mk("button", "btn go");
   go.type = "button";
   go.id = "act-go";
   go.dataset.do = "go";
@@ -2513,7 +2511,7 @@ function showAct(kind) {
   if (kind === "rename") {
     first = nameField(row.dataset.name);
     body.append(labelled("new name", first));
-    go.replaceChildren(mk("i", "", "\u{F0193}"), "rename");
+    go.textContent = "rename";
   } else if (kind === "move") {
     first = mk("select", "f");
     first.id = "act-to";
@@ -2524,7 +2522,7 @@ function showAct(kind) {
     const preview = mk("div");
     preview.id = "act-preview";
     body.append(labelled("into", first), preview);
-    go.replaceChildren(mk("i", "", "\u{F0193}"), "move");
+    go.textContent = "move";
     go.disabled = true;
   } else if (kind === "duplicate") {
     first = nameField([...`${row.dataset.name} copy`].slice(0, 100).join(""));
@@ -2535,7 +2533,7 @@ function showAct(kind) {
     const where = labelled("into", to);
     where.hidden = table.dataset.tree === "print";
     body.append(labelled("name of the copy", first), where);
-    go.replaceChildren(mk("i", "", "\u{F0193}"), "copy");
+    go.textContent = "copy";
   }
   first?.focus();
   if (first?.select) first.select();
@@ -2681,7 +2679,7 @@ async function askDelete(row) {
   } else {
     text = `The empty folder "${name}" is deleted for good.`;
   }
-  const yes = await confirmBox(`Delete "${name}"?`, text, "delete", "keep", null, undefined, "\u{F01B4}");
+  const yes = await confirmBox(`Delete "${name}"?`, text, "delete", "keep", null);
   if (!yes || !$("settings-act")) return;
   $("settings-act").dataset.kind = ""; // a stale answer reopens the actions, not a form
   const form = new URLSearchParams({ t: row.closest(".ptable").dataset.tree, stamp: row.closest(".ptable").dataset.stamp });
@@ -2755,7 +2753,7 @@ function openImport(btn) {
   const cancel = mk("button", "btn", "cancel");
   cancel.type = "button";
   cancel.dataset.pnew = "cancel";
-  const add = mk("button", "btn", "import");
+  const add = mk("button", "btn go", "import");
   add.type = "button";
   add.dataset.pnew = "add";
   const row = mk("div", "row");

@@ -322,13 +322,13 @@ func jobButtonsFor(p cups.Printer, all []cups.Printer, names map[string]string, 
 		Jobs:        jobs,
 		CancelTitle: "Cancel " + count + " on " + short + "?",
 		CancelText:  "Everything waiting or printing on this queue is canceled. A sheet already in the printer may still come out.",
-		CancelLabel: "Cancel " + count,
+		CancelLabel: "cancel " + count,
 	}
 	if to := otherQueues(all, p.Name, names); to != "" {
 		jb.MoveTo = to
 		jb.MoveTitle = "Move " + count + " from " + short
 		jb.MoveText = "Choose the printer to move the jobs to."
-		jb.MoveLabel = "Move " + count
+		jb.MoveLabel = "move " + count
 	}
 	return jb
 }
@@ -364,7 +364,7 @@ func (s *Server) queueRows(snap Snapshot, names map[string]string, now time.Time
 			q.Notes = strings.Join(notes, " · ")
 		}
 		q.RemoveTitle = "Remove the queue " + p.Name + "?"
-		q.RemoveLabel = "Remove " + p.Name
+		q.RemoveLabel = "remove " + p.Name
 		waiting := countOn(snap.Active, p.Name)
 		q.RemoveText = removeText(waiting)
 		q.jobButtons = jobButtonsFor(p, snap.Printers, names, waiting)
@@ -526,7 +526,7 @@ func settingsFor(p cups.Printer, declared bool) settingsView {
 		cv := commandView{Name: c, Label: commandLabel(c)}
 		if c == "Clean" {
 			cv.ConfirmTitle, cv.ConfirmText = "Clean the print heads?", "Cleaning the print heads uses ink. Clean them now?"
-			cv.ConfirmLabel, cv.Keep = "Clean print heads", "Not now"
+			cv.ConfirmLabel, cv.Keep = "clean print heads", "not now"
 		}
 		sv.Commands = append(sv.Commands, cv)
 	}

@@ -614,7 +614,7 @@ func TestSearchWithNothingFoundOrCUPSDown(t *testing.T) {
 	f := queuesFake()
 	s, h := actionServer(t, f)
 	rec := postTo(s, h, "/printers/search", nil)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "No printer answered. Check that it is on and on this network, or enter its address below.") ||
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "No printer answered. Check that it is on and on this network, or enter its address above.") ||
 		strings.Contains(rec.Body.String(), "<table") {
 		t.Errorf("%d %q", rec.Code, rec.Body.String())
 	}

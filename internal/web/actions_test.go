@@ -292,7 +292,7 @@ func TestQueueButtonsFollowTheJobState(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-confirm="It is printing on the Brother. The sheet in the printer may still come out."`,
-		`data-confirm-label="Cancel job 12"`,
+		`data-confirm-label="cancel job 12"`,
 		`data-confirm-title="Cancel &#34;Invoice.pdf&#34;?"`,
 	} {
 		if !strings.Contains(printing, want) {
@@ -316,7 +316,7 @@ func TestQueueButtonsFollowTheJobState(t *testing.T) {
 
 func TestPageOffersThePrintForm(t *testing.T) {
 	body := pageFor(t, twoJobs())
-	for _, want := range []string{`id="opts"`, `data-printers=`, `Virtual-MFC`, `id="dialog"`, `id="dlg-yes"`, `Keep printing`, `data-act="testpage" data-printer="Virtual-MFC"`} {
+	for _, want := range []string{`id="opts"`, `data-printers=`, `Virtual-MFC`, `id="dialog"`, `id="dlg-yes"`, `keep printing`, `data-act="testpage" data-printer="Virtual-MFC"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}

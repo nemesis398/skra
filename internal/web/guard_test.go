@@ -333,7 +333,7 @@ func TestServerPage(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		`<meta name="skra-token" content="` + s.token + `">`,
-		`class="brand"`, "skrá", "Overview", "Printers", "History",
+		`class="brand"`, "skrá", ">overview<", ">printers<", ">history<",
 		`href="http://localhost:631/admin"`,
 		`id="need"`, `id="clock"`, `id="msg"`, `id="fresh"`,
 		`/static/skra.css`, `/static/skra.js`,
