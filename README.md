@@ -9,11 +9,13 @@ into a folder. It runs as your own user, listens on `127.0.0.1:7631` only, and
 sleeps when nobody uses it: systemd starts it on the first request, and it
 exits after five idle minutes.
 
-![The overview: printers with ink, printing a file, the queue and the last prints](docs/overview.png)
+![The overview: a file to print with a preset picked, the printer with its ink, the queue and the last prints](docs/overview.png)
 
 ![The printers tab with a queue's settings open](docs/printers.png)
 
-![The scan tab: five pages from the fake scanner, one turned, and the path the save will write](docs/scan.png)
+![The scan tab: six pages from the fake scanner, one turned, filled from a preset and ready to send to Paperless](docs/scan.png)
+
+![The settings tab: a scan preset open, with what it sets itself and what it takes over from its folder](docs/settings.png)
 
 ## 🖨️ What it does
 
