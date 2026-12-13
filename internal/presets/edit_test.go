@@ -20,7 +20,7 @@ const fixture = `{"future": 1, "scan": {
     "Versicherungen": {
       "settings": {"source": "feeder-duplex", "resolution": 300, "destination": "paperless", "document_type": "Letter"},
       "presets": {
-        "IKK classic": {"correspondent": "IKK classic", "title": null},
+        "Nordlicht Kasse": {"correspondent": "Nordlicht Kasse", "title": null},
         "Own": {"source": "glass", "resolution": 200, "destination": "folder", "document_type": "Bill", "color": "gray"}
       }
     },
@@ -101,8 +101,8 @@ func TestSaveStoresWhatTheFolderDoesNotGive(t *testing.T) {
 	f := fresh(t)
 	ok(t, f.Save(S("Versicherungen"), "Fresh", vals(
 		"source", `"feeder-duplex"`, "resolution", `300`, "destination", `"paperless"`, "document_type", `"Letter"`,
-		"correspondent", `"IKK classic"`, "color", `"gray"`), false))
-	if got := own(t, f, S("Versicherungen", "Fresh")); got != `{"color":"gray","correspondent":"IKK classic"}` {
+		"correspondent", `"Nordlicht Kasse"`, "color", `"gray"`), false))
+	if got := own(t, f, S("Versicherungen", "Fresh")); got != `{"color":"gray","correspondent":"Nordlicht Kasse"}` {
 		t.Errorf("the preset holds %s", got)
 	}
 
@@ -152,16 +152,16 @@ func TestSaveInThePrintList(t *testing.T) {
 func TestSaveRefusesATakenName(t *testing.T) {
 	f := fresh(t)
 	in := S("Versicherungen")
-	refuses(t, f, ErrNameTaken, func() error { return f.Save(in, "IKK classic", vals("color", `"gray"`), false) })
-	refuses(t, f, ErrNameTaken, func() error { return f.Save(in, "ikk Classic", nil, false) })
+	refuses(t, f, ErrNameTaken, func() error { return f.Save(in, "Nordlicht Kasse", vals("color", `"gray"`), false) })
+	refuses(t, f, ErrNameTaken, func() error { return f.Save(in, "nordlicht Kasse", nil, false) })
 	// A folder's name is taken, also with replace: that would drop the folder.
 	refuses(t, f, ErrNameTaken, func() error { return f.Save(S(), "Büro", nil, true) })
 	refuses(t, f, ErrNameTaken, func() error { return f.Save(S(), "büro", nil, true) })
 	// Replace takes the preset of exactly that name, and no other.
 	refuses(t, f, ErrNameTaken, func() error { return f.Save(S(), "plain", nil, true) })
 
-	ok(t, f.Save(in, "IKK classic", vals("color", `"bw"`), true))
-	if got := own(t, f, S("Versicherungen", "IKK classic")); got != `{"color":"bw"}` {
+	ok(t, f.Save(in, "Nordlicht Kasse", vals("color", `"bw"`), true))
+	if got := own(t, f, S("Versicherungen", "Nordlicht Kasse")); got != `{"color":"bw"}` {
 		t.Errorf("replace left %s: the old values must go", got)
 	}
 }
@@ -172,7 +172,7 @@ func TestSaveRefuses(t *testing.T) {
 	refuses(t, f, nil, func() error { return f.Save(S(), "a▸b", nil, false) })
 	refuses(t, f, nil, func() error { return f.Save(S(), strings.Repeat("x", 101), nil, false) })
 	refuses(t, f, ErrNoEntry, func() error { return f.Save(S("Nowhere"), "x", nil, false) })
-	refuses(t, f, ErrNoEntry, func() error { return f.Save(S("Versicherungen", "IKK classic"), "x", nil, false) })
+	refuses(t, f, ErrNoEntry, func() error { return f.Save(S("Versicherungen", "Nordlicht Kasse"), "x", nil, false) })
 	refuses(t, f, ErrBadValues, func() error { return f.Save(S(), "x", vals("resolution", `"300"`), false) })
 	refuses(t, f, ErrBadValues, func() error { return f.Save(S(), "x", vals("color", `gray`), false) })
 	refuses(t, f, ErrBadValues, func() error { return f.Save(S(), "x", vals("color", ``), false) })
@@ -187,8 +187,8 @@ func TestSaveRefuses(t *testing.T) {
 func TestUpdateNeverTouchesTheFolder(t *testing.T) {
 	f := fresh(t)
 	folder := own(t, f, S("Versicherungen"))
-	ok(t, f.Update(S("Versicherungen", "IKK classic"), vals("resolution", `400`, "title", `"Brief"`, "future", `[1]`)))
-	if got := own(t, f, S("Versicherungen", "IKK classic")); got != `{"correspondent":"IKK classic","future":[1],"resolution":400,"title":"Brief"}` {
+	ok(t, f.Update(S("Versicherungen", "Nordlicht Kasse"), vals("resolution", `400`, "title", `"Brief"`, "future", `[1]`)))
+	if got := own(t, f, S("Versicherungen", "Nordlicht Kasse")); got != `{"correspondent":"Nordlicht Kasse","future":[1],"resolution":400,"title":"Brief"}` {
 		t.Errorf("the preset holds %s", got)
 	}
 	if got := own(t, f, S("Versicherungen")); got != folder {
@@ -296,7 +296,7 @@ func TestFoldersNestAtMostEightLevels(t *testing.T) {
 
 func TestMoveTakesOnTheNewFolder(t *testing.T) {
 	f := fresh(t)
-	r, to := S("Versicherungen", "IKK classic"), S("Büro")
+	r, to := S("Versicherungen", "Nordlicht Kasse"), S("Büro")
 	before := own(t, f, r)
 
 	changes, err := f.MoveChanges(r, to)
@@ -323,7 +323,7 @@ func TestMoveTakesOnTheNewFolder(t *testing.T) {
 	}
 
 	ok(t, f.Move(r, to))
-	moved := S("Büro", "IKK classic")
+	moved := S("Büro", "Nordlicht Kasse")
 	if got := own(t, f, moved); got != before {
 		t.Errorf("the own values are %s, were %s", got, before)
 	}
@@ -337,7 +337,7 @@ func TestMoveTakesOnTheNewFolder(t *testing.T) {
 	// Into a folder that gives the same: no change.
 	ok(t, f.Move(S("Versicherungen", "Own"), S("Empty")))
 	// A move that is none.
-	changes, err = f.MoveChanges(S("Büro", "IKK classic"), S("Büro"))
+	changes, err = f.MoveChanges(S("Büro", "Nordlicht Kasse"), S("Büro"))
 	if err != nil || len(changes) != 0 {
 		t.Errorf("a move to where it is: %v, %v", changes, err)
 	}
@@ -349,8 +349,8 @@ func TestMoveAFolder(t *testing.T) {
 
 	refs, err := f.FolderMoveChanges(r, to)
 	ok(t, err)
-	// IKK classic takes the color of Büro; Own sets its own.
-	if want := []Ref{S("Versicherungen", "IKK classic")}; !reflect.DeepEqual(refs, want) {
+	// Nordlicht Kasse takes the color of Büro; Own sets its own.
+	if want := []Ref{S("Versicherungen", "Nordlicht Kasse")}; !reflect.DeepEqual(refs, want) {
 		t.Errorf("the presets that change are %v, want %v", refs, want)
 	}
 	changes, err := f.MoveChanges(r, to)
@@ -463,10 +463,10 @@ func TestAmbiguousNamesAreRefused(t *testing.T) {
 
 func TestRename(t *testing.T) {
 	f := fresh(t)
-	refuses(t, f, ErrCaseOnly, func() error { return f.Rename(S("Versicherungen", "IKK classic"), "ikk Classic") })
+	refuses(t, f, ErrCaseOnly, func() error { return f.Rename(S("Versicherungen", "Nordlicht Kasse"), "nordlicht Kasse") })
 	refuses(t, f, ErrCaseOnly, func() error { return f.Rename(S("Büro"), "BÜRO") })
 	refuses(t, f, ErrNameTaken, func() error { return f.Rename(S("Plain"), "büro") })
-	refuses(t, f, ErrNameTaken, func() error { return f.Rename(S("Versicherungen", "Own"), "IKK classic") })
+	refuses(t, f, ErrNameTaken, func() error { return f.Rename(S("Versicherungen", "Own"), "Nordlicht Kasse") })
 	refuses(t, f, nil, func() error { return f.Rename(S("Plain"), "a▸b") })
 	refuses(t, f, nil, func() error { return f.Rename(S("Plain"), "") })
 	refuses(t, f, ErrNoEntry, func() error { return f.Rename(S("Nope"), "x") })
@@ -526,11 +526,11 @@ func TestDeleteCounts(t *testing.T) {
 // in the other.
 func TestDuplicateSharesNothing(t *testing.T) {
 	f := fresh(t)
-	ok(t, f.Duplicate(S("Versicherungen", "IKK classic"), S("Büro"), "Copy"))
+	ok(t, f.Duplicate(S("Versicherungen", "Nordlicht Kasse"), S("Büro"), "Copy"))
 	ok(t, f.Duplicate(S("Versicherungen"), S("Empty"), "Versicherungen"))
 	ok(t, f.Duplicate(P("Draft"), Ref{Tree: Print}, "Draft 2"))
 	ok(t, f.Duplicate(S("Plain"), S(), "Plain 2"))
-	want := own(t, f, S("Versicherungen", "IKK classic"))
+	want := own(t, f, S("Versicherungen", "Nordlicht Kasse"))
 	if got := own(t, f, S("Büro", "Copy")); got != want {
 		t.Errorf("the copy holds %s, want %s", got, want)
 	}
@@ -547,7 +547,7 @@ func TestDuplicateSharesNothing(t *testing.T) {
 	ok(t, f.Update(S("Empty", "Versicherungen", "Own"), vals("color", `"bw"`)))
 	ok(t, f.Update(P("Draft 2"), vals("quality", `"high"`)))
 	ok(t, f.Update(S("Plain 2"), vals("format", `"pdf"`)))
-	for _, r := range []Ref{S("Versicherungen", "IKK classic"), S("Versicherungen"), S("Versicherungen", "Own"), P("Draft"), S("Plain")} {
+	for _, r := range []Ref{S("Versicherungen", "Nordlicht Kasse"), S("Versicherungen"), S("Versicherungen", "Own"), P("Draft"), S("Plain")} {
 		a, b := own(t, f, r), own(t, snapshot, r)
 		if a != b {
 			t.Errorf("%s changed from %s to %s", r, b, a)

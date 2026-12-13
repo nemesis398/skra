@@ -566,7 +566,7 @@ func raw(s string) json.RawMessage { return json.RawMessage(s) }
 func TestEntriesOrderAndProblems(t *testing.T) {
 	f, _ := load(t, put(t, `{"scan": {
   "folders": {
-    "Versicherungen": {"presets": {"IKK classic": {}}, "folders": {"Kranken": {"presets": {"Barmer": {}}}}},
+    "Versicherungen": {"presets": {"Nordlicht Kasse": {}}, "folders": {"Kranken": {"presets": {"Barmer": {}}}}},
     "auto": {}
   },
   "presets": {
@@ -590,7 +590,7 @@ func TestEntriesOrderAndProblems(t *testing.T) {
 		"folder scan ▸ Versicherungen",
 		"folder scan ▸ Versicherungen ▸ Kranken",
 		"preset scan ▸ Versicherungen ▸ Kranken ▸ Barmer",
-		"preset scan ▸ Versicherungen ▸ IKK classic",
+		"preset scan ▸ Versicherungen ▸ Nordlicht Kasse",
 		"preset scan ▸ apfel",
 		"preset scan ▸ Zebra",
 		"preset scan ▸ Ä",
@@ -637,11 +637,11 @@ func TestEntriesListATroubledTop(t *testing.T) {
 func TestEntriesWithNamesAgainstTheRules(t *testing.T) {
 	path := put(t, `{"scan": {
   "folders": {"Same": {"presets": {"Inside": {}}}},
-  "presets": {"": {}, "a ▸ b": {}, " x": {}, "IKK classic": {}, "Ikk Classic": {}, "Same": {}}
+  "presets": {"": {}, "a ▸ b": {}, " x": {}, "Nordlicht Kasse": {}, "Nordlicht kasse": {}, "Same": {}}
 }}`)
 	f, s := load(t, path)
 	entries := f.Entries(Scan)
-	for _, name := range []string{"", "a ▸ b", " x", "IKK classic", "Ikk Classic"} {
+	for _, name := range []string{"", "a ▸ b", " x", "Nordlicht Kasse", "Nordlicht kasse"} {
 		e := entry(t, entries, Ref{Scan, []string{name}}.String())
 		if e.Problem != "" || len(e.Warnings) != 1 {
 			t.Errorf("%q: %+v, want one warning", name, e)
@@ -684,7 +684,7 @@ func TestEntriesWithNamesAgainstTheRules(t *testing.T) {
 }
 
 func TestCheckName(t *testing.T) {
-	for _, name := range []string{"IKK classic", "Büro 📎", strings.Repeat("ü", 100), "x"} {
+	for _, name := range []string{"Nordlicht Kasse", "Büro 📎", strings.Repeat("ü", 100), "x"} {
 		if err := CheckName(name); err != nil {
 			t.Errorf("CheckName(%q): %v", name, err)
 		}
@@ -695,12 +695,12 @@ func TestCheckName(t *testing.T) {
 		}
 	}
 
-	f := &Folder{Presets: map[string]Values{"IKK classic": {}}}
-	if !f.NameTaken("ikk Classic") || f.NameTaken("IKK") {
+	f := &Folder{Presets: map[string]Values{"Nordlicht Kasse": {}}}
+	if !f.NameTaken("nordlicht Kasse") || f.NameTaken("Nordlicht") {
 		t.Error("NameTaken beside a preset")
 	}
-	f = &Folder{Folders: map[string]*Folder{"IKK classic": {}}}
-	if !f.NameTaken("ikk Classic") || f.NameTaken("IKK") {
+	f = &Folder{Folders: map[string]*Folder{"Nordlicht Kasse": {}}}
+	if !f.NameTaken("nordlicht Kasse") || f.NameTaken("Nordlicht") {
 		t.Error("NameTaken beside a folder")
 	}
 }

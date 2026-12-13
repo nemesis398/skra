@@ -35,7 +35,7 @@ const settingsTree = `{
       "Versicherungen": {
         "settings": {"source": "feeder-duplex", "resolution": 300, "destination": "paperless"},
         "presets": {
-          "IKK classic": {"correspondent": "IKK classic", "resolution": 600},
+          "Nordlicht Kasse": {"correspondent": "Nordlicht Kasse", "resolution": 600},
           "Allianz": {"correspondent": "Allianz"}
         },
         "folders": {}
@@ -104,7 +104,7 @@ func TestPresetTreeShowsSourcesAndProblems(t *testing.T) {
 	if !strings.Contains(body, `data-stamp="`+fileStamp(t, path)+`"`) {
 		t.Errorf("no stamp in the tree:\n%s", body)
 	}
-	for _, want := range []string{"Versicherungen", "IKK classic", "Allianz", "Paperwork", "feeder · both sides · gray · pdf"} {
+	for _, want := range []string{"Versicherungen", "Nordlicht Kasse", "Allianz", "Paperwork", "feeder · both sides · gray · pdf"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the tree lacks %q:\n%s", want, body)
 		}
@@ -155,7 +155,7 @@ func sourceOf(t *testing.T, body, key string) string {
 
 func TestEditPanelShowsWhereEachValueComesFrom(t *testing.T) {
 	rig, path := settingsRig(t)
-	rec := getQuery(rig, "/settings/presets/edit", url.Values{"t": {"scan"}, "p": {"Versicherungen", "IKK classic"}})
+	rec := getQuery(rig, "/settings/presets/edit", url.Values{"t": {"scan"}, "p": {"Versicherungen", "Nordlicht Kasse"}})
 	if rec.Code != 200 {
 		t.Fatalf("edit: %d: %s", rec.Code, rec.Body.String())
 	}
@@ -179,10 +179,10 @@ func TestEditPanelShowsWhereEachValueComesFrom(t *testing.T) {
 	// A folder lists what its presets override.
 	rec = getQuery(rig, "/settings/presets/edit", url.Values{"t": {"scan"}, "p": {"Versicherungen"}})
 	body = html.UnescapeString(rec.Body.String())
-	if row := fieldRow(t, body, "resolution"); !strings.Contains(row, "IKK classic") || strings.Contains(row, "Allianz") {
+	if row := fieldRow(t, body, "resolution"); !strings.Contains(row, "Nordlicht Kasse") || strings.Contains(row, "Allianz") {
 		t.Errorf("the folder's override list for resolution:\n%s", row)
 	}
-	if row := fieldRow(t, body, "correspondent"); !strings.Contains(row, "IKK classic") || !strings.Contains(row, "Allianz") {
+	if row := fieldRow(t, body, "correspondent"); !strings.Contains(row, "Nordlicht Kasse") || !strings.Contains(row, "Allianz") {
 		t.Errorf("the folder's override list for correspondent:\n%s", row)
 	}
 	// A print preset has no folder to take over from: its default is the form's.
@@ -333,7 +333,7 @@ func TestNewFolderAndPreset(t *testing.T) {
 		"space":      {form(" x"), 400, "starts or ends with a space"},
 		"control":    {form("a\tb"), 400, "control character"},
 		"too long":   {form(strings.Repeat("x", 101)), 400, "longer than 100"},
-		"case":       {form("ikk CLASSIC"), 409, "already in this folder"},
+		"case":       {form("nordlicht KASSE"), 409, "already in this folder"},
 		"folder too": {setForm(t, path, "p", "Versicherungen", "name", "allianz", "folder", "true"), 409, "already in this folder"},
 		"no parent":  {setForm(t, path, "p", "Gone", "name", "X"), 404, "gone from presets.json"},
 		"stale": {func() url.Values {
@@ -432,7 +432,7 @@ const shareTree = `{
       "Glass": {"settings": {"source": "glass"}, "presets": {}, "folders": {}},
       "Versicherungen": {
         "settings": {"source": "feeder-duplex", "resolution": 300},
-        "presets": {"IKK classic": {"correspondent": "IKK classic", "title": "Beitrag"}},
+        "presets": {"Nordlicht Kasse": {"correspondent": "Nordlicht Kasse", "title": "Beitrag"}},
         "folders": {
           "Kranken": {
             "settings": {"color": "bw"},
@@ -483,7 +483,7 @@ func resolved(t *testing.T, path string, tree presets.Tree, names ...string) map
 func TestMovePreviewAndMove(t *testing.T) {
 	rig, path := shareRig(t)
 	before := readFile(t, path)
-	q := url.Values{"t": {"scan"}, "p": {"Versicherungen", "IKK classic"}, "to": {pathJSON("Glass")}}
+	q := url.Values{"t": {"scan"}, "p": {"Versicherungen", "Nordlicht Kasse"}, "to": {pathJSON("Glass")}}
 	rec := getQuery(rig, "/settings/presets/move", q)
 	body := html.UnescapeString(rec.Body.String())
 	if rec.Code != 200 || !strings.Contains(body, "source") || !strings.Contains(body, "feeder-duplex → glass") {
@@ -515,19 +515,19 @@ func TestMovePreviewAndMove(t *testing.T) {
 			t.Errorf("%s: %d %q", name, rec.Code, rec.Body.String())
 		}
 	}
-	own := ownValues(t, path, "Versicherungen", "IKK classic")
+	own := ownValues(t, path, "Versicherungen", "Nordlicht Kasse")
 
-	form := setForm(t, path, "p", "Versicherungen", "p", "IKK classic", "to", pathJSON("Glass"))
+	form := setForm(t, path, "p", "Versicherungen", "p", "Nordlicht Kasse", "to", pathJSON("Glass"))
 	if rec := postForm(rig, "/settings/presets/move", form); rec.Code != 200 {
 		t.Fatalf("move: %d: %s", rec.Code, rec.Body.String())
 	}
-	if got := resolved(t, path, presets.Scan, "Glass", "IKK classic")["source"]; got != `"glass"` {
+	if got := resolved(t, path, presets.Scan, "Glass", "Nordlicht Kasse")["source"]; got != `"glass"` {
 		t.Errorf("source after the move = %s", got)
 	}
-	if got := ownValues(t, path, "Glass", "IKK classic"); string(got["correspondent"]) != string(own["correspondent"]) || len(got) != len(own) {
+	if got := ownValues(t, path, "Glass", "Nordlicht Kasse"); string(got["correspondent"]) != string(own["correspondent"]) || len(got) != len(own) {
 		t.Errorf("own values changed: %v, was %v", got, own)
 	}
-	if ev := lastEvent(t, rig.s); ev.Action != "preset.move" || ev.Target != "scan ▸ Versicherungen ▸ IKK classic" || !ev.OK || !strings.Contains(ev.Detail, "scan ▸ Glass") {
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.move" || ev.Target != "scan ▸ Versicherungen ▸ Nordlicht Kasse" || !ev.OK || !strings.Contains(ev.Detail, "scan ▸ Glass") {
 		t.Errorf("event = %+v", ev)
 	}
 
@@ -536,7 +536,7 @@ func TestMovePreviewAndMove(t *testing.T) {
 		code int
 		want string
 	}{
-		"same folder": {setForm(t, path, "p", "Glass", "p", "IKK classic", "to", pathJSON("Glass")), 400, "already in that folder"},
+		"same folder": {setForm(t, path, "p", "Glass", "p", "Nordlicht Kasse", "to", pathJSON("Glass")), 400, "already in that folder"},
 		"taken":       {setForm(t, path, "p", "Loose", "to", pathJSON("Glass", "x")), 404, "gone from presets.json"},
 		"into itself": {setForm(t, path, "p", "Versicherungen", "to", pathJSON("Versicherungen", "Kranken")), 400, "into itself"},
 		"print":       {url.Values{"t": {"print"}, "p": {"Draft"}, "to": {"[]"}, "stamp": {fileStamp(t, path)}}, 400, "not kept in folders"},
@@ -623,21 +623,21 @@ func TestRenameRefusesCaseOnly(t *testing.T) {
 
 func TestDuplicateIntoAnotherFolder(t *testing.T) {
 	rig, path := shareRig(t)
-	own := ownValues(t, path, "Versicherungen", "IKK classic")
-	form := setForm(t, path, "p", "Versicherungen", "p", "IKK classic", "to", pathJSON("Glass"), "name", "IKK copy")
+	own := ownValues(t, path, "Versicherungen", "Nordlicht Kasse")
+	form := setForm(t, path, "p", "Versicherungen", "p", "Nordlicht Kasse", "to", pathJSON("Glass"), "name", "Nordlicht copy")
 	if rec := postForm(rig, "/settings/presets/duplicate", form); rec.Code != 200 {
 		t.Fatalf("duplicate: %d: %s", rec.Code, rec.Body.String())
 	}
-	if got := ownValues(t, path, "Versicherungen", "IKK classic"); len(got) != len(own) || string(got["title"]) != string(own["title"]) {
+	if got := ownValues(t, path, "Versicherungen", "Nordlicht Kasse"); len(got) != len(own) || string(got["title"]) != string(own["title"]) {
 		t.Errorf("the original changed: %v", got)
 	}
-	if got := ownValues(t, path, "Glass", "IKK copy"); string(got["correspondent"]) != `"IKK classic"` || string(got["title"]) != `"Beitrag"` {
+	if got := ownValues(t, path, "Glass", "Nordlicht copy"); string(got["correspondent"]) != `"Nordlicht Kasse"` || string(got["title"]) != `"Beitrag"` {
 		t.Errorf("the copy holds %v", got)
 	}
-	if got := resolved(t, path, presets.Scan, "Glass", "IKK copy")["source"]; got != `"glass"` {
+	if got := resolved(t, path, presets.Scan, "Glass", "Nordlicht copy")["source"]; got != `"glass"` {
 		t.Errorf("the copy did not take on the folder: source = %s", got)
 	}
-	if ev := lastEvent(t, rig.s); ev.Action != "preset.duplicate" || ev.Target != "scan ▸ Glass ▸ IKK copy" || !ev.OK || !strings.Contains(ev.Detail, "scan ▸ Versicherungen ▸ IKK classic") {
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.duplicate" || ev.Target != "scan ▸ Glass ▸ Nordlicht copy" || !ev.OK || !strings.Contains(ev.Detail, "scan ▸ Versicherungen ▸ Nordlicht Kasse") {
 		t.Errorf("event = %+v", ev)
 	}
 	for name, c := range map[string]struct {
@@ -645,7 +645,7 @@ func TestDuplicateIntoAnotherFolder(t *testing.T) {
 		code int
 		want string
 	}{
-		"taken":  {setForm(t, path, "p", "Loose", "to", pathJSON("Glass"), "name", "ikk COPY"), 409, "already in this folder"},
+		"taken":  {setForm(t, path, "p", "Loose", "to", pathJSON("Glass"), "name", "nordlicht COPY"), 409, "already in this folder"},
 		"no to":  {setForm(t, path, "p", "Loose", "name", "X"), 400, "folder"},
 		"gone":   {setForm(t, path, "p", "Loose", "to", pathJSON("Nowhere"), "name", "X"), 404, "gone from presets.json"},
 		"nobody": {setForm(t, path, "p", "Nobody", "to", pathJSON("Glass"), "name", "X"), 404, "gone from presets.json"},
@@ -713,22 +713,22 @@ func TestDeleteFolderCounts(t *testing.T) {
 
 func TestExportDownload(t *testing.T) {
 	rig, path := shareRig(t)
-	rec := getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {"Versicherungen", "IKK classic"}})
+	rec := getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {"Versicherungen", "Nordlicht Kasse"}})
 	if rec.Code != 200 {
 		t.Fatalf("export: %d: %s", rec.Code, rec.Body.String())
 	}
 	h := rec.Header()
-	if h.Get("Content-Disposition") != `attachment; filename="IKK classic.json"` || h.Get("Content-Type") != "application/json" || h.Get("Cache-Control") != "no-store" {
+	if h.Get("Content-Disposition") != `attachment; filename="Nordlicht Kasse.json"` || h.Get("Content-Type") != "application/json" || h.Get("Cache-Control") != "no-store" {
 		t.Errorf("headers: %v", h)
 	}
 	var got map[string]json.RawMessage
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("not JSON: %v\n%s", err, rec.Body.String())
 	}
-	if string(got["source"]) != `"feeder-duplex"` || string(got["correspondent"]) != `"IKK classic"` || string(got["color"]) != "null" {
+	if string(got["source"]) != `"feeder-duplex"` || string(got["correspondent"]) != `"Nordlicht Kasse"` || string(got["color"]) != "null" {
 		t.Errorf("export body: %s", rec.Body.String())
 	}
-	if ev := lastEvent(t, rig.s); ev.Action != "preset.export" || ev.Target != "scan ▸ Versicherungen ▸ IKK classic" || !ev.OK {
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.export" || ev.Target != "scan ▸ Versicherungen ▸ Nordlicht Kasse" || !ev.OK {
 		t.Errorf("event = %+v", ev)
 	}
 	// A quote in the name is escaped as mime.FormatMediaType does.
@@ -784,20 +784,20 @@ func postImport(rig *scanRig, fields url.Values, filename string, data []byte) *
 
 func TestImportRoundTrip(t *testing.T) {
 	rig, path := shareRig(t)
-	exp := getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {"Versicherungen", "IKK classic"}}).Body.Bytes()
-	rec := postImport(rig, setForm(t, path, "name", "IKK copy"), "IKK classic.json", exp)
+	exp := getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {"Versicherungen", "Nordlicht Kasse"}}).Body.Bytes()
+	rec := postImport(rig, setForm(t, path, "name", "Nordlicht copy"), "Nordlicht Kasse.json", exp)
 	if rec.Code != 200 {
 		t.Fatalf("import: %d: %s", rec.Code, rec.Body.String())
 	}
-	want := resolved(t, path, presets.Scan, "Versicherungen", "IKK classic")
-	got := resolved(t, path, presets.Scan, "IKK copy")
+	want := resolved(t, path, presets.Scan, "Versicherungen", "Nordlicht Kasse")
+	got := resolved(t, path, presets.Scan, "Nordlicht copy")
 	if !maps.Equal(want, got) {
 		t.Errorf("the import means something else:\n got %v\nwant %v", got, want)
 	}
-	if got := rec.Header().Get("X-Skra-Name"); got != "IKK%20copy" {
+	if got := rec.Header().Get("X-Skra-Name"); got != "Nordlicht%20copy" {
 		t.Errorf("X-Skra-Name = %q", got)
 	}
-	if ev := lastEvent(t, rig.s); ev.Action != "preset.import" || ev.Target != "scan ▸ IKK copy" || !ev.OK {
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.import" || ev.Target != "scan ▸ Nordlicht copy" || !ev.OK {
 		t.Errorf("event = %+v", ev)
 	}
 	// Without a name the file's name, without .json, is taken; into a folder.
@@ -1010,13 +1010,13 @@ func TestRefuseEditMapsEveryError(t *testing.T) {
 
 func TestShortFactsPutValuesFirst(t *testing.T) {
 	null := func(key string) presets.Resolved { return presets.Resolved{Key: key, Own: true} }
-	ikk := presets.Resolved{Key: "correspondent", Value: json.RawMessage(`"IKK classic"`), Own: true}
+	kasse := presets.Resolved{Key: "correspondent", Value: json.RawMessage(`"Nordlicht Kasse"`), Own: true}
 	for _, c := range []struct {
 		rs   []presets.Resolved
 		want string
 	}{
-		{[]presets.Resolved{null("title"), ikk}, "IKK classic · title: default"},
-		{[]presets.Resolved{null("source"), null("color"), null("document_type"), ikk}, "IKK classic · 3 fields: default"},
+		{[]presets.Resolved{null("title"), kasse}, "Nordlicht Kasse · title: default"},
+		{[]presets.Resolved{null("source"), null("color"), null("document_type"), kasse}, "Nordlicht Kasse · 3 fields: default"},
 	} {
 		if got := shortFacts(c.rs); got != c.want {
 			t.Errorf("shortFacts = %q, want %q", got, c.want)

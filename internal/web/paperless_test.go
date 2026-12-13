@@ -155,7 +155,7 @@ func TestSendFilesAndDeletes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFake(t)
 		f.FileAfter(10 * time.Second)
-		typ, corr := f.AddDocumentType("Bescheid"), f.AddCorrespondent("IKK classic")
+		typ, corr := f.AddDocumentType("Bescheid"), f.AddCorrespondent("Nordlicht Kasse")
 		rig := newSendRig(t, f, "", "")
 		sess := addPages(t, rig.scans, scannerURL, 2)
 		rec := rig.send(sess.ID, url.Values{"title": {"Beitragsbescheid"},
@@ -189,13 +189,13 @@ func TestSendCreatesANewCorrespondent(t *testing.T) {
 		name, typed, want string
 		count             int
 	}{
-		{name: "existing", typed: "  ikk classic ", want: "IKK classic", count: 1},
+		{name: "existing", typed: "  nordlicht kasse ", want: "Nordlicht Kasse", count: 1},
 		{name: "new", typed: "Neu GmbH", want: "Neu GmbH", count: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFake(t)
-				f.AddCorrespondent("IKK classic")
+				f.AddCorrespondent("Nordlicht Kasse")
 				rig := newSendRig(t, f, "", "")
 				sess := addPages(t, rig.scans, scannerURL, 1)
 				if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}, "correspondent_new": {tc.typed}}); rec.Code != http.StatusOK {

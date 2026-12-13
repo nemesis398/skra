@@ -97,7 +97,7 @@ type Ref struct {
 }
 
 // String gives the path as it is shown and recorded, such as
-// "scan ▸ Versicherungen ▸ IKK classic". It is not for reading back, as a
+// "scan ▸ Versicherungen ▸ Nordlicht Kasse". It is not for reading back, as a
 // name in a hand-written file may hold the separator.
 func (r Ref) String() string {
 	return strings.Join(append([]string{r.Tree.String()}, r.Path...), " "+separator+" ")

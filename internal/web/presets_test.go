@@ -34,7 +34,7 @@ const presetTree = `{
       "Versicherungen": {
         "settings": {"source": "feeder-duplex", "resolution": 300, "destination": "paperless", "document_type": "Letter"},
         "presets": {
-          "IKK classic": {"correspondent": "IKK classic"},
+          "Nordlicht Kasse": {"correspondent": "Nordlicht Kasse"},
           "Allianz": {"correspondent": "Allianz"}
         },
         "folders": {
@@ -131,7 +131,7 @@ func TestPresetRowListsPresets(t *testing.T) {
 		{"Haushalt" + sep + "Miete", "Haushalt ▸ Miete"},
 		{"Versicherungen" + sep + "Kranken" + sep + "Barmer", "Versicherungen ▸ Kranken ▸ Barmer"},
 		{"Versicherungen" + sep + "Allianz", "Versicherungen ▸ Allianz"},
-		{"Versicherungen" + sep + "IKK classic", "Versicherungen ▸ IKK classic"},
+		{"Versicherungen" + sep + "Nordlicht Kasse", "Versicherungen ▸ Nordlicht Kasse"},
 		{"Paperwork", "Paperwork"},
 		{"Photo", "Photo"},
 		{"Text document", "Text document"},
@@ -293,17 +293,17 @@ func TestResolvePresetInFormTerms(t *testing.T) {
 		}
 	}
 
-	ikk := pickPreset(t, rig, url.Values{"p": {"Versicherungen", "IKK classic"}, "scanner": {rig.url}})
-	for key, want := range map[string]string{"source": "Duplex", "resolution": "300", "destination": "paperless", "document_type": "Letter", "correspondent": "IKK classic"} {
-		if got := ikk.value(key); got != want {
-			t.Errorf("IKK classic %s = %q, want %q", key, got, want)
+	kasse := pickPreset(t, rig, url.Values{"p": {"Versicherungen", "Nordlicht Kasse"}, "scanner": {rig.url}})
+	for key, want := range map[string]string{"source": "Duplex", "resolution": "300", "destination": "paperless", "document_type": "Letter", "correspondent": "Nordlicht Kasse"} {
+		if got := kasse.value(key); got != want {
+			t.Errorf("Nordlicht Kasse %s = %q, want %q", key, got, want)
 		}
 	}
-	if f := ikk.Fields["source"]; f.From != "Versicherungen" || f.Own {
-		t.Errorf("IKK classic source: from %q own %v, want Versicherungen", f.From, f.Own)
+	if f := kasse.Fields["source"]; f.From != "Versicherungen" || f.Own {
+		t.Errorf("Nordlicht Kasse source: from %q own %v, want Versicherungen", f.From, f.Own)
 	}
-	if f := ikk.Fields["correspondent"]; !f.Own {
-		t.Errorf("IKK classic correspondent is not its own")
+	if f := kasse.Fields["correspondent"]; !f.Own {
+		t.Errorf("Nordlicht Kasse correspondent is not its own")
 	}
 	barmer := pickPreset(t, rig, url.Values{"p": {"Versicherungen", "Kranken", "Barmer"}, "scanner": {rig.url}})
 	if f := barmer.Fields["resolution"]; f.From != "Versicherungen" {
@@ -571,7 +571,7 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 			t.Errorf("an empty correspondent is stored: %v", got)
 		}
 	})
-	withCorrespondent := strings.Replace(presetTree, `"document_type": "Letter"}`, `"document_type": "Letter", "correspondent": "IKK classic"}`, 1)
+	withCorrespondent := strings.Replace(presetTree, `"document_type": "Letter"}`, `"document_type": "Letter", "correspondent": "Nordlicht Kasse"}`, 1)
 	t.Run("an empty correspondent clears the folder's", func(t *testing.T) {
 		rig, path := presetRig(t, withCorrespondent)
 		withPaperless(rig)
@@ -609,9 +609,9 @@ func TestSaveAsPresetRefusals(t *testing.T) {
 		rig, path := presetRig(t, presetTree)
 		withPaperless(rig)
 		before := readFile(t, path)
-		form := saveRow(rig, path, url.Values{"stamp": {fileStamp(t, path)}, "name": {"IKK classic"}})
+		form := saveRow(rig, path, url.Values{"stamp": {fileStamp(t, path)}, "name": {"Nordlicht Kasse"}})
 		rec := post(rig, form)
-		if want := `There is already a preset called "IKK classic" here. Replace it?`; rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != want {
+		if want := `There is already a preset called "Nordlicht Kasse" here. Replace it?`; rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != want {
 			t.Fatalf("taken name: %d %q, want 409 %q", rec.Code, rec.Body.String(), want)
 		}
 		if rec.Header().Get("X-Skra-Ask") != "replace" {
@@ -624,7 +624,7 @@ func TestSaveAsPresetRefusals(t *testing.T) {
 		if rec := post(rig, form); rec.Code != 200 {
 			t.Fatalf("replace: %d %s", rec.Code, rec.Body.String())
 		}
-		if got := ownValues(t, path, "Versicherungen", "IKK classic"); string(got["correspondent"]) != `"Neu GmbH"` {
+		if got := ownValues(t, path, "Versicherungen", "Nordlicht Kasse"); string(got["correspondent"]) != `"Neu GmbH"` {
 			t.Errorf("the preset was not replaced: %v", got)
 		}
 	})
@@ -705,17 +705,17 @@ func TestUpdatePresetWritesOnlyThePreset(t *testing.T) {
 	}
 	folderBefore, _ := json.Marshal(f.Scan.Folders["Versicherungen"].Settings)
 
-	form := url.Values{"p": {"Versicherungen", "IKK classic"}, "stamp": {fileStamp(t, path)},
+	form := url.Values{"p": {"Versicherungen", "Nordlicht Kasse"}, "stamp": {fileStamp(t, path)},
 		"resolution": {"200"}, "source": {"Platen"}, "duplex": {"false"}, "document_type": {""}}
 	rec := postTo(rig.s, rig.h, "/presets/scan/update", form)
 	if rec.Code != 200 {
 		t.Fatalf("update: %d: %s", rec.Code, rec.Body.String())
 	}
-	got := ownValues(t, path, "Versicherungen", "IKK classic")
+	got := ownValues(t, path, "Versicherungen", "Nordlicht Kasse")
 	if want := []string{"correspondent", "document_type", "resolution", "source"}; strings.Join(keysOf(got), " ") != strings.Join(want, " ") {
 		t.Errorf("keys = %v, want %v", keysOf(got), want)
 	}
-	if string(got["resolution"]) != "200" || string(got["source"]) != `"glass"` || string(got["document_type"]) != "null" || string(got["correspondent"]) != `"IKK classic"` {
+	if string(got["resolution"]) != "200" || string(got["source"]) != `"glass"` || string(got["document_type"]) != "null" || string(got["correspondent"]) != `"Nordlicht Kasse"` {
 		t.Errorf("values = %v", got)
 	}
 	f, _, err = presets.Load(path)
@@ -725,7 +725,7 @@ func TestUpdatePresetWritesOnlyThePreset(t *testing.T) {
 	if after, _ := json.Marshal(f.Scan.Folders["Versicherungen"].Settings); string(after) != string(folderBefore) {
 		t.Errorf("the folder changed: %s, was %s", after, folderBefore)
 	}
-	if ev := lastEvent(t, rig.s); ev.Action != "preset.update" || ev.Target != "scan ▸ Versicherungen ▸ IKK classic" || !ev.OK {
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.update" || ev.Target != "scan ▸ Versicherungen ▸ Nordlicht Kasse" || !ev.OK {
 		t.Errorf("event = %+v", ev)
 	}
 

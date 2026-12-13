@@ -1386,7 +1386,7 @@ func TestSaveRowFolderSelect(t *testing.T) {
 func TestPaperlessPartFields(t *testing.T) {
 	f := newFake(t)
 	f.AddDocumentType("Official notice")
-	f.AddCorrespondent("IKK classic")
+	f.AddCorrespondent("Nordlicht Kasse")
 	rig := newSendRig(t, f, "", "")
 	rec := get(rig.h, "/scan/paperless")
 	if rec.Code != 200 {
@@ -1399,7 +1399,7 @@ func TestPaperlessPartFields(t *testing.T) {
 		`<select class="f" id="paperless-type" name="document_type"><option value="">let Paperless decide</option><option value="`,
 		`>Official notice</option>`,
 		`list="paperless-correspondents"`, `<datalist id="paperless-correspondents">`,
-		`<option value="IKK classic" data-id="`,
+		`<option value="Nordlicht Kasse" data-id="`,
 		`→ 127.0.0.1:1 as mboehme`,
 		`id="paperless-new" hidden>new</span>`,
 	} {

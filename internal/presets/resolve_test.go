@@ -39,17 +39,17 @@ func TestResolveNearestWins(t *testing.T) {
   "settings": {"resolution": 200, "size": "A4"},
   "folders": {"Versicherungen": {
     "settings": {"resolution": 300, "destination": "paperless"},
-    "presets": {"IKK classic": {"correspondent": "IKK classic"}}
+    "presets": {"Nordlicht Kasse": {"correspondent": "Nordlicht Kasse"}}
   }}
 }}`))
-	r := Ref{Scan, []string{"Versicherungen", "IKK classic"}}
+	r := Ref{Scan, []string{"Versicherungen", "Nordlicht Kasse"}}
 	folder := Ref{Scan, []string{"Versicherungen"}}
 	got := resolve(t, f, r)
 	for _, want := range []Resolved{
 		{Key: "resolution", Value: raw(`300`), From: folder},
 		{Key: "destination", Value: raw(`"paperless"`), From: folder},
 		{Key: "size", Value: raw(`"A4"`), From: Ref{Scan, nil}},
-		{Key: "correspondent", Value: raw(`"IKK classic"`), From: r, Own: true},
+		{Key: "correspondent", Value: raw(`"Nordlicht Kasse"`), From: r, Own: true},
 		{Key: "color"},
 	} {
 		if !reflect.DeepEqual(got[want.Key], want) {

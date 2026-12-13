@@ -12,15 +12,15 @@ import (
 
 func TestExportFillsAndNulls(t *testing.T) {
 	f := fresh(t)
-	ok(t, f.Update(S("Versicherungen", "IKK classic"), vals("future", `{"a":  [1, 2]}`)))
-	data, err := f.Export(S("Versicherungen", "IKK classic"))
+	ok(t, f.Update(S("Versicherungen", "Nordlicht Kasse"), vals("future", `{"a":  [1, 2]}`)))
+	data, err := f.Export(S("Versicherungen", "Nordlicht Kasse"))
 	ok(t, err)
 
 	var got map[string]json.RawMessage
 	ok(t, json.Unmarshal(data, &got))
 	want := map[string]string{
 		"source": `"feeder-duplex"`, "resolution": `300`, "destination": `"paperless"`, "document_type": `"Letter"`,
-		"correspondent": `"IKK classic"`, "title": `null`, "scanner": `null`, "color": `null`, "size": `null`,
+		"correspondent": `"Nordlicht Kasse"`, "title": `null`, "scanner": `null`, "color": `null`, "size": `null`,
 		"format": `null`, "folder": `null`, "future": `{"a":[1,2]}`,
 	}
 	if len(got) != len(want) {
@@ -44,19 +44,19 @@ func TestExportFillsAndNulls(t *testing.T) {
 
 	// Into an empty tree it resolves field for field as it did.
 	g := &File{Version: 1, Scan: &Folder{}}
-	ok(t, g.Import(S(), "IKK classic", data, false))
-	was := resolve(t, f, S("Versicherungen", "IKK classic"))
-	now := resolve(t, g, S("IKK classic"))
+	ok(t, g.Import(S(), "Nordlicht Kasse", data, false))
+	was := resolve(t, f, S("Versicherungen", "Nordlicht Kasse"))
+	now := resolve(t, g, S("Nordlicht Kasse"))
 	for k, w := range was {
 		if string(w.Value) != string(now[k].Value) {
 			t.Errorf("%s is %s, was %s", k, now[k].Value, w.Value)
 		}
 	}
 	// The nulls are kept as they are.
-	if got := own(t, g, S("IKK classic")); !strings.Contains(got, `"title":null`) || !strings.Contains(got, `"color":null`) {
+	if got := own(t, g, S("Nordlicht Kasse")); !strings.Contains(got, `"title":null`) || !strings.Contains(got, `"color":null`) {
 		t.Errorf("the import holds %s", got)
 	}
-	if _, err := g.Export(S("IKK classic")); err != nil {
+	if _, err := g.Export(S("Nordlicht Kasse")); err != nil {
 		t.Error(err)
 	}
 
