@@ -1,0 +1,732 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/presets"
+)
+
+// The Scan tab's preset row. The file is read on every request, so a hand
+// edit shows at the next pick. A pick changes nothing on the server: it only
+// says what the form should show. A save or an update goes through
+// editPresets, which a later page of the Settings tab uses too.
+
+const (
+	// presetSep joins a path into one option value. It is a control
+	// character, which no checked name can hold.
+	presetSep = "\x1f"
+	// presetFormLimit bounds a posted form.
+	presetFormLimit = 64 << 10
+	// presetValueRunes bounds the type, the correspondent and the title.
+	presetValueRunes = 200
+
+	presetsOffText   = "Presets are not set up here."
+	noPresetText     = "There is no such preset."
+	goneFolderText   = "That folder is gone from presets.json. Reload the page."
+	gonePresetText   = "That preset is gone from presets.json. Reload the page."
+	noPaperlessText  = "Paperless is not set up in skrá's config."
+	pickStampText    = "The presets stamp is missing. Reload the page and try again."
+	nothingToSaveTxt = "Nothing was changed."
+	sessionLockedTxt = "Scanner and resolution stay as this scan started."
+)
+
+func (s *Server) presetRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /scan/presets", s.presetList)
+	mux.HandleFunc("GET /scan/preset", s.presetPick)
+	mux.HandleFunc("POST /presets/scan/save", s.presetSave)
+	mux.HandleFunc("POST /presets/scan/update", s.presetUpdate)
+}
+
+// --- reading the file ---
+
+// readPresets reads the presets file afresh. A file that is not there is an
+// empty one with the zero stamp, which Write then creates. The sentence is
+// what to tell about a file that cannot be read, empty when it can.
+func (s *Server) readPresets() (f *presets.File, stamp presets.Stamp, sentence string) {
+	f, stamp, err := presets.Load(s.deps.Presets)
+	switch {
+	case err == nil:
+		return f, stamp, ""
+	case errors.Is(err, presets.ErrNotExist):
+		return &presets.File{}, presets.Stamp{}, ""
+	}
+	return nil, presets.Stamp{}, presetReadText(err)
+}
+
+// presetReadText is the sentence for a file skrá cannot read.
+func presetReadText(err error) string {
+	var syn *presets.SyntaxError
+	if errors.As(err, &syn) {
+		return err.Error()
+	}
+	return "skrá cannot read presets.json: " + strings.TrimRight(err.Error(), ".") + ". Check that skrá may read it."
+}
+
+// presetRefusal is an answer that is no success: the status, the sentence, and
+// whether the page should offer to replace. Failed says a write went wrong,
+// which the action record keeps; a refusal is not recorded.
+type presetRefusal struct {
+	Status int
+	Text   string
+	Ask    string
+	Failed bool
+}
+
+func (e *presetRefusal) Error() string { return e.Text }
+
+func refuse(status int, text string) *presetRefusal {
+	return &presetRefusal{Status: status, Text: text}
+}
+
+// replyRefusal sends a refusal. 409 is a state the person can fix by
+// reloading or by hand, so it reads as a need.
+func replyRefusal(w http.ResponseWriter, e *presetRefusal) {
+	if e.Ask != "" {
+		w.Header().Set("X-Skra-Ask", e.Ask)
+	}
+	class := ""
+	switch {
+	case e.Status == http.StatusConflict:
+		class = "need"
+	case e.Status >= 500:
+		class = "bad"
+	}
+	scanReply(w, e.Status, e.Text, class)
+}
+
+// editPresets changes presets.json for a page that opened it with the stamp
+// it posts. It refuses a file that cannot be read, and a file that changed
+// since, before it runs edit on the file read afresh, and then writes it
+// back, refusing when the file changed in between. It returns the new stamp.
+// An error from edit is turned into an answer by refuseEdit; the error of
+// editPresets is a *presetRefusal.
+func (s *Server) editPresets(posted string, edit func(*presets.File) error) (presets.Stamp, *presetRefusal) {
+	want, err := presets.ParseStamp(posted)
+	if err != nil {
+		return presets.Stamp{}, refuse(http.StatusBadRequest, pickStampText)
+	}
+	f, got, sentence := s.readPresets()
+	if sentence != "" {
+		return presets.Stamp{}, refuse(http.StatusConflict, sentence)
+	}
+	if got.String() != want.String() {
+		return presets.Stamp{}, refuse(http.StatusConflict, presets.ErrChanged.Error())
+	}
+	if err := edit(f); err != nil {
+		var e *presetRefusal
+		if errors.As(err, &e) {
+			return presets.Stamp{}, e
+		}
+		return presets.Stamp{}, refuseEdit(err)
+	}
+	next, err := presets.Write(s.deps.Presets, f, got)
+	switch {
+	case err == nil:
+		return next, nil
+	case errors.Is(err, presets.ErrChanged):
+		return presets.Stamp{}, refuse(http.StatusConflict, err.Error())
+	}
+	e := refuse(http.StatusInternalServerError, "Could not write presets.json: "+strings.TrimRight(err.Error(), ".")+". Check that skrá may write there, then try again.")
+	e.Failed = true
+	return presets.Stamp{}, e
+}
+
+// refuseEdit turns an error of the presets package into an answer.
+func refuseEdit(err error) *presetRefusal {
+	switch {
+	case errors.Is(err, presets.ErrNoEntry):
+		return refuse(http.StatusNotFound, gonePresetText)
+	case errors.Is(err, presets.ErrUnreadableEntry):
+		return refuse(http.StatusConflict, strings.TrimRight(err.Error(), ".")+". Fix presets.json by hand.")
+	case errors.Is(err, presets.ErrNameTaken):
+		return refuse(http.StatusConflict, err.Error())
+	}
+	return refuse(http.StatusBadRequest, err.Error())
+}
+
+// --- the list ---
+
+type presetOption struct{ Value, Label string }
+
+// presetListView is the preset select and the folders the save panel offers.
+// Problem is the sentence that stands for them when the file cannot be read.
+type presetListView struct {
+	Stamp   string
+	Options []presetOption
+	Folders []presetOption
+	Problem string
+}
+
+func presetValue(path []string) string { return strings.Join(path, presetSep) }
+
+func presetLabel(path []string) string { return strings.Join(path, " ▸ ") }
+
+func hasSep(path []string) bool {
+	return slices.ContainsFunc(path, func(n string) bool { return strings.Contains(n, presetSep) })
+}
+
+func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	f, stamp, sentence := s.readPresets()
+	v := presetListView{Stamp: stamp.String(), Problem: sentence}
+	if sentence == "" {
+		v.Folders = append(v.Folders, presetOption{"", "scan"})
+		for _, e := range f.Entries(presets.Scan) {
+			if e.Problem != "" || len(e.Ref.Path) == 0 || hasSep(e.Ref.Path) {
+				continue
+			}
+			opt := presetOption{presetValue(e.Ref.Path), presetLabel(e.Ref.Path)}
+			if e.Folder {
+				v.Folders = append(v.Folders, opt)
+			} else {
+				v.Options = append(v.Options, opt)
+			}
+		}
+	}
+	s.fragment(w, "presets", v, renderFailedText)
+}
+
+// --- the pick ---
+
+// presetField is one field of the form as a preset fills it. A nil Value is
+// the form's own default. From names the folder it comes from, "scan" for the
+// top, and Own says the preset sets it itself.
+type presetField struct {
+	Value *string `json:"value"`
+	From  string  `json:"from,omitempty"`
+	Own   bool    `json:"own,omitempty"`
+}
+
+type presetPicked struct {
+	Fields map[string]presetField `json:"fields"`
+	Notes  []string               `json:"notes"`
+	Stamp  string                 `json:"stamp"`
+}
+
+// isPreset says the path names a preset, not a folder.
+func isPreset(f *presets.File, path []string) bool {
+	if len(path) == 0 || f.Scan == nil {
+		return false
+	}
+	d := f.Scan
+	for _, n := range path[:len(path)-1] {
+		if d = d.Folders[n]; d == nil {
+			return false
+		}
+	}
+	_, ok := d.Presets[path[len(path)-1]]
+	return ok
+}
+
+func (s *Server) listedScanners(ctx context.Context) []escl.Scanner {
+	s.scanMu.Lock()
+	list := slices.Clone(s.scanners)
+	s.scanMu.Unlock()
+	if len(list) == 0 {
+		list, _ = s.listScanners(ctx)
+	}
+	return list
+}
+
+// nearestDPI is the offered resolution closest to want, the higher one of
+// two that are as close.
+func nearestDPI(offered []choice, want int) (int, bool) {
+	best, ok := 0, false
+	for _, c := range offered {
+		n, err := strconv.Atoi(c.Value)
+		if err != nil {
+			continue
+		}
+		if !ok || abs(n-want) < abs(best-want) || (abs(n-want) == abs(best-want) && n > best) {
+			best, ok = n, true
+		}
+	}
+	return best, ok
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+func offers(seg segView, value string) bool {
+	return slices.ContainsFunc(seg.Choices, func(c choice) bool { return c.Value == value })
+}
+
+// The words of the form for the values a preset keeps, and back.
+var (
+	sourceForm  = map[string]string{"glass": "Platen", "feeder": "Feeder", "feeder-duplex": "Duplex"}
+	sourceAsked = map[string]string{"glass": "the glass", "feeder": "the feeder", "feeder-duplex": "both sides from the feeder"}
+	colorForm   = map[string]string{"color": "RGB24", "gray": "Grayscale8", "bw": "BlackAndWhite1"}
+	colorWords  = map[string]string{"color": "color", "gray": "gray", "bw": "black and white"}
+	colorKey    = map[string]string{"RGB24": "color", "Grayscale8": "gray", "BlackAndWhite1": "bw"}
+)
+
+func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	q := r.URL.Query()
+	path := q["p"]
+	f, stamp, sentence := s.readPresets()
+	if sentence != "" {
+		scanReply(w, http.StatusConflict, sentence, "need")
+		return
+	}
+	if !isPreset(f, path) {
+		scanReply(w, http.StatusNotFound, noPresetText, "need")
+		return
+	}
+	ref := presets.Ref{Tree: presets.Scan, Path: path}
+	resolved, err := f.Resolve(ref)
+	if err != nil {
+		e := refuseEdit(err)
+		scanReply(w, e.Status, e.Text, "need")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
+	defer cancel()
+
+	name := path[len(path)-1]
+	ans := presetPicked{Fields: map[string]presetField{}, Notes: []string{}, Stamp: stamp.String()}
+	note := func(format string, a ...any) {
+		n := fmt.Sprintf(format, a...)
+		if !slices.Contains(ans.Notes, n) {
+			ans.Notes = append(ans.Notes, n)
+		}
+	}
+
+	// A scan that has pages keeps its scanner and resolution.
+	locked := false
+	if id := q.Get("session"); id != "" && s.deps.Scans != nil {
+		if sess, err := s.deps.Scans.Get(id); err == nil && len(sess.PageList()) > 0 {
+			locked = true
+		}
+	}
+
+	text := func(rf presets.Resolved) (string, bool) {
+		if rf.Value == nil {
+			return "", false
+		}
+		if rf.Key == "resolution" {
+			var n int
+			if json.Unmarshal(rf.Value, &n) != nil {
+				return "", false
+			}
+			return strconv.Itoa(n), true
+		}
+		var t string
+		if json.Unmarshal(rf.Value, &t) != nil {
+			return "", false
+		}
+		return t, true
+	}
+	values := map[string]presets.Resolved{}
+	for _, rf := range resolved {
+		values[rf.Key] = rf
+		if rf.Warning != "" {
+			note("%s: %s. The form's default is used.", name, rf.Warning)
+		}
+	}
+
+	// The scanner the form will have, for what it offers.
+	var target escl.Scanner
+	haveTarget := false
+	list := s.listedScanners(ctx)
+	if t, ok := text(values["scanner"]); ok && !locked {
+		if i := slices.IndexFunc(list, func(sc escl.Scanner) bool { return sc.Name == t }); i >= 0 {
+			target, haveTarget = list[i], true
+			ans.Fields["scanner"] = field(values["scanner"], target.URL)
+		} else {
+			note("%s names the scanner %q, which is not here.", name, t)
+		}
+	} else if ok && locked {
+		note(sessionLockedTxt)
+	}
+	if !haveTarget {
+		if sc, ok := s.knownScanner(ctx, q.Get("scanner")); ok {
+			target, haveTarget = sc, true
+		}
+	}
+	var form scanFormView
+	haveForm := false
+	if haveTarget {
+		if c, err := s.scannerClient(target.URL); err == nil {
+			if caps, err := s.scannerCaps(ctx, c, target.URL, false); err == nil {
+				form, haveForm = formFor(caps), true
+			}
+		}
+	}
+	// notOffered drops a value the scanner cannot do, with the note.
+	notOffered := func(what string) {
+		note("%s asks for %s, which %s does not offer.", name, what, target.Name)
+	}
+
+	for _, rf := range resolved {
+		t, set := text(rf)
+		switch rf.Key {
+		case "scanner":
+			continue // above
+		case "source":
+			if !set {
+				ans.Fields["source"] = field(rf, "")
+				continue
+			}
+			v, ok := sourceForm[t]
+			if !ok {
+				ans.Fields["source"] = field(presets.Resolved{}, "")
+				continue
+			}
+			if haveForm && !offers(form.Source, v) {
+				notOffered(sourceAsked[t])
+				continue
+			}
+			ans.Fields["source"] = field(rf, v)
+		case "color":
+			if !set {
+				ans.Fields["color"] = field(rf, "")
+				continue
+			}
+			v, ok := colorForm[t]
+			if !ok {
+				ans.Fields["color"] = field(presets.Resolved{}, "")
+				continue
+			}
+			if haveForm && !offers(form.Color, v) {
+				notOffered(colorWords[t])
+				continue
+			}
+			ans.Fields["color"] = field(rf, v)
+		case "size":
+			if set && haveForm && !offers(form.Size, t) {
+				notOffered(t)
+				continue
+			}
+			ans.Fields["size"] = field(rf, t)
+		case "resolution":
+			if set && locked {
+				note(sessionLockedTxt)
+				continue
+			}
+			if locked {
+				continue
+			}
+			if set && haveForm && !offers(form.Resolution, t) {
+				want, _ := strconv.Atoi(t)
+				near, ok := nearestDPI(form.Resolution.Choices, want)
+				if !ok {
+					notOffered(t + " dpi")
+					continue
+				}
+				note("%s asks for %s dpi, which %s does not offer. %d dpi is the nearest.", name, t, target.Name, near)
+				t = strconv.Itoa(near)
+			}
+			ans.Fields["resolution"] = field(rf, t)
+		case "destination":
+			if set && t == "paperless" && s.deps.Paperless == nil {
+				note(noPaperlessText)
+			}
+			ans.Fields["destination"] = field(rf, t)
+		case "folder":
+			if !set {
+				ans.Fields["folder"] = field(rf, "")
+				continue
+			}
+			if _, ok := s.configFolder(t); !ok {
+				note("%s names the folder %q, which is not in skrá's config.", name, t)
+				continue
+			}
+			ans.Fields["folder"] = field(rf, t)
+		case "title":
+			if set {
+				ans.Fields["title"] = field(rf, t)
+			}
+		default: // format, document_type, correspondent
+			ans.Fields[rf.Key] = field(rf, t)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(ans)
+}
+
+// configFolder finds the scan folder of that exact name.
+func (s *Server) configFolder(name string) (string, bool) {
+	for _, f := range s.folders() {
+		if f.Name == name {
+			return f.Path, true
+		}
+	}
+	return "", false
+}
+
+// field is the form's value v for rf. An unset rf, or one that holds null,
+// is the default: a nil value.
+func field(rf presets.Resolved, v string) presetField {
+	if rf.Value == nil {
+		return presetField{}
+	}
+	pf := presetField{Value: &v}
+	switch {
+	case rf.Own:
+		pf.Own = true
+	case len(rf.From.Path) == 0:
+		pf.From = "scan"
+	default:
+		pf.From = presetLabel(rf.From.Path)
+	}
+	return pf
+}
+
+// --- saving ---
+
+// presetFormText is a text from a posted form that goes into the file.
+func presetFormText(f url.Values, key string) (string, *presetRefusal) {
+	v := f.Get(key)
+	switch {
+	case !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl):
+		return "", refuse(http.StatusBadRequest, "The "+strings.ReplaceAll(key, "_", " ")+" holds a character that cannot be kept.")
+	case utf8.RuneCountInString(v) > presetValueRunes:
+		return "", refuse(http.StatusBadRequest, fmt.Sprintf("The %s is longer than %d characters.", strings.ReplaceAll(key, "_", " "), presetValueRunes))
+	}
+	return strings.TrimSpace(v), nil
+}
+
+func jsonText(s string) json.RawMessage {
+	b, _ := json.Marshal(s)
+	return b
+}
+
+// presetValues turns the fields the page posts into the values of a preset.
+// With all, every field of the start row and the save row is wanted; without
+// it only the keys that are posted, as an update posts the ones that were
+// changed by hand.
+func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (presets.Values, *presetRefusal) {
+	out := presets.Values{}
+	bad := func(text string) (presets.Values, *presetRefusal) { return nil, refuse(http.StatusBadRequest, text) }
+
+	if (all || f.Has("scanner")) && f.Get("scanner") != "" {
+		sc, ok := s.knownScanner(ctx, f.Get("scanner"))
+		if !ok {
+			return bad(unknownScanner)
+		}
+		out["scanner"] = jsonText(sc.Name)
+	}
+	if all || f.Has("source") {
+		req, problem := parseScanForm(url.Values{
+			"source": f["source"], "duplex": f["duplex"],
+			"color": {"RGB24"}, "resolution": {"300"}, "size": {"A4"},
+		})
+		if problem != "" {
+			return bad(problem)
+		}
+		switch {
+		case req.source == "Platen":
+			out["source"] = jsonText("glass")
+		case req.duplex:
+			out["source"] = jsonText("feeder-duplex")
+		default:
+			out["source"] = jsonText("feeder")
+		}
+	}
+	if all || f.Has("color") {
+		word, ok := colorKey[f.Get("color")]
+		if !ok {
+			return bad("Pick color, gray or black and white.")
+		}
+		out["color"] = jsonText(word)
+	}
+	if all || f.Has("resolution") {
+		dpi, err := strconv.Atoi(f.Get("resolution"))
+		if err != nil || dpi < minDPI || dpi > maxDPI {
+			return bad(fmt.Sprintf("Pick a resolution from %d to %d dpi.", minDPI, maxDPI))
+		}
+		out["resolution"] = json.RawMessage(strconv.Itoa(dpi))
+	}
+	if all || f.Has("size") {
+		if !slices.ContainsFunc(scanSizes, func(p paperSize) bool { return p.Name == f.Get("size") }) {
+			return bad("Pick A4, Letter or A3.")
+		}
+		out["size"] = jsonText(f.Get("size"))
+	}
+
+	dest := f.Get("destination")
+	if dest == "" && all {
+		dest = "folder"
+	}
+	switch dest {
+	case "", "folder":
+	case "paperless":
+		if s.deps.Paperless == nil {
+			return bad(noPaperlessText)
+		}
+	default:
+		return bad("Pick the folder or Paperless.")
+	}
+	if dest != "" {
+		out["destination"] = jsonText(dest)
+	}
+	// The folder and the format belong to a save to a folder, the type and
+	// the correspondent to a send. A save keeps only the ones its destination
+	// uses; an update keeps what it is given.
+	wantFolder := f.Has("folder") && !all || all && dest == "folder"
+	if wantFolder {
+		name := f.Get("folder")
+		if folders := s.folders(); name == "" && len(folders) == 1 {
+			name = folders[0].Name // the save row has no folder select with one folder
+		}
+		if _, ok := s.configFolder(name); !ok {
+			return bad("That folder is not in skrá's config. Pick one of the folders in the list.")
+		}
+		out["folder"] = jsonText(name)
+	}
+	if f.Has("format") && !all || all && dest == "folder" {
+		switch f.Get("format") {
+		case "pdf", "png", "jpeg":
+			out["format"] = jsonText(f.Get("format"))
+		default:
+			return bad(pickFormatText)
+		}
+	}
+	for _, key := range []string{"document_type", "correspondent"} {
+		if !(f.Has(key) && !all || all && dest == "paperless") {
+			continue
+		}
+		v, ref := presetFormText(f, key)
+		if ref != nil {
+			return nil, ref
+		}
+		if v == "" {
+			if !all || key == "document_type" {
+				out[key] = json.RawMessage("null") // clears what the folder gives
+			}
+			continue
+		}
+		out[key] = jsonText(v)
+	}
+	if f.Get("keep_title") == "true" && f.Get("title") != "" {
+		v, ref := presetFormText(f, "title")
+		if ref != nil {
+			return nil, ref
+		}
+		if v != "" {
+			out["title"] = jsonText(v)
+		}
+	}
+	return out, nil
+}
+
+// postedForm reads a posted form with a bound on its size.
+func postedForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, presetFormLimit)
+	if err := r.ParseForm(); err != nil {
+		reply(w, http.StatusBadRequest, "That form is too big or not readable.")
+		return nil, false
+	}
+	return r.PostForm, true
+}
+
+func (s *Server) presetSave(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	f, ok := postedForm(w, r)
+	if !ok {
+		return
+	}
+	name := f.Get("name")
+	if err := presets.CheckName(name); err != nil {
+		reply(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
+	defer cancel()
+	values, refusal := s.presetValues(ctx, f, true)
+	if refusal != nil {
+		replyRefusal(w, refusal)
+		return
+	}
+	folder := presets.Ref{Tree: presets.Scan, Path: f["p"]}
+	replace := f.Get("replace") == "true"
+	target := presets.Ref{Tree: presets.Scan, Path: append(slices.Clone(folder.Path), name)}
+	_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+		err := file.Save(folder, name, values, replace)
+		switch {
+		case errors.Is(err, presets.ErrNoEntry):
+			return refuse(http.StatusNotFound, goneFolderText)
+		case errors.Is(err, presets.ErrNameTaken) && !replace && isPreset(file, target.Path):
+			e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", name))
+			e.Ask = "replace"
+			return e
+		}
+		return err
+	})
+	if refusal != nil {
+		if refusal.Failed {
+			s.record(r, "preset.save", target.String(), "", refusal)
+		}
+		replyRefusal(w, refusal)
+		return
+	}
+	s.record(r, "preset.save", target.String(), "", nil)
+	reply(w, http.StatusOK, fmt.Sprintf("Saved the preset %q.", name))
+}
+
+func (s *Server) presetUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	f, ok := postedForm(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
+	defer cancel()
+	values, refusal := s.presetValues(ctx, f, false)
+	if refusal != nil {
+		replyRefusal(w, refusal)
+		return
+	}
+	if len(values) == 0 {
+		reply(w, http.StatusBadRequest, nothingToSaveTxt)
+		return
+	}
+	target := presets.Ref{Tree: presets.Scan, Path: f["p"]}
+	_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+		return file.Update(target, values)
+	})
+	if refusal != nil {
+		if refusal.Failed {
+			s.record(r, "preset.update", target.String(), "", refusal)
+		}
+		replyRefusal(w, refusal)
+		return
+	}
+	s.record(r, "preset.update", target.String(), "", nil)
+	name := ""
+	if n := len(target.Path); n > 0 {
+		name = target.Path[n-1]
+	}
+	reply(w, http.StatusOK, fmt.Sprintf("Updated the preset %q.", name))
+}

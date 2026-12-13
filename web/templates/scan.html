@@ -10,7 +10,9 @@
 {{range .Unsaved}}<div class="unsaved" data-unsaved="{{.ID}}"><span>An unsaved scan from {{.From}} with {{.Pages}}.{{with .Note}} {{.}}{{end}}</span>{{if .Waiting}}<span class="wait">waiting for Paperless</span>{{else}}{{template "keptbtns" .}}{{end}}</div>
 {{end}}</div>{{end}}{{end}}<div class="sec"><b>scan</b><span class="rule"></span></div>
 <div class="panel" id="scan">
-  <div class="frow"><label class="k" for="scan-scanner">scanner</label><span id="scan-scanners" data-src="/scan/scanners"><span class="wait">looking for scanners</span></span><span class="btns"><button type="button" class="btn sm" data-scan="find"><i>&#xF0450;</i>look again</button></span></div>
+  {{with .Scan}}{{if .Presets}}<div class="frow"><label class="k" for="scan-preset">preset</label><span id="scan-presets" data-src="/scan/presets"><span class="wait">looking for presets</span></span><span class="hint"></span></div>
+  <div class="scanmsg" id="preset-notes" hidden></div>
+  {{end}}{{end}}<div class="frow"><label class="k" for="scan-scanner">scanner</label><span id="scan-scanners" data-src="/scan/scanners"><span class="wait">looking for scanners</span></span><span class="btns"><span class="src" data-from="scanner"></span><button type="button" class="btn sm" data-scan="find"><i>&#xF0450;</i>look again</button></span></div>
   <div id="scan-form"></div>
   <div class="scanmsg" id="scan-note" hidden></div>
   <div class="row"><button type="button" class="btn" data-scan="stop" hidden><i>&#xF04DB;</i>stop</button><button type="button" class="btn" data-scan="start" disabled><i>&#xF06AB;</i><span>scan</span></button></div>
@@ -19,15 +21,15 @@
 <div id="scan-job"><div class="empty">The pages show here as they come from the scanner.</div></div>
 {{with .Scan}}{{if .Paperless}}<div id="scan-filed" hidden></div>
 {{end}}<div class="panel" id="scan-save" hidden>
-  {{if .Paperless}}<div class="frow" id="scan-dest"><span class="k">save to</span><span>{{template "seg" .Dest}}</span><span class="hint"></span></div>
-  {{end}}<div class="frow"><label class="k" for="scan-title">title</label><input class="f" id="scan-title" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="the date and time stand in for an empty title"><span class="hint"></span></div>
-  {{if gt (len .Folders) 1}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><label class="k" for="scan-folder">folder</label><select class="f" name="folder" id="scan-folder">{{range .Folders}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select><span class="hint"></span></div>
-  {{end}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">format</span><span>{{template "seg" .Format}}</span><span class="hint">PNG and JPEG give a file a page</span></div>
+  {{if .Paperless}}<div class="frow" id="scan-dest"><span class="k">save to</span><span>{{template "seg" .Dest}}</span><span class="hint"><span class="src" data-from="destination"></span></span></div>
+  {{end}}<div class="frow"><label class="k" for="scan-title">title</label><input class="f" id="scan-title" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="the date and time stand in for an empty title"><span class="hint"><span class="src" data-from="title"></span></span></div>
+  {{if gt (len .Folders) 1}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><label class="k" for="scan-folder">folder</label><select class="f" name="folder" id="scan-folder">{{range .Folders}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select><span class="hint"><span class="src" data-from="folder"></span></span></div>
+  {{end}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">format</span><span>{{template "seg" .Format}}</span><span class="hint">PNG and JPEG give a file a page<span class="src" data-from="format"></span></span></div>
   <div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">saves</span><span class="path" id="scan-path">{{.Folder}}</span></div>
   {{if .Paperless}}<div id="scan-paperless-slot" hidden></div>
   {{end}}<div class="scanmsg" id="save-note" hidden></div>
-  <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?"><i>&#xF01B4;</i>discard</button><button type="button" class="btn" data-scan="save"><i>&#xF0193;</i>save</button></div>
-</div>{{end}}{{end}}
+  <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?"><i>&#xF01B4;</i>discard</button>{{if .Presets}}<button type="button" class="btn" data-scan="preset" title="Keep these settings as a preset"><i>&#xF06B7;</i>save as preset</button>{{end}}<button type="button" class="btn" data-scan="save"><i>&#xF0193;</i>save</button></div>
+</div>{{if .Presets}}{{template "presetpanel"}}{{end}}{{end}}{{end}}
 
 {{/* The buttons that continue or discard a kept scan, for the unsaved row and
      for the line the scan fragment has of a scan whose send did not end in
@@ -40,10 +42,10 @@
 {{/* What the picked scanner can do, as rows of buttons named by group.
      A scanner that does not answer says so in Overlay0. */}}
 {{define "scanform"}}{{if .Away}}<div class="frow"><span class="k"></span><span class="wait away">{{.Away}}</span><span class="hint"></span></div>
-{{else}}<div class="frow"><span class="k">source</span><span>{{template "seg" .Source}}</span><span class="hint">{{.Model}}</span></div>
-<div class="frow"><span class="k">color</span><span>{{template "seg" .Color}}</span><span class="hint"></span></div>
-<div class="frow"><span class="k">resolution</span><span>{{template "seg" .Resolution}}</span><span class="hint">dots per inch</span></div>
-<div class="frow"><span class="k">size</span><span>{{template "seg" .Size}}</span><span class="hint"></span></div>
+{{else}}<div class="frow"><span class="k">source</span><span>{{template "seg" .Source}}</span><span class="hint">{{.Model}}<span class="src" data-from="source"></span></span></div>
+<div class="frow"><span class="k">color</span><span>{{template "seg" .Color}}</span><span class="hint"><span class="src" data-from="color"></span></span></div>
+<div class="frow"><span class="k">resolution</span><span>{{template "seg" .Resolution}}</span><span class="hint">dots per inch<span class="src" data-from="resolution"></span></span></div>
+<div class="frow"><span class="k">size</span><span>{{template "seg" .Size}}</span><span class="hint"><span class="src" data-from="size"></span></span></div>
 {{end}}{{end}}
 
 {{/* One scanned page as large as the window, over the whole page. skra.js
@@ -73,3 +75,18 @@
 </div>{{end}}{{range .Filed}}<div class="filed">In Paperless: {{.Title}} · <a href="{{.URL}}">open</a></div>
 {{end}}{{range .Jobs}}{{with .Kept}}<div class="unsaved kept" data-kept="{{.ID}}"><span>{{.Title}}: {{.Text}}</span>{{template "keptbtns" .}}</div>
 {{end}}{{end}}</div>{{end}}
+
+{{/* The preset select, or why there is none, and the folders the save panel
+     offers, which skra.js copies into its own select. The stamp is the file's
+     as read now; a save or an update posts it back. */}}
+{{define "presets"}}{{if .Problem}}<span class="scanmsg need">{{.Problem}}</span>{{else}}<select class="f" id="scan-preset" autocomplete="off" data-stamp="{{.Stamp}}"><option value="" selected>no preset</option>{{range .Options}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select><select id="scan-preset-folders" hidden>{{range .Folders}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{end}}{{end}}
+
+{{/* The panel that saves the form as a preset. skra.js opens it. */}}
+{{define "presetpanel"}}<div class="dialog" id="preset-panel" role="dialog" aria-modal="true" aria-labelledby="preset-title" hidden>
+  <h4 id="preset-title">Save as preset</h4>
+  <div class="frow"><label class="k" for="preset-name">name</label><input class="f" id="preset-name" type="text" maxlength="100" autocomplete="off" spellcheck="false"><span class="hint"></span></div>
+  <div class="frow"><label class="k" for="preset-folder">folder</label><select class="f" id="preset-folder"></select><span class="hint"></span></div>
+  <div class="frow" id="preset-title-row"><span class="k">title</span><label class="chk"><input type="checkbox" id="preset-keep-title"> keep the title</label><span class="hint"></span></div>
+  <div class="scanmsg" id="preset-note" hidden></div>
+  <div class="row"><button type="button" class="btn" data-preset="cancel">cancel</button><button type="button" class="btn" data-preset="update" hidden></button><button type="button" class="btn" data-preset="save"><i>&#xF0193;</i><span>save as new</span></button></div>
+</div>{{end}}

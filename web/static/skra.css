@@ -110,6 +110,12 @@ td.ja .btn { margin-left:2px; }
 .dialog h4 { font-size:1.077rem; margin-bottom:0.615rem; overflow-wrap:anywhere; }
 .dialog p { color:var(--sub0); line-height:1.5; margin-bottom:0.769rem; }
 .dialog .row { display:flex; gap:2px; justify-content:flex-end; }
+.dialog .frow { grid-template-columns:5rem minmax(0, 1fr); padding:0.154rem 0; }
+.dialog .frow .hint { display:none; }
+.dialog .frow:hover { background:none; }
+.dialog .f { width:100%; }
+.dialog .chk { color:var(--sub0); }
+.dialog .scanmsg { padding:0.308rem 0 0.615rem; }
 .dialog .opts { justify-content:flex-start; margin-bottom:0.769rem; }
 .dialog select { background:var(--s0); color:var(--text); font:inherit; padding:0.231rem 0.615rem; border:0; border-bottom:2px solid var(--accent); border-radius:0; }
 
@@ -126,6 +132,10 @@ td.flags { color:var(--sub0); }
 .frow:hover { background:var(--s0); }
 .frow .k { color:var(--sub0); }
 .frow .hint { color:var(--o1); font-size:0.923rem; }
+.frow .src { color:var(--o1); font-size:0.923rem; }
+.frow .hint .src:not(:empty) { margin-left:0.615rem; }
+.frow .hint:not(:has(:not(.src))) .src:not(:empty) { margin-left:0; }
+.frow .scanmsg { padding:0; }
 .f { font:inherit; color:var(--text); background:var(--base); border:0; border-bottom:2px solid var(--s1);
   padding:0.308rem 0.462rem; width:100%; }
 .f:focus { outline:none; border-bottom-color:var(--accent); }

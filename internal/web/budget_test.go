@@ -121,3 +121,44 @@ func TestBudgets(t *testing.T) {
 		}
 	})
 }
+
+// TestBudgetsScanPresets holds the Scan tab with a large presets file to the
+// page budget: 200 presets in 10 folders, and the page, the list and one pick
+// each under 50 ms at p95. It needs no CUPS, so it is separate from
+// TestBudgets.
+func TestBudgetsScanPresets(t *testing.T) {
+	var tree strings.Builder
+	tree.WriteString(`{"version": 1, "scan": {"settings": {}, "presets": {}, "folders": {`)
+	for f := 0; f < 10; f++ {
+		if f > 0 {
+			tree.WriteString(",")
+		}
+		fmt.Fprintf(&tree, `"Folder %d": {"settings": {"resolution": 300}, "presets": {`, f)
+		for p := 0; p < 20; p++ {
+			if p > 0 {
+				tree.WriteString(",")
+			}
+			fmt.Fprintf(&tree, `"Preset %d": {"color": "gray", "correspondent": "Name %d", "title": "T%d"}`, p, p, p)
+		}
+		tree.WriteString(`}, "folders": {}}`)
+	}
+	tree.WriteString(`}}}`)
+	rig, _ := presetRig(t, tree.String())
+	pick := "/scan/preset?" + url.Values{"p": {"Folder 9", "Preset 19"}, "scanner": {rig.url}}.Encode()
+	for _, path := range []string{"/scan", "/scan/presets", pick} {
+		if rec := get(rig.h, path); rec.Code != 200 {
+			t.Fatalf("GET %s: %d", path, rec.Code)
+		}
+		var d []time.Duration
+		for range 100 {
+			start := time.Now()
+			get(rig.h, path)
+			d = append(d, time.Since(start))
+		}
+		got := p95(d)
+		t.Logf("GET %s p95 = %v over %d requests", path, got, len(d))
+		if got > 50*time.Millisecond {
+			t.Errorf("GET %s p95 = %v, budget 50 ms", path, got)
+		}
+	}
+}

@@ -748,6 +748,8 @@ let scanSession = "";
 let scanRunning = false;
 let lastScans = "";
 let scanFormAsked = 0;
+let scanLoad = Promise.resolve(); // the scanner list and its form, as last asked for
+let scanFormLoad = Promise.resolve(); // the form, as last asked for
 let scanPathAsked = 0;
 let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
@@ -756,7 +758,11 @@ const scanEmpty = $("scan-job")?.innerHTML ?? "";
 
 const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
 
-async function loadScanners() {
+function loadScanners() {
+  return (scanLoad = loadScannersNow());
+}
+
+async function loadScannersNow() {
   const slot = $("scan-scanners");
   if (!slot) return;
   try {
@@ -775,7 +781,11 @@ async function loadScanners() {
   await loadScanForm();
 }
 
-async function loadScanForm() {
+function loadScanForm() {
+  return (scanFormLoad = loadScanFormNow());
+}
+
+async function loadScanFormNow() {
   const slot = $("scan-form");
   const scanner = $("scan-scanner");
   const mine = ++scanFormAsked;
@@ -1024,10 +1034,16 @@ function showSaveLabel() {
 // loadPaperless puts the Paperless part into the save row, once per page
 // load; Paperless that gave no lists, or skrá that did not answer, is asked
 // again the next time Paperless is picked.
-async function loadPaperless() {
-  const slot = $("scan-paperless-slot");
-  if (!slot || paperlessAsked) return;
+let paperlessLoading = Promise.resolve();
+
+function loadPaperless() {
+  if (!$("scan-paperless-slot") || paperlessAsked) return paperlessLoading;
   paperlessAsked = true;
+  return (paperlessLoading = fetchPaperless());
+}
+
+async function fetchPaperless() {
+  const slot = $("scan-paperless-slot");
   const wait = document.createElement("div");
   wait.className = "wait";
   wait.textContent = "asking Paperless for its lists";
@@ -1051,10 +1067,12 @@ async function loadPaperless() {
   }
 }
 
-// pickDest shows the Folder or the Paperless half of the save row.
-function pickDest(dest) {
+// pickDest shows the Folder or the Paperless half of the save row. A choice
+// by hand is remembered; a preset's is not, and its caller has the Paperless
+// part loaded already.
+function pickDest(dest, byHand = true) {
   scanDest = dest;
-  remember("skra.scan.dest", dest);
+  if (byHand) remember("skra.scan.dest", dest);
   for (const x of document.querySelectorAll("#scan-dest [data-pick]")) {
     x.classList.toggle("on", x.dataset.pick === dest);
     x.setAttribute("aria-pressed", String(x.dataset.pick === dest));
@@ -1062,8 +1080,9 @@ function pickDest(dest) {
   for (const row of document.querySelectorAll('#scan-save [data-dest="folder"]')) row.hidden = dest === "paperless";
   $("scan-paperless-slot").hidden = dest !== "paperless";
   showSaveLabel();
-  if (dest === "paperless") loadPaperless();
-  else showScanPath();
+  if (dest === "paperless") {
+    if (byHand) loadPaperless();
+  } else showScanPath();
 }
 
 // The last choices come back with the page.
@@ -1324,12 +1343,447 @@ if ($("viewer")) {
     else if (e.target === $("viewer-area")) closeViewer();
   });
   document.addEventListener("keydown", (e) => {
-    if (!viewerAt || !$("dialog").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!viewerAt || !$("dialog").hidden || presetOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") closeViewer();
     else if (e.key === "ArrowLeft") turnViewer(-1);
     else if (e.key === "ArrowRight") turnViewer(1);
   });
 }
+
+// --- presets on the scan tab ---
+// The preset row fills the start form and the save row; it never starts a
+// scan. Every visit starts at "no preset": the pick is not kept anywhere, and
+// a pick never changes what the page remembers of the destination and the
+// folder. A filled field shows where its value came from, in the .src span at
+// its row, for as long as it still holds the value the pick gave it. A pick
+// that needs another scanner switches to it and waits for its form first, and
+// fills only when the form is there; a newer pick drops an older one.
+const presetSep = "\x1f";
+const presetKeys = ["scanner", "source", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
+let presetValue = ""; // the pick whose values are in the form; "" for none
+let presetPath = [];
+let presetStamp = "";
+let presetBase = {}; // the form's values right after the pick, by field
+let presetSrc = {}; // the words for the .src spans, by field
+let presetAsked = 0; // the latest pick; an older one is dropped
+let presetWant = ""; // what the select was last set to
+let presetListAsked = 0;
+
+const same = (a, b) => (a ?? "") === (b ?? "");
+const groupOn = (root, group) => document.querySelector(`${root} [data-group="${group}"] button.on`)?.dataset.pick ?? null;
+const groupWas = (root, group) => document.querySelector(`${root} [data-group="${group}"]`)?.dataset.was ?? null;
+
+// How each field reads from the page. A field the page does not have reads null.
+const presetRead = {
+  scanner: () => $("scan-scanner")?.value ?? null,
+  source: () => groupOn("#scan-form", "source"),
+  color: () => groupOn("#scan-form", "color"),
+  resolution: () => groupOn("#scan-form", "resolution"),
+  size: () => groupOn("#scan-form", "size"),
+  destination: () => ($("scan-dest") ? scanDest : null),
+  folder: () => $("scan-folder")?.value ?? null,
+  format: () => groupOn("#scan-save", "format"),
+  title: () => $("scan-title")?.value ?? null,
+  document_type: () => {
+    const o = $("paperless-type")?.selectedOptions[0];
+    return o ? (o.value ? o.textContent : "") : null;
+  },
+  correspondent: () => $("paperless-correspondent")?.value.trim() ?? null,
+};
+
+// What a field is when the preset leaves it to the form: the form's own
+// default, or the last choice made by hand for the destination and the folder.
+const presetDefault = {
+  source: () => groupWas("#scan-form", "source"),
+  color: () => groupWas("#scan-form", "color"),
+  resolution: () => groupWas("#scan-form", "resolution"),
+  size: () => groupWas("#scan-form", "size"),
+  format: () => groupWas("#scan-save", "format"),
+  destination: () => (remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
+  folder: () => {
+    const f = $("scan-folder");
+    const was = remembered("skra.scan.folder");
+    return f && was && [...f.options].some((o) => o.value === was) ? was : f?.options[0]?.value ?? null;
+  },
+  document_type: () => "",
+  correspondent: () => "",
+};
+
+function setGroup(root, group, value) {
+  const buttons = [...document.querySelectorAll(`${root} [data-group="${group}"] button`)];
+  if (!buttons.some((b) => b.dataset.pick === value && !b.disabled)) return false;
+  for (const b of buttons) {
+    b.classList.toggle("on", b.dataset.pick === value);
+    b.setAttribute("aria-pressed", String(b.dataset.pick === value));
+  }
+  return true;
+}
+
+const typeOption = (name) => [...($("paperless-type")?.options ?? [])].find((o) => o.value && o.textContent === name);
+
+// How each field is written into the page; false when the page cannot take it.
+const presetWrite = {
+  source: (v) => setGroup("#scan-form", "source", v),
+  color: (v) => setGroup("#scan-form", "color", v),
+  resolution: (v) => setGroup("#scan-form", "resolution", v),
+  size: (v) => setGroup("#scan-form", "size", v),
+  format: (v) => setGroup("#scan-save", "format", v),
+  destination: (v) => {
+    if (!$("scan-dest") || (v !== "folder" && v !== "paperless")) return false;
+    pickDest(v, false);
+    return true;
+  },
+  folder: (v) => {
+    const f = $("scan-folder");
+    if (!f || ![...f.options].some((o) => o.value === v)) return false;
+    f.value = v;
+    return true;
+  },
+  title: (v) => {
+    $("scan-title").value = v;
+    return true;
+  },
+  document_type: (v) => {
+    const select = $("paperless-type");
+    if (!select) return false;
+    const o = v ? typeOption(v) : null;
+    select.value = o ? o.value : "";
+    return !v || Boolean(o);
+  },
+  correspondent: (v) => {
+    const input = $("paperless-correspondent");
+    if (!input) return false;
+    input.value = v;
+    showNewMark();
+    return true;
+  },
+};
+
+const readPresetForm = () => Object.fromEntries(presetKeys.map((k) => [k, presetRead[k]()]));
+const changedKeys = () => (presetValue ? presetKeys.filter((k) => !same(presetRead[k](), presetBase[k])) : []);
+
+// refreshSources writes each source word beside its field, and takes it away
+// from a field that no longer holds what the pick gave it.
+function refreshSources() {
+  for (const el of document.querySelectorAll(".src[data-from]")) {
+    const k = el.dataset.from;
+    el.textContent = presetSrc[k] && same(presetRead[k]?.(), presetBase[k]) ? presetSrc[k] : "";
+  }
+}
+
+function presetNotes(texts, cls = "") {
+  const el = $("preset-notes");
+  if (!el) return;
+  el.replaceChildren(
+    ...texts.map((t) => {
+      const d = document.createElement("div");
+      d.textContent = t;
+      return d;
+    }),
+  );
+  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
+  el.hidden = texts.length === 0;
+}
+
+// forgetPreset is "no preset": the source words and notes go, the values stay.
+function forgetPreset() {
+  presetValue = "";
+  presetPath = [];
+  presetBase = {};
+  presetSrc = {};
+  refreshSources();
+  presetNotes([]);
+}
+
+// formReady waits for the scanner list and the form to settle, also when
+// another request for either starts meanwhile, and says whether the form is
+// there.
+async function formReady() {
+  for (;;) {
+    const a = scanLoad;
+    const b = scanFormLoad;
+    await Promise.all([a, b]);
+    if (a === scanLoad && b === scanFormLoad) break;
+  }
+  return Boolean(document.querySelector("#scan-form [data-group]"));
+}
+
+// loadPresets fetches the preset row, on opening the tab and after a save,
+// and keeps the pick when that preset is still there.
+async function loadPresets() {
+  const slot = $("scan-presets");
+  if (!slot) return;
+  const mine = ++presetListAsked;
+  try {
+    const res = await fetch(slot.dataset.src, { cache: "no-store" });
+    const text = await res.text();
+    if (mine !== presetListAsked) return;
+    if (!res.ok) {
+      say(text.trim() || `skrá answered ${res.status}.`, true);
+      return;
+    }
+    slot.innerHTML = text;
+  } catch (err) {
+    if (mine === presetListAsked) say("Could not reach skrá. Is it still running?", true);
+    return;
+  }
+  const select = $("scan-preset");
+  if (!select) return;
+  presetStamp = select.dataset.stamp ?? "";
+  if (presetWant && [...select.options].some((o) => o.value === presetWant)) select.value = presetWant;
+  else if (presetWant) {
+    presetWant = "";
+    presetAsked++;
+    forgetPreset();
+  }
+}
+
+async function pickPreset(value) {
+  const mine = ++presetAsked;
+  presetWant = value;
+  if (!value) {
+    forgetPreset();
+    return;
+  }
+  // back puts the select to the pick whose values are in the form.
+  const back = () => {
+    if (mine !== presetAsked) return;
+    presetWant = presetValue;
+    if ($("scan-preset")) $("scan-preset").value = presetValue;
+  };
+  const path = value.split(presetSep);
+  const name = path[path.length - 1];
+  const q = new URLSearchParams({ session: scanSession, scanner: $("scan-scanner")?.value ?? "" });
+  for (const p of path) q.append("p", p);
+  let ans;
+  try {
+    const res = await fetch(`/scan/preset?${q}`, { cache: "no-store" });
+    const text = await res.text();
+    if (mine !== presetAsked) return;
+    if (!res.ok) {
+      presetNotes([text.trim() || `skrá answered ${res.status}.`], res.headers.get("X-Skra-Class") ?? "bad");
+      back();
+      return;
+    }
+    ans = JSON.parse(text);
+  } catch (err) {
+    if (mine !== presetAsked) return;
+    say("Could not reach skrá. Is it still running?", true);
+    back();
+    return;
+  }
+  const fields = ans.fields ?? {};
+  const notes = [...(ans.notes ?? [])];
+
+  // The form of the scanner the preset names, or of the one that is picked.
+  let ready = await formReady();
+  if (mine !== presetAsked) return;
+  const select = $("scan-scanner");
+  const want = shownJob() ? null : fields.scanner?.value;
+  if (want && select && select.value !== want && [...select.options].some((o) => o.value === want)) {
+    const before = select.value;
+    select.value = want;
+    loadScanForm();
+    ready = await formReady();
+    if (mine !== presetAsked) return;
+    if (!ready) {
+      select.value = before;
+      loadScanForm();
+    }
+  }
+  if (!ready) {
+    presetNotes(["The scanner gave no form, so the preset was not filled in. Pick it again when the scanner answers."], "need");
+    back();
+    return;
+  }
+
+  // The Paperless part, when the preset sends there, before anything is filled.
+  let dest = scanDest;
+  if ($("scan-dest") && fields.destination) dest = fields.destination.value ?? presetDefault.destination();
+  let lists = false;
+  if ($("scan-dest") && dest === "paperless") {
+    await loadPaperless();
+    if (mine !== presetAsked) return;
+    lists = Boolean($("paperless-type")) && Boolean($("paperless-note")?.hidden);
+    if (!lists) notes.push("The Paperless lists did not load, so type and correspondent stay empty.");
+  }
+
+  // Everything is there; fill without waiting for anything.
+  const tied = Boolean(shownJob());
+  const src = {};
+  const words = (f) => (f.own ? "own" : `from ${f.from}`);
+  if (want && select?.value === want) src.scanner = words(fields.scanner);
+  for (const key of presetKeys) {
+    const f = fields[key];
+    if (!f || key === "scanner" || (tied && key === "resolution")) continue;
+    if ((key === "document_type" || key === "correspondent") && !lists) continue;
+    const v = f.value ?? presetDefault[key]?.();
+    if (v === null || v === undefined) continue;
+    if (key === "document_type" && v && !typeOption(v)) {
+      presetWrite.document_type("");
+      notes.push(`${name} names the type "${v}", which Paperless does not have.`);
+      continue;
+    }
+    if (presetWrite[key](v) && f.value !== null) src[key] = words(f);
+  }
+  presetValue = value;
+  presetPath = path;
+  presetStamp = ans.stamp || presetStamp;
+  presetSrc = src;
+  presetBase = readPresetForm();
+  refreshSources();
+  presetNotes(notes);
+  showSaveLabel();
+  showNewMark();
+  showScanPath();
+}
+
+// --- the save as preset panel ---
+let presetBack = null; // where the focus goes when the panel closes
+let presetReplace = false; // the name is taken and the person has been asked
+
+const presetOpen = () => Boolean($("preset-panel")) && !$("preset-panel").hidden;
+
+function presetPanelNote(text, cls = "") {
+  const el = $("preset-note");
+  el.textContent = text;
+  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
+  el.hidden = !text;
+}
+
+function presetSaveLabel() {
+  $("preset-panel").querySelector('[data-preset="save"] span').textContent = presetReplace ? "replace" : "save as new";
+}
+
+// presetPanelEdited takes back the question about a taken name: a new name or
+// folder is a new question.
+function presetPanelEdited() {
+  if (!presetReplace) return;
+  presetReplace = false;
+  presetSaveLabel();
+  presetPanelNote("");
+}
+
+function openPresetPanel() {
+  const panel = $("preset-panel");
+  if (!panel) return;
+  const folders = $("scan-preset-folders");
+  const select = $("preset-folder");
+  select.replaceChildren(...[...(folders?.options ?? [])].map((o) => new Option(o.textContent, o.value)));
+  const parent = presetPath.slice(0, -1).join(presetSep);
+  if (presetValue && [...select.options].some((o) => o.value === parent)) select.value = parent;
+  $("preset-name").value = "";
+  $("preset-keep-title").checked = false;
+  $("preset-title-row").hidden = !$("scan-title").value;
+  presetReplace = false;
+  presetSaveLabel();
+  const update = panel.querySelector('[data-preset="update"]');
+  update.hidden = changedKeys().length === 0;
+  update.textContent = `update "${presetPath[presetPath.length - 1] ?? ""}"`;
+  panel.querySelector('[data-preset="save"]').disabled = !folders;
+  presetPanelNote(folders ? "" : $("scan-presets")?.textContent.trim() || "The presets could not be read.", "need");
+  presetBack = document.activeElement;
+  panel.hidden = false;
+  $("preset-name").focus();
+}
+
+function closePresetPanel() {
+  $("preset-panel").hidden = true;
+  const target = presetBack?.isConnected ? presetBack : scanButton("preset");
+  target?.focus?.();
+  presetBack = null;
+}
+
+// presetForm turns the form into what the server takes, for the given fields.
+function presetForm(keys) {
+  const form = new URLSearchParams();
+  for (const k of keys) {
+    const v = presetRead[k]();
+    if (v === null) continue;
+    if (k === "source") {
+      form.set("source", v === "Duplex" ? "Feeder" : v);
+      form.set("duplex", String(v === "Duplex"));
+    } else form.set(k, v);
+  }
+  form.set("stamp", presetStamp);
+  return form;
+}
+
+async function presetPanelAction(b) {
+  const what = b.dataset.preset;
+  if (what === "cancel") {
+    closePresetPanel();
+    return;
+  }
+  let url = "/presets/scan/save";
+  let form;
+  if (what === "update") {
+    const keys = changedKeys();
+    url = "/presets/scan/update";
+    form = presetForm(keys);
+    for (const p of presetPath) form.append("p", p);
+    if (keys.includes("title")) form.set("keep_title", "true");
+  } else {
+    const keep = $("preset-keep-title").checked && !$("preset-title-row").hidden;
+    form = presetForm(presetKeys.filter((k) => k !== "title" || keep));
+    for (const p of $("preset-folder").value ? $("preset-folder").value.split(presetSep) : []) form.append("p", p);
+    form.set("name", $("preset-name").value);
+    if (keep) form.set("keep_title", "true");
+    if (presetReplace) form.set("replace", "true");
+  }
+  const buttons = [...$("preset-panel").querySelectorAll("button[data-preset]")];
+  for (const x of buttons) x.disabled = true;
+  try {
+    const res = await post(url, form);
+    const text = (await res.text()).trim();
+    if (res.ok) {
+      if (what === "update") {
+        for (const k of changedKeys()) presetSrc[k] = "own";
+        presetBase = readPresetForm();
+        refreshSources();
+      }
+      closePresetPanel();
+      say(text || "Saved.");
+      loadPresets();
+      return;
+    }
+    if (res.status === 409 && res.headers.get("X-Skra-Ask") === "replace") {
+      presetReplace = true;
+      presetSaveLabel();
+      presetPanelNote(text, "need");
+      return;
+    }
+    presetPanelNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+    if (res.status === 409) loadPresets(); // the file changed: take its new stamp
+  } catch (err) {
+    presetPanelNote("Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    for (const x of buttons) x.disabled = x.dataset.preset === "save" && !$("scan-preset-folders");
+  }
+}
+
+// The panel takes the keyboard: Escape closes it, Tab stays inside, Enter in
+// the name saves. The viewer's keys check presetOpen and do nothing.
+document.addEventListener("keydown", (e) => {
+  if (!presetOpen()) return;
+  const panel = $("preset-panel");
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closePresetPanel();
+  } else if (e.key === "Enter" && e.target.id === "preset-name") {
+    e.preventDefault();
+    const save = panel.querySelector('[data-preset="save"]');
+    if (!save.disabled) presetPanelAction(save);
+  } else if (e.key === "Tab") {
+    const items = [...panel.querySelectorAll("input, select, button")].filter((x) => !x.disabled && !x.closest("[hidden]"));
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement);
+    if (at < 0 || (e.shiftKey && at === 0) || (!e.shiftKey && at === items.length - 1)) {
+      e.preventDefault();
+      items[e.shiftKey && at >= 0 ? items.length - 1 : 0].focus();
+    }
+  }
+});
 
 document.addEventListener("click", (e) => {
   const pick = e.target.closest("#scan-form [data-pick], #scan-save [data-pick]");
@@ -1340,6 +1794,12 @@ document.addEventListener("click", (e) => {
     }
     if (pick.closest("#scan-dest")) pickDest(pick.dataset.pick);
     else if (pick.closest("#scan-save")) showScanPath();
+    refreshSources();
+    return;
+  }
+  const pb = e.target.closest("#preset-panel button[data-preset]");
+  if (pb) {
+    presetPanelAction(pb);
     return;
   }
   const b = e.target.closest("button[data-scan]");
@@ -1354,22 +1814,32 @@ document.addEventListener("click", (e) => {
   else if (act === "save") saveScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
+  else if (act === "preset") openPresetPanel();
 });
 document.addEventListener("change", (e) => {
+  if (e.target.id === "scan-preset") {
+    pickPreset(e.target.value);
+    return;
+  }
+  if (e.target.closest("#preset-panel")) presetPanelEdited();
   if (e.target.id === "scan-scanner") loadScanForm();
   if (e.target.id === "scan-folder") {
     remember("skra.scan.folder", e.target.value);
     showScanPath();
   }
+  refreshSources();
 });
 document.addEventListener("input", (e) => {
+  if (e.target.closest("#preset-panel")) presetPanelEdited();
   if (e.target.id === "scan-title") showScanPath();
   if (e.target.id === "paperless-correspondent") showNewMark();
+  refreshSources();
 });
 document.addEventListener("keydown", (e) => {
   if (e.target.id === "scan-title" && e.key === "Enter" && !scanButton("save").disabled) saveScan(scanButton("save"));
 });
 if ($("scan-scanners")) loadScanners();
+if ($("scan-presets")) loadPresets();
 
 // --- clock ---
 // A browser timer at minute resolution; the service itself never ticks.
