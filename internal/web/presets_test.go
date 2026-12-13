@@ -526,6 +526,34 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 			t.Errorf("an empty correspondent is stored: %v", got)
 		}
 	})
+	withCorrespondent := strings.Replace(presetTree, `"document_type": "Letter"}`, `"document_type": "Letter", "correspondent": "IKK classic"}`, 1)
+	t.Run("an empty correspondent clears the folder's", func(t *testing.T) {
+		rig, path := presetRig(t, withCorrespondent)
+		withPaperless(rig)
+		form := saveRow(rig, path, url.Values{"stamp": {fileStamp(t, path)}, "correspondent": {""}})
+		if rec := postTo(rig.s, rig.h, "/presets/scan/save", form); rec.Code != 200 {
+			t.Fatalf("save: %d: %s", rec.Code, rec.Body.String())
+		}
+		if got := ownValues(t, path, "Versicherungen", "Neu"); string(got["correspondent"]) != "null" {
+			t.Errorf("stored = %v, want correspondent null, or the preset sends as the folder's", got)
+		}
+	})
+	t.Run("without the Paperless lists the folder's values stay", func(t *testing.T) {
+		rig, path := presetRig(t, withCorrespondent)
+		withPaperless(rig)
+		form := saveRow(rig, path, url.Values{"stamp": {fileStamp(t, path)}})
+		form.Del("document_type")
+		form.Del("correspondent")
+		if rec := postTo(rig.s, rig.h, "/presets/scan/save", form); rec.Code != 200 {
+			t.Fatalf("save: %d: %s", rec.Code, rec.Body.String())
+		}
+		got := ownValues(t, path, "Versicherungen", "Neu")
+		for _, key := range []string{"document_type", "correspondent"} {
+			if v, ok := got[key]; ok {
+				t.Errorf("%s = %s is stored, though the form could not show it", key, v)
+			}
+		}
+	})
 }
 
 func TestSaveAsPresetRefusals(t *testing.T) {

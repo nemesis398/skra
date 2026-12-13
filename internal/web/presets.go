@@ -608,7 +608,10 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 		}
 	}
 	for _, key := range []string{"document_type", "correspondent"} {
-		if !(f.Has(key) && !all || all && dest == "paperless") {
+		// A key that is not posted is one the page could not show, as Paperless
+		// gave no lists; an empty one is a choice, and clears what the folder
+		// gives. Save leaves the null out when the folder gives nothing.
+		if !f.Has(key) || all && dest != "paperless" {
 			continue
 		}
 		v, ref := presetFormText(f, key)
@@ -616,9 +619,7 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 			return nil, ref
 		}
 		if v == "" {
-			if !all || key == "document_type" {
-				out[key] = json.RawMessage("null") // clears what the folder gives
-			}
+			out[key] = json.RawMessage("null")
 			continue
 		}
 		out[key] = jsonText(v)

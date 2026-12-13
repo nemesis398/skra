@@ -1373,6 +1373,10 @@ const same = (a, b) => (a ?? "") === (b ?? "");
 const groupOn = (root, group) => document.querySelector(`${root} [data-group="${group}"] button.on`)?.dataset.pick ?? null;
 const groupWas = (root, group) => document.querySelector(`${root} [data-group="${group}"]`)?.dataset.was ?? null;
 
+// paperlessLists says whether Paperless gave its lists. Without them an empty
+// type or correspondent is no choice of the person's.
+const paperlessLists = () => Boolean($("paperless-type")) && Boolean($("paperless-note")?.hidden);
+
 // How each field reads from the page. A field the page does not have reads null.
 const presetRead = {
   scanner: () => $("scan-scanner")?.value ?? null,
@@ -1385,10 +1389,10 @@ const presetRead = {
   format: () => groupOn("#scan-save", "format"),
   title: () => $("scan-title")?.value ?? null,
   document_type: () => {
-    const o = $("paperless-type")?.selectedOptions[0];
+    const o = paperlessLists() ? $("paperless-type").selectedOptions[0] : null;
     return o ? (o.value ? o.textContent : "") : null;
   },
-  correspondent: () => $("paperless-correspondent")?.value.trim() ?? null,
+  correspondent: () => $("paperless-correspondent")?.value.trim() || (paperlessLists() ? "" : null),
 };
 
 // What a field is when the preset leaves it to the form: the form's own
@@ -1604,7 +1608,7 @@ async function pickPreset(value) {
   if ($("scan-dest") && dest === "paperless") {
     await loadPaperless();
     if (mine !== presetAsked) return;
-    lists = Boolean($("paperless-type")) && Boolean($("paperless-note")?.hidden);
+    lists = paperlessLists();
     if (!lists) notes.push("The Paperless lists did not load, so type and correspondent stay empty.");
   }
 
