@@ -205,3 +205,20 @@ func TestFieldChecks(t *testing.T) {
 		}
 	}
 }
+
+// The path of a source is its own: a caller that adds to it must not change
+// the path it asked with.
+func TestResolveSourceHasItsOwnPath(t *testing.T) {
+	f, _ := load(t, put(t, `{"scan":{"folders":{"F":{"settings":{"title":"x"},"presets":{"P":{}}}}}}`))
+	r := Ref{Scan, []string{"F", "P"}}
+	rows, err := f.Resolve(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		_ = append(row.From.Path, "other")
+	}
+	if r.Path[1] != "P" {
+		t.Errorf("the asked path is now %q", r.Path)
+	}
+}

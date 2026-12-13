@@ -204,9 +204,9 @@ func (f *File) Resolve(r Ref) ([]Resolved, error) {
 				continue
 			}
 			row.Own = i == len(chain)-1
-			row.From = Ref{Tree: r.Tree, Path: r.Path[:min(i, len(r.Path))]}
+			row.From = Ref{Tree: r.Tree, Path: slices.Clone(r.Path[:min(i, len(r.Path))])}
 			if row.Own {
-				row.From = r
+				row.From.Path = slices.Clone(r.Path)
 			}
 			_, row.Warning = fd.check(raw)
 			if row.Warning == "" && !isNull(raw) {

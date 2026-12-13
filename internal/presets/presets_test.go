@@ -698,3 +698,51 @@ func TestNamesRoundTrip(t *testing.T) {
 		t.Errorf("names are escaped: %s", content(t, path))
 	}
 }
+
+// A document that nests deeper than skrá ever writes is refused while it is
+// read, before its levels multiply: 4900 folders in 85 KB took more than 2 GB
+// to write back. What nests to the limit still reads and writes.
+func TestLoadRefusesDeepNesting(t *testing.T) {
+	folders := func(n int) string {
+		return `{"scan":` + strings.Repeat(`{"folders":{"F":`, n) + `{}` + strings.Repeat(`}}`, n) + `}`
+	}
+	lists := func(n int) string {
+		return `{"future":` + strings.Repeat("[", n) + strings.Repeat("]", n) + `}`
+	}
+	for name, doc := range map[string]string{
+		"folders":          folders(4900),
+		"one too many":     lists(maxNesting),
+		"an unknown value": "{\n\"future\":" + strings.Repeat(`{"a":`, 9000) + "1" + strings.Repeat("}", 9001),
+	} {
+		path := put(t, doc)
+		var syn *SyntaxError
+		if _, _, err := Load(path); !errors.As(err, &syn) || !strings.Contains(syn.Reason, "nests") {
+			t.Errorf("%s: Load = %.200v, want a SyntaxError about the nesting", name, err)
+		}
+		if got := content(t, path); got != doc {
+			t.Errorf("%s: the file changed", name)
+		}
+	}
+	// Brackets in a text are no nesting, also after an escaped quote.
+	for name, doc := range map[string]string{
+		"at the limit": lists(maxNesting - 1),
+		"in a text":    `{"future":"\"\\` + strings.Repeat("[{", 500) + `"}`,
+	} {
+		path := put(t, doc)
+		f, s := load(t, path)
+		if _, err := Write(path, f, s); err != nil {
+			t.Errorf("%s: Write: %v", name, err)
+		}
+	}
+}
+
+// A file far bigger than presets get is refused before it is read into memory.
+func TestLoadRefusesAHugeFile(t *testing.T) {
+	path := put(t, `{}`)
+	if err := os.Truncate(path, maxSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "bigger than") {
+		t.Errorf("Load = %v, want the size refused", err)
+	}
+}

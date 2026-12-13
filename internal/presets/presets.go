@@ -38,6 +38,16 @@ const (
 // maxReads bounds how often Load reads a file that changes under it.
 const maxReads = 5
 
+const (
+	// maxNesting is how deep objects and lists may nest in the file. The
+	// folders at their deepest take 20 levels of it; the rest is room for
+	// keys skrá does not know. Each level costs a copy and an indent of all
+	// below it, so a small file of thousands of levels would take gigabytes.
+	maxNesting = 64
+	// maxSize is the biggest file skrá reads: thousands of presets.
+	maxSize = 4 << 20
+)
+
 var (
 	// ErrNotExist is the answer of Load when there is no file.
 	ErrNotExist = fmt.Errorf("There is no presets.json: %w", fs.ErrNotExist)
@@ -211,6 +221,9 @@ func read(path string) ([]byte, Stamp, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, Stamp{}, fmt.Errorf("%s is not a file", path)
+	}
+	if info.Size() > maxSize {
+		return nil, Stamp{}, fmt.Errorf("%s is bigger than %d MB", path, maxSize>>20)
 	}
 	for range maxReads {
 		data, before, after, err := readOnce(path)
@@ -780,7 +793,7 @@ func (p parser) valid() error {
 	var all json.RawMessage
 	err := json.Unmarshal(p.data, &all)
 	if err == nil {
-		return nil
+		return p.nesting()
 	}
 	at := p.start()
 	if syn, ok := errors.AsType[*json.SyntaxError](err); ok {
@@ -789,6 +802,27 @@ func (p parser) valid() error {
 		at = min(int(syn.Offset)-1, len(bytes.TrimRight(p.data, " \t\r\n")))
 	}
 	return p.fail(at, strings.TrimPrefix(err.Error(), "json: "))
+}
+
+// nesting refuses a document, valid by now, that nests too deep.
+func (p parser) nesting() error {
+	depth, text := 0, false
+	for i := 0; i < len(p.data); i++ {
+		switch c := p.data[i]; {
+		case text && c == '\\':
+			i++ // what is escaped ends no text
+		case c == '"':
+			text = !text
+		case text:
+		case c == '{' || c == '[':
+			if depth++; depth > maxNesting {
+				return p.fail(i, fmt.Sprintf("it nests deeper than %d levels", maxNesting))
+			}
+		case c == '}' || c == ']':
+			depth--
+		}
+	}
+	return nil
 }
 
 // start is where the document begins after blank space.
