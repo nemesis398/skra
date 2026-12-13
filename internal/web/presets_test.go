@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nemesis398/skra/internal/config"
+	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/presets"
 )
 
@@ -89,7 +90,12 @@ var optionTag = regexp.MustCompile(`<option value="([^"]*)"[^>]*>([^<]*)</option
 // value and label pairs.
 func presetOptions(t *testing.T, body string) [][2]string {
 	t.Helper()
-	i := strings.Index(body, `id="scan-preset"`)
+	return presetOptionsOf(t, body, "scan-preset")
+}
+
+func presetOptionsOf(t *testing.T, body, id string) [][2]string {
+	t.Helper()
+	i := strings.Index(body, `id="`+id+`"`)
 	if i < 0 {
 		t.Fatalf("no preset select in:\n%s", body)
 	}
@@ -719,5 +725,338 @@ func TestPresetsNeedTheGuard(t *testing.T) {
 	}
 	if readFile(t, path) != before {
 		t.Error("a refused request changed the file")
+	}
+}
+
+// --- print presets ---
+
+const printTree = `{
+  "version": 1,
+  "print": {"presets": {
+    "Draft": {"quality": "draft", "color": "monochrome"},
+    "Both sides gray": {"sides": "two-sided-long-edge", "color": "monochrome"},
+    "Gone": {"printer": "Nowhere", "sides": "two-sided-long-edge", "copies": 2},
+    "Other A5": {"printer": "Other-Queue", "paper": "iso_a5_148x210mm", "quality": "high", "hold": true, "sides": "one-sided"},
+    "Small": {"paper": "iso_a6_105x148mm", "copies": 3},
+    "Short": {"sides": "two-sided-short-edge"}
+  }}
+}
+`
+
+// printRig is a server over two queues with a presets file holding tree
+// (none when empty): Virtual-MFC lists everything, Other-Queue next to nothing.
+func printRig(t *testing.T, tree string) (s *Server, h http.Handler, path string) {
+	t.Helper()
+	main := withOptions()
+	main.SidesSupported = []string{"one-sided", "two-sided-long-edge", "two-sided-short-edge"}
+	main.ColorSupported = []string{"monochrome", "color"}
+	other := brother()
+	other.Name, other.Info = "Other-Queue", "Other"
+	other.SidesSupported = []string{"one-sided"}
+	other.ColorSupported = []string{"monochrome"}
+	s, h = actionServer(t, &fakeCUPS{printers: []cups.Printer{main, other}, def: "Virtual-MFC"})
+	path = filepath.Join(t.TempDir(), "presets.json")
+	if tree != "" {
+		if err := os.WriteFile(path, []byte(tree), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.deps.Presets = path
+	return s, h, path
+}
+
+func TestPrintPresetRow(t *testing.T) {
+	s, h, path := printRig(t, printTree)
+	page := get(h, "/").Body.String()
+	for _, want := range []string{`id="print-presets"`, `data-src="/print/presets"`, `data-preset="save"`, `id="preset-panel"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the overview lacks %q", want)
+		}
+	}
+	rec := get(h, "/print/presets")
+	if rec.Code != 200 {
+		t.Fatalf("GET /print/presets: %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	want := [][2]string{{"", "no preset"}, {"Both sides gray", "Both sides gray"}, {"Draft", "Draft"}, {"Gone", "Gone"},
+		{"Other A5", "Other A5"}, {"Short", "Short"}, {"Small", "Small"}}
+	got := presetOptionsOf(t, body, "print-preset")
+	if len(got) != len(want) {
+		t.Fatalf("options = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("option %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if !strings.Contains(body, `data-stamp="`+fileStamp(t, path)+`"`) {
+		t.Errorf("no stamp in:\n%s", body)
+	}
+	if strings.Contains(body, "folders") || strings.Contains(body, `id="scan-preset`) {
+		t.Errorf("the print row has folders or the scan select:\n%s", body)
+	}
+
+	// A file that cannot be read says so, in place of the select.
+	if err := os.WriteFile(path, []byte(`{"print": {`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body = get(h, "/print/presets").Body.String()
+	if !strings.Contains(body, "line 1") || strings.Contains(body, "<select") {
+		t.Errorf("a broken file gives:\n%s", body)
+	}
+
+	// Without presets there is no row, and the route is off.
+	s.deps.Presets = ""
+	if page := get(h, "/").Body.String(); strings.Contains(page, `id="print-presets"`) || strings.Contains(page, `id="preset-panel"`) {
+		t.Error("the overview has a preset row without presets")
+	}
+	if rec := get(h, "/print/presets"); rec.Code != 404 {
+		t.Errorf("GET /print/presets without presets: %d", rec.Code)
+	}
+}
+
+type printPick struct {
+	presetAnswer
+	code int
+}
+
+func pickPrint(t *testing.T, h http.Handler, name, printer string) printPick {
+	t.Helper()
+	q := url.Values{"p": {name}, "printer": {printer}}
+	rec := get(h, "/print/preset?"+q.Encode())
+	if rec.Code != 200 {
+		return printPick{code: rec.Code, presetAnswer: presetAnswer{Notes: []string{rec.Body.String()}}}
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	var a presetAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &a); err != nil {
+		t.Fatalf("%v:\n%s", err, rec.Body.String())
+	}
+	return printPick{presetAnswer: a, code: 200}
+}
+
+func TestResolvePrintPreset(t *testing.T) {
+	_, h, path := printRig(t, printTree)
+	a := pickPrint(t, h, "Draft", "Virtual-MFC")
+	if a.code != 200 {
+		t.Fatalf("pick: %d %v", a.code, a.Notes)
+	}
+	for k, want := range map[string]string{"quality": "3", "color": "monochrome", "sides": "<default>", "paper": "<default>", "printer": "<absent>", "copies": "<default>", "hold": "<default>"} {
+		if got := a.value(k); got != want {
+			t.Errorf("Draft %s = %q, want %q", k, got, want)
+		}
+	}
+	if f := a.Fields["quality"]; !f.Own || f.From != "" {
+		t.Errorf("quality = %+v, want own", f)
+	}
+	if len(a.Notes) != 0 || a.Stamp != fileStamp(t, path) {
+		t.Errorf("notes %q, stamp %q", a.Notes, a.Stamp)
+	}
+
+	// A preset's own queue is switched to, and what that queue lists decides.
+	a = pickPrint(t, h, "Other A5", "Virtual-MFC")
+	if a.value("printer") != "Other-Queue" || a.value("hold") != "true" || a.value("sides") != "one-sided" {
+		t.Errorf("Other A5 = %+v", a.Fields)
+	}
+	if a.value("paper") != "<default>" || a.value("quality") != "<default>" {
+		t.Errorf("Other A5 keeps paper %q and quality %q, which Other does not list", a.value("paper"), a.value("quality"))
+	}
+	if !contains(a.Notes, `Other A5 asks for A5 paper, which Other does not list. The default stays.`) ||
+		!contains(a.Notes, `Other A5 asks for high quality, which Other does not list. The default stays.`) {
+		t.Errorf("notes = %q", a.Notes)
+	}
+}
+
+func TestResolvePrintPresetNotes(t *testing.T) {
+	_, h, _ := printRig(t, printTree)
+	// A queue that is gone: the pick fills for the queue the row shows.
+	a := pickPrint(t, h, "Gone", "Virtual-MFC")
+	if a.code != 200 || a.value("printer") != "<absent>" || a.value("sides") != "two-sided-long-edge" || a.value("copies") != "2" {
+		t.Errorf("Gone = %+v (%d)", a.Fields, a.code)
+	}
+	if !contains(a.Notes, `Gone names the printer "Nowhere", which is not here.`) {
+		t.Errorf("notes = %q", a.Notes)
+	}
+	// Paper the printer does not list stays at its default.
+	a = pickPrint(t, h, "Small", "Virtual-MFC")
+	if a.value("paper") != "<default>" || a.value("copies") != "3" {
+		t.Errorf("Small = %+v", a.Fields)
+	}
+	if !contains(a.Notes, `Small asks for A6 paper, which Brother does not list. The default stays.`) {
+		t.Errorf("notes = %q", a.Notes)
+	}
+	// The row has one 2-sided choice, the long edge when the queue lists it.
+	a = pickPrint(t, h, "Short", "Virtual-MFC")
+	if a.value("sides") != "two-sided-long-edge" || !contains(a.Notes, `Short asks for 2-sided, short edge. The row offers one 2-sided choice, 2-sided, long edge, so that is used.`) {
+		t.Errorf("Short = %q, notes %q", a.value("sides"), a.Notes)
+	}
+	// The same words from the other queue: it lists one-sided only.
+	a = pickPrint(t, h, "Both sides gray", "Other-Queue")
+	if a.value("sides") != "<default>" || !contains(a.Notes, `Both sides gray asks for 2-sided, long edge, which Other does not list. The default stays.`) {
+		t.Errorf("Both sides gray on Other = %q, notes %q", a.value("sides"), a.Notes)
+	}
+	if a.value("color") != "monochrome" {
+		t.Errorf("color = %q", a.value("color"))
+	}
+	// A name that is not there, and a path that is a folder of the scan tree.
+	if a := pickPrint(t, h, "Nothing", "Virtual-MFC"); a.code != 404 {
+		t.Errorf("a missing preset: %d", a.code)
+	}
+}
+
+func TestPrintPresetPickNeedsAReadableFile(t *testing.T) {
+	_, h, path := printRig(t, printTree)
+	if err := os.WriteFile(path, []byte(`{"print": {`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := pickPrint(t, h, "Draft", "Virtual-MFC"); a.code != 409 || !contains(a.Notes, "presets.json is not valid at line 1: ") && !strings.Contains(a.Notes[0], "line 1") {
+		t.Errorf("a broken file: %d %q", a.code, a.Notes)
+	}
+}
+
+func printRow(extra url.Values) url.Values {
+	f := url.Values{
+		"name": {"Fine"}, "stamp": {""}, "printer": {"Virtual-MFC"}, "sides": {"two-sided-long-edge"}, "color": {"monochrome"},
+		"quality": {"5"}, "paper": {"iso_a5_148x210mm"}, "copies": {"3"}, "hold": {"false"},
+	}
+	for k, v := range extra {
+		f[k] = v
+	}
+	return f
+}
+
+func printValuesOf(t *testing.T, path, name string) map[string]string {
+	t.Helper()
+	f, _, err := presets.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := f.Print[name]
+	if !ok {
+		t.Fatalf("no print preset %q in:\n%s", name, readFile(t, path))
+	}
+	out := map[string]string{}
+	for k, raw := range v {
+		out[k] = string(raw)
+	}
+	return out
+}
+
+func TestSaveAndUpdatePrintPreset(t *testing.T) {
+	s, h, path := printRig(t, printTree)
+	f := printRow(url.Values{"stamp": {fileStamp(t, path)}, "p": {"ignored"}})
+	rec := postTo(s, h, "/presets/print/save", f)
+	if rec.Code != 200 {
+		t.Fatalf("save: %d: %s", rec.Code, rec.Body.String())
+	}
+	got := printValuesOf(t, path, "Fine")
+	want := map[string]string{"printer": `"Virtual-MFC"`, "sides": `"two-sided-long-edge"`, "color": `"monochrome"`, "quality": `"high"`,
+		"paper": `"iso_a5_148x210mm"`, "copies": "3", "hold": "false"}
+	if len(got) != len(want) {
+		t.Errorf("stored %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %s, want %s", k, got[k], v)
+		}
+	}
+	if ev := lastEvent(t, s); ev.Action != "preset.save" || ev.Target != "print ▸ Fine" || !ev.OK {
+		t.Errorf("event = %+v", ev)
+	}
+
+	// A taken name asks; replace writes.
+	f = printRow(url.Values{"stamp": {fileStamp(t, path)}, "copies": {"5"}})
+	rec = postTo(s, h, "/presets/print/save", f)
+	if rec.Code != 409 || rec.Header().Get("X-Skra-Ask") != "replace" || !strings.Contains(rec.Body.String(), `There is already a preset called "Fine" here. Replace it?`) {
+		t.Errorf("a taken name: %d %q", rec.Code, rec.Body.String())
+	}
+	f.Set("replace", "true")
+	if rec = postTo(s, h, "/presets/print/save", f); rec.Code != 200 || printValuesOf(t, path, "Fine")["copies"] != "5" {
+		t.Errorf("replace: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// An update writes the keys that were posted and nothing else.
+	before := printValuesOf(t, path, "Draft")
+	u := url.Values{"p": {"Draft"}, "stamp": {fileStamp(t, path)}, "printer": {"Virtual-MFC"}, "quality": {"4"}, "copies": {"2"}}
+	if rec = postTo(s, h, "/presets/print/update", u); rec.Code != 200 {
+		t.Fatalf("update: %d: %s", rec.Code, rec.Body.String())
+	}
+	after := printValuesOf(t, path, "Draft")
+	if after["quality"] != `"normal"` || after["copies"] != "2" || after["color"] != before["color"] || len(after) != 4 {
+		t.Errorf("after the update: %v (before %v)", after, before)
+	}
+	if ev := lastEvent(t, s); ev.Action != "preset.update" || ev.Target != "print ▸ Draft" {
+		t.Errorf("event = %+v", ev)
+	}
+}
+
+func TestSaveAndUpdatePrintPresetRefusals(t *testing.T) {
+	s, h, path := printRig(t, printTree)
+	before := readFile(t, path)
+	stamp := fileStamp(t, path)
+	for name, tc := range map[string]struct {
+		route string
+		form  url.Values
+		code  int
+		text  string
+	}{
+		"copies":     {"/presets/print/save", printRow(url.Values{"stamp": {stamp}, "copies": {"100"}}), 400, "Copies are 1 to 99."},
+		"paper":      {"/presets/print/save", printRow(url.Values{"stamp": {stamp}, "paper": {"iso_a3_297x420mm"}}), 400, "That paper is not one this printer offers."},
+		"quality":    {"/presets/print/save", printRow(url.Values{"stamp": {stamp}, "quality": {"9"}}), 400, "That quality is not one this printer offers."},
+		"sides":      {"/presets/print/save", printRow(url.Values{"stamp": {stamp}, "sides": {"three-sided"}}), 400, "Pick a sides option the printer offers."},
+		"printer":    {"/presets/print/save", printRow(url.Values{"stamp": {stamp}, "printer": {"Nowhere"}}), 404, "There is no queue named Nowhere."},
+		"name":       {"/presets/print/save", printRow(url.Values{"stamp": {stamp}, "name": {" x"}}), 400, "space"},
+		"stale":      {"/presets/print/save", printRow(url.Values{"stamp": {"1.2.3"}}), 409, "The presets changed since you opened this."},
+		"gone":       {"/presets/print/update", url.Values{"p": {"Nothing"}, "stamp": {stamp}, "copies": {"2"}}, 404, "That preset is gone"},
+		"empty":      {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}}, 400, "Nothing was changed."},
+		"hold":       {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}, "hold": {"maybe"}}, 400, "Pick print now or hold first."},
+		"color":      {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}, "color": {"sepia"}}, 400, "Pick color or gray."},
+		"zerocopies": {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}, "copies": {"0"}}, 400, "Copies are 1 to 99."},
+	} {
+		rec := postTo(s, h, tc.route, tc.form)
+		if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.text) {
+			t.Errorf("%s: %d %q, want %d with %q", name, rec.Code, rec.Body.String(), tc.code, tc.text)
+		}
+	}
+	if readFile(t, path) != before {
+		t.Error("a refused request changed the file")
+	}
+	// A file that cannot be read is never written.
+	if err := os.WriteFile(path, []byte(`{"print": {`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := postTo(s, h, "/presets/print/save", printRow(url.Values{"stamp": {stamp}}))
+	if rec.Code != 409 && rec.Code != 400 || !strings.Contains(rec.Body.String(), "line 1") {
+		t.Errorf("a broken file: %d %q", rec.Code, rec.Body.String())
+	}
+	if readFile(t, path) != `{"print": {` {
+		t.Error("a broken file was written over")
+	}
+	// The guard.
+	req := httptest.NewRequest("POST", "/presets/print/save", strings.NewReader(printRow(nil).Encode()))
+	req.Host = "127.0.0.1:7631"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("without the token: %d", rec.Code)
+	}
+}
+
+func TestPrintTreeHasNoFolders(t *testing.T) {
+	s, h, path := printRig(t, printTree)
+	before := readFile(t, path)
+	rec := postTo(s, h, "/settings/presets/new", url.Values{"t": {"print"}, "name": {"Dir"}, "folder": {"true"}, "stamp": {fileStamp(t, path)}})
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "not kept in folders") {
+		t.Errorf("a print folder: %d %q", rec.Code, rec.Body.String())
+	}
+	if readFile(t, path) != before {
+		t.Error("the file changed")
+	}
+	body := get(h, "/settings/presets?t=print").Body.String()
+	if strings.Contains(body, `data-folder="true"`) || strings.Contains(body, "+ folder") {
+		t.Errorf("the print part offers folders:\n%s", body)
 	}
 }

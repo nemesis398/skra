@@ -29,7 +29,7 @@
   {{if .Paperless}}<div id="scan-paperless-slot" hidden></div>
   {{end}}<div class="scanmsg" id="save-note" hidden></div>
   <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?"><i>&#xF01B4;</i>discard</button>{{if .Presets}}<button type="button" class="btn" data-scan="preset" title="Keep these settings as a preset"><i>&#xF04D2;</i>save as preset</button>{{end}}<button type="button" class="btn" data-scan="save"><i>&#xF0193;</i>save</button></div>
-</div>{{if .Presets}}{{template "presetpanel"}}{{end}}{{end}}{{end}}
+</div>{{if .Presets}}{{template "presetpanel" "scan"}}{{end}}{{end}}{{end}}
 
 {{/* The buttons that continue or discard a kept scan, for the unsaved row and
      for the line the scan fragment has of a scan whose send did not end in
@@ -76,17 +76,20 @@
 {{end}}{{range .Jobs}}{{with .Kept}}<div class="unsaved kept" data-kept="{{.ID}}"><span>{{.Title}}: {{.Text}}</span>{{template "keptbtns" .}}</div>
 {{end}}{{end}}</div>{{end}}
 
-{{/* The preset select, or why there is none, and the folders the save panel
-     offers, which skra.js copies into its own select. The stamp is the file's
+{{/* The preset select of the Scan tab or the print row (.Kind), or why there
+     is none, and the folders the save panel offers on the Scan tab, which
+     skra.js copies into its own select. The stamp is the file's
      as read now; a save or an update posts it back. */}}
-{{define "presets"}}{{if .Problem}}<span class="scanmsg need">{{.Problem}}</span>{{else}}<select class="f" id="scan-preset" autocomplete="off" data-stamp="{{.Stamp}}"><option value="" selected>no preset</option>{{range .Options}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select><select id="scan-preset-folders" hidden>{{range .Folders}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{end}}{{end}}
+{{define "presets"}}{{if .Problem}}<span class="scanmsg need">{{.Problem}}</span>{{else}}<select class="f" id="{{.Kind}}-preset" autocomplete="off" data-stamp="{{.Stamp}}"><option value="" selected>no preset</option>{{range .Options}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{if .Folders}}<select id="scan-preset-folders" hidden>{{range .Folders}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{end}}{{end}}{{end}}
 
-{{/* The panel that saves the form as a preset. skra.js opens it. */}}
+{{/* The panel that saves the form as a preset, for the Scan tab or the print
+     row (the dot is "scan" or "print"; a print preset has no folder and no
+     title). skra.js opens it. */}}
 {{define "presetpanel"}}<div class="dialog" id="preset-panel" role="dialog" aria-modal="true" aria-labelledby="preset-title" hidden>
   <h4 id="preset-title">Save as preset</h4>
   <div class="frow"><label class="k" for="preset-name">name</label><input class="f" id="preset-name" type="text" maxlength="100" autocomplete="off" spellcheck="false"><span class="hint"></span></div>
-  <div class="frow"><label class="k" for="preset-folder">folder</label><select class="f" id="preset-folder"></select><span class="hint"></span></div>
-  <div class="frow" id="preset-title-row"><span class="k">title</span><label class="chk"><input type="checkbox" id="preset-keep-title"> keep the title</label><span class="hint"></span></div>
+  <div class="frow"{{if eq . "print"}} hidden{{end}}><label class="k" for="preset-folder">folder</label><select class="f" id="preset-folder"></select><span class="hint"></span></div>
+  <div class="frow" id="preset-title-row"{{if eq . "print"}} hidden{{end}}><span class="k">title</span><label class="chk"><input type="checkbox" id="preset-keep-title"> keep the title</label><span class="hint"></span></div>
   <div class="scanmsg" id="preset-note" hidden></div>
   <div class="row wrap"><button type="button" class="btn" data-preset="cancel">cancel</button><button type="button" class="btn" data-preset="update" hidden></button><button type="button" class="btn" data-preset="save"><i>&#xF0193;</i><span>save as new</span></button></div>
 </div>{{end}}

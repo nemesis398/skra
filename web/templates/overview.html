@@ -6,8 +6,11 @@
 <div class="drop" id="drop">
   <div class="hint"><i>&#xF0226;</i><span><b>drop a PDF here</b> or press <b>o</b> to <button type="button" id="choose">choose one</button></span></div>
   {{template "opts" .}}
+  {{if .PresetsOn}}<div class="opts presetrow"><label class="k" for="print-preset">preset</label><span id="print-presets" data-src="/print/presets"><span class="wait">looking for presets</span></span><span class="src" id="print-src"></span><button type="button" class="btn sm" data-print="preset" title="Keep these options as a preset"><i>&#xF04D2;</i>save as preset</button></div>
+  <div class="scanmsg" id="preset-notes" hidden></div>{{end}}
   <input type="file" id="file" accept="application/pdf,image/jpeg,image/png,text/plain" hidden>
 </div>
+{{if .PresetsOn}}{{template "presetpanel" "print"}}{{end}}
 
 {{template "queue" .}}
 

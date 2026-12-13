@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/presets"
 )
@@ -46,8 +48,12 @@ const (
 func (s *Server) presetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scan/presets", s.presetList)
 	mux.HandleFunc("GET /scan/preset", s.presetPick)
-	mux.HandleFunc("POST /presets/scan/save", s.presetSave)
-	mux.HandleFunc("POST /presets/scan/update", s.presetUpdate)
+	mux.HandleFunc("POST /presets/scan/save", s.presetSave(presets.Scan))
+	mux.HandleFunc("POST /presets/scan/update", s.presetUpdate(presets.Scan))
+	mux.HandleFunc("GET /print/presets", s.presetListPrint)
+	mux.HandleFunc("GET /print/preset", s.printPresetPick)
+	mux.HandleFunc("POST /presets/print/save", s.presetSave(presets.Print))
+	mux.HandleFunc("POST /presets/print/update", s.presetUpdate(presets.Print))
 }
 
 // --- reading the file ---
@@ -176,6 +182,8 @@ type presetOption struct{ Value, Label string }
 // presetListView is the preset select and the folders the save panel offers.
 // Problem is the sentence that stands for them when the file cannot be read.
 type presetListView struct {
+	// Kind is "scan" or "print": the select's id is Kind + "-preset".
+	Kind    string
 	Stamp   string
 	Options []presetOption
 	Folders []presetOption
@@ -196,7 +204,7 @@ func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, stamp, sentence := s.readPresets()
-	v := presetListView{Stamp: stamp.String(), Problem: sentence}
+	v := presetListView{Kind: "scan", Stamp: stamp.String(), Problem: sentence}
 	if sentence == "" {
 		v.Folders = append(v.Folders, presetOption{"", "scan"})
 		for _, e := range f.Entries(presets.Scan) {
@@ -209,6 +217,26 @@ func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
 			} else {
 				v.Options = append(v.Options, opt)
 			}
+		}
+	}
+	s.fragment(w, "presets", v, renderFailedText)
+}
+
+// presetListPrint is the print row's preset select: the flat list, without
+// folders.
+func (s *Server) presetListPrint(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	f, stamp, sentence := s.readPresets()
+	v := presetListView{Kind: "print", Stamp: stamp.String(), Problem: sentence}
+	if sentence == "" {
+		for _, e := range f.Entries(presets.Print) {
+			if e.Problem != "" || e.Folder || len(e.Ref.Path) != 1 || hasSep(e.Ref.Path) {
+				continue
+			}
+			v.Options = append(v.Options, presetOption{e.Ref.Path[0], e.Ref.Path[0]})
 		}
 	}
 	s.fragment(w, "presets", v, renderFailedText)
@@ -658,7 +686,26 @@ func postedForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 	return r.PostForm, true
 }
 
-func (s *Server) presetSave(w http.ResponseWriter, r *http.Request) {
+// presetSave saves the form as a new preset of the tree.
+func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.presetSaveTo(tree, w, r) }
+}
+
+// presetUpdate writes the changed fields of the form into the preset.
+func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.presetUpdateTo(tree, w, r) }
+}
+
+// presetFormValues is the values of a posted form for the tree. A print row
+// has no folder and no fields that depend on a destination.
+func (s *Server) presetFormValues(ctx context.Context, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
+	if tree == presets.Print {
+		return s.printValues(ctx, f)
+	}
+	return s.presetValues(ctx, f, all)
+}
+
+func (s *Server) presetSaveTo(tree presets.Tree, w http.ResponseWriter, r *http.Request) {
 	if s.deps.Presets == "" {
 		reply(w, http.StatusNotFound, presetsOffText)
 		return
@@ -674,20 +721,23 @@ func (s *Server) presetSave(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 	defer cancel()
-	values, refusal := s.presetValues(ctx, f, true)
+	values, refusal := s.presetFormValues(ctx, tree, f, true)
 	if refusal != nil {
 		replyRefusal(w, refusal)
 		return
 	}
-	folder := presets.Ref{Tree: presets.Scan, Path: f["p"]}
+	folder := presets.Ref{Tree: tree, Path: f["p"]}
+	if tree == presets.Print {
+		folder.Path = nil // a print preset has no folder
+	}
 	replace := f.Get("replace") == "true"
-	target := presets.Ref{Tree: presets.Scan, Path: append(slices.Clone(folder.Path), name)}
+	target := presets.Ref{Tree: tree, Path: append(slices.Clone(folder.Path), name)}
 	_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
 		err := file.Save(folder, name, values, replace)
 		switch {
 		case errors.Is(err, presets.ErrNoEntry):
 			return refuse(http.StatusNotFound, goneFolderText)
-		case errors.Is(err, presets.ErrNameTaken) && !replace && isPreset(file, target.Path):
+		case errors.Is(err, presets.ErrNameTaken) && !replace && (tree == presets.Scan && isPreset(file, target.Path) || tree == presets.Print && isPrintPreset(file, target.Path)):
 			e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", name))
 			e.Ask = "replace"
 			return e
@@ -705,7 +755,7 @@ func (s *Server) presetSave(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, fmt.Sprintf("Saved the preset %q.", name))
 }
 
-func (s *Server) presetUpdate(w http.ResponseWriter, r *http.Request) {
+func (s *Server) presetUpdateTo(tree presets.Tree, w http.ResponseWriter, r *http.Request) {
 	if s.deps.Presets == "" {
 		reply(w, http.StatusNotFound, presetsOffText)
 		return
@@ -716,7 +766,7 @@ func (s *Server) presetUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 	defer cancel()
-	values, refusal := s.presetValues(ctx, f, false)
+	values, refusal := s.presetFormValues(ctx, tree, f, false)
 	if refusal != nil {
 		replyRefusal(w, refusal)
 		return
@@ -725,7 +775,7 @@ func (s *Server) presetUpdate(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, nothingToSaveTxt)
 		return
 	}
-	target := presets.Ref{Tree: presets.Scan, Path: f["p"]}
+	target := presets.Ref{Tree: tree, Path: f["p"]}
 	_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
 		return file.Update(target, values)
 	})
@@ -743,3 +793,253 @@ func (s *Server) presetUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, http.StatusOK, fmt.Sprintf("Updated the preset %q.", name))
 }
+
+// --- the print row ---
+
+// isPrintPreset says the path names a print preset.
+func isPrintPreset(f *presets.File, path []string) bool {
+	if len(path) != 1 {
+		return false
+	}
+	_, ok := f.Print[path[0]]
+	return ok
+}
+
+// qualityEnum maps the word a preset keeps to the IPP enum, as a string.
+var qualityEnum = map[string]string{"draft": "3", "normal": "4", "high": "5"}
+
+// twoSided is the one 2-sided choice the print row offers for a queue: the
+// long edge when it lists it, else the first 2-sided keyword it lists.
+func twoSided(sides []string) string {
+	if slices.Contains(sides, "two-sided-long-edge") {
+		return "two-sided-long-edge"
+	}
+	for _, s := range sides {
+		if strings.HasPrefix(s, "two-sided") {
+			return s
+		}
+	}
+	return ""
+}
+
+// printPresetPick says what the print row should show for a preset, in the
+// row's own terms: the queue first, and for each other field the queue's
+// default when the queue does not list what the preset asks for.
+func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	q := r.URL.Query()
+	path := q["p"]
+	f, stamp, sentence := s.readPresets()
+	if sentence != "" {
+		scanReply(w, http.StatusConflict, sentence, "need")
+		return
+	}
+	if !isPrintPreset(f, path) {
+		scanReply(w, http.StatusNotFound, noPresetText, "need")
+		return
+	}
+	resolved, err := f.Resolve(presets.Ref{Tree: presets.Print, Path: path})
+	if err != nil {
+		e := refuseEdit(err)
+		scanReply(w, e.Status, e.Text, "need")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
+	defer cancel()
+	all, err := s.deps.CUPS.Printers(ctx)
+	if err != nil {
+		scanReply(w, http.StatusBadGateway, err.Error(), "bad")
+		return
+	}
+	labels := shortNames(all)
+
+	name := path[0]
+	ans := presetPicked{Fields: map[string]presetField{}, Notes: []string{}, Stamp: stamp.String()}
+	note := func(format string, a ...any) {
+		n := fmt.Sprintf(format, a...)
+		if !slices.Contains(ans.Notes, n) {
+			ans.Notes = append(ans.Notes, n)
+		}
+	}
+	// text is the value of a field as the row writes it.
+	text := func(rf presets.Resolved) (string, bool) {
+		if rf.Value == nil {
+			return "", false
+		}
+		var v any
+		if json.Unmarshal(rf.Value, &v) != nil {
+			return "", false
+		}
+		switch v := v.(type) {
+		case string:
+			return v, true
+		case float64:
+			return strconv.Itoa(int(v)), true
+		case bool:
+			return strconv.FormatBool(v), true
+		}
+		return "", false
+	}
+	values := map[string]presets.Resolved{}
+	for _, rf := range resolved {
+		values[rf.Key] = rf
+		if rf.Warning != "" {
+			note("%s: %s. The default is used.", name, rf.Warning)
+		}
+	}
+
+	// The queue the row will have: the preset's, or the one it shows now.
+	var target cups.Printer
+	haveTarget := false
+	if t, ok := text(values["printer"]); ok {
+		if p, found := findQueue(all, t); found {
+			target, haveTarget = p, true
+			ans.Fields["printer"] = field(values["printer"], p.Name)
+		} else {
+			note("%s names the printer %q, which is not here.", name, t)
+		}
+	}
+	if !haveTarget {
+		if p, found := findQueue(all, q.Get("printer")); found && q.Get("printer") != "" {
+			target, haveTarget = p, true
+		}
+	}
+	unlisted := func(what string) {
+		note("%s asks for %s, which %s does not list. The default stays.", name, what, labels[target.Name])
+	}
+
+	for _, rf := range resolved {
+		t, set := text(rf)
+		switch rf.Key {
+		case "printer":
+			continue // above
+		case "sides":
+			switch {
+			case !set:
+				ans.Fields["sides"] = field(presets.Resolved{}, "")
+			case haveTarget && !slices.Contains(target.SidesSupported, t):
+				unlisted(words("sides", t))
+				ans.Fields["sides"] = field(presets.Resolved{}, "")
+			default:
+				// The row offers 1-sided and one 2-sided choice.
+				if two := twoSided(target.SidesSupported); haveTarget && strings.HasPrefix(t, "two-sided") && two != "" && t != two {
+					note("%s asks for %s. The row offers one 2-sided choice, %s, so that is used.", name, words("sides", t), words("sides", two))
+					t = two
+				}
+				ans.Fields["sides"] = field(rf, t)
+			}
+		case "color":
+			if set && haveTarget && !slices.Contains(target.ColorSupported, t) {
+				unlisted(t)
+				ans.Fields["color"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["color"] = field(rf, t)
+		case "quality":
+			enum := qualityEnum[t]
+			switch {
+			case !set:
+				ans.Fields["quality"] = field(rf, "")
+			case enum == "":
+				ans.Fields["quality"] = field(presets.Resolved{}, "")
+			case haveTarget && !slices.ContainsFunc(target.QualitySupported, func(n int) bool { return qualityKey(n) == enum }):
+				unlisted(t + " quality")
+				ans.Fields["quality"] = field(presets.Resolved{}, "")
+			default:
+				ans.Fields["quality"] = field(rf, enum)
+			}
+		case "paper":
+			if set && haveTarget && !slices.Contains(target.MediaSupported, t) {
+				unlisted(words("paper", t) + " paper")
+				ans.Fields["paper"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["paper"] = field(rf, t)
+		default: // copies, hold
+			ans.Fields[rf.Key] = field(rf, t)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(ans)
+}
+
+// printValues turns the fields the print row posts into the values of a
+// preset: those that are posted and not empty, each checked against the queue
+// the row shows (queue) or names (printer) when the page says which.
+func (s *Server) printValues(ctx context.Context, f url.Values) (presets.Values, *presetRefusal) {
+	out := presets.Values{}
+	bad := func(text string) (presets.Values, *presetRefusal) { return nil, refuse(http.StatusBadRequest, text) }
+
+	var target cups.Printer
+	haveTarget := false
+	for _, key := range []string{"printer", "queue"} {
+		name := f.Get(key)
+		if name == "" {
+			continue
+		}
+		p, _, err := s.queue(ctx, name)
+		switch {
+		case errors.Is(err, errNoQueue):
+			return nil, refuse(http.StatusNotFound, "There is no queue named "+name+".")
+		case err != nil:
+			return nil, refuse(http.StatusBadGateway, err.Error())
+		}
+		if key == "printer" {
+			out["printer"] = jsonText(p.Name)
+		}
+		if key == "printer" || !haveTarget {
+			target, haveTarget = p, true
+		}
+	}
+	if v := f.Get("sides"); v != "" {
+		if !optionValue.MatchString(v) || haveTarget && !slices.Contains(target.SidesSupported, v) || !slices.Contains(printSides, v) {
+			return bad("Pick a sides option the printer offers.")
+		}
+		out["sides"] = jsonText(v)
+	}
+	if v := f.Get("color"); v != "" {
+		if v != "color" && v != "monochrome" || haveTarget && !slices.Contains(target.ColorSupported, v) {
+			return bad("Pick color or gray.")
+		}
+		out["color"] = jsonText(v)
+	}
+	if v := f.Get("quality"); v != "" {
+		n, err := strconv.Atoi(v)
+		word := words("quality", v)
+		if err != nil || qualityEnum[word] != v || haveTarget && !slices.Contains(target.QualitySupported, n) {
+			return bad(qualityText)
+		}
+		out["quality"] = jsonText(word)
+	}
+	if v := f.Get("paper"); v != "" {
+		if !paperKeyword.MatchString(v) || haveTarget && !slices.Contains(target.MediaSupported, v) {
+			return bad(paperText)
+		}
+		out["paper"] = jsonText(v)
+	}
+	if v := f.Get("copies"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < minCopies || n > maxCopies {
+			return bad(copiesText)
+		}
+		out["copies"] = json.RawMessage(strconv.Itoa(n))
+	}
+	switch f.Get("hold") {
+	case "":
+	case "true", "false":
+		out["hold"] = json.RawMessage(f.Get("hold"))
+	default:
+		return bad("Pick print now or hold first.")
+	}
+	return out, nil
+}
+
+// printSides are the sides keywords a print preset keeps.
+var printSides = []string{"one-sided", "two-sided-long-edge", "two-sided-short-edge"}
+
+// paperKeyword is what a media keyword looks like.
+var paperKeyword = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
