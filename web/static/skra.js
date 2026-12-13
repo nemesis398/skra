@@ -1371,9 +1371,10 @@ let clockTimer = null;
 function showClock() {
   const el = document.getElementById("clock");
   if (el) {
-    el.textContent = new Date()
-      .toLocaleString("en-GB", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
-      .replace(",", "");
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, "0");
+    el.textContent = `${now.toLocaleString("en-GB", { weekday: "short" })} ` +
+      `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}:${two(now.getMinutes())}`;
   }
   clockTimer = setTimeout(showClock, 60000 - (Date.now() % 60000) + 50);
 }

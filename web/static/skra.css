@@ -25,7 +25,7 @@ button { font:inherit; color:inherit; background:none; border:0; cursor:pointer;
 .bar .tab .ext { color:var(--accent); font-size:0.923rem; }
 .bar .spacer { flex:1; }
 .bar .stat { padding:0 1.077rem; display:flex; align-items:center; gap:0.615rem; white-space:nowrap; }
-.bar .clock { color:var(--accent); font-weight:700; width:13.077rem; justify-content:flex-end; }
+.bar .clock { color:var(--accent); font-weight:700; width:15.385rem; justify-content:flex-end; }
 .bar .warn { color:var(--peach); }
 
 .sec { padding:1.077rem 1.231rem 0.308rem; color:var(--sub0); display:flex; gap:0.769rem; align-items:baseline; }
