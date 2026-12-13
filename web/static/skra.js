@@ -1738,7 +1738,10 @@ async function loadPresets() {
   if (!select) return;
   presetStamp = select.dataset.stamp ?? "";
   if (presetWant && [...select.options].some((o) => o.value === presetWant)) select.value = presetWant;
-  else if (presetWant) dropPreset();
+  else if (presetWant) {
+    dropPreset();
+    presetFailed = true; // it is gone, so a file that waited for it is not printed
+  }
 }
 
 // pickPreset fills the form from the preset. Until that is done, has failed or
@@ -1793,7 +1796,7 @@ async function loadPreset(value, mine, saved) {
     if (mine === presetAsked) say("Could not reach skrá. Is it still running?", true);
     return;
   }
-  const notes = [...(ans.notes ?? [])];
+  const notes = saved ? [] : [...(ans.notes ?? [])]; // a form just saved has nothing to be told about itself
   if (!(await c.fill({ mine, fields: ans.fields ?? {}, notes, name, saved }))) return;
   presetValue = value;
   presetPath = path;

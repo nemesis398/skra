@@ -68,6 +68,7 @@ main { flex:1; }
 .seg button.pick { outline:1px solid var(--o1); outline-offset:-1px; } /* a level picked but not yet sent, while the password row is open */
 .f, .opts select, .opts input, .dialog select { background:var(--base); color:var(--text); border:1px solid var(--s1); padding:4px 8px; }
 .f { width:100%; min-height:2rem; }
+.f:focus-visible, .opts select:focus-visible, .opts input:focus-visible { outline-offset:-1px; } /* on the field's own line */
 .f::placeholder { color:var(--o1); }
 .f:disabled { color:var(--o0); border-color:var(--s0); }
 .f[type=file] { color:var(--sub0); }

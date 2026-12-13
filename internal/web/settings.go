@@ -132,6 +132,9 @@ func factWords(key string, raw json.RawMessage) string {
 	case "resolution":
 		return string(raw) + " dpi"
 	case "copies":
+		if string(raw) == "1" {
+			return "1 copy"
+		}
 		return string(raw) + " copies"
 	}
 	return string(raw)
