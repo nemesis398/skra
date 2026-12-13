@@ -185,8 +185,22 @@ func TestScanTabStartsWithoutPreset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(js), "skra.scan.preset") {
+	if strings.Contains(string(js), "skra.scan.preset") || strings.Contains(string(js), "skra.print.preset") {
 		t.Error("skra.js keeps the preset pick in localStorage")
+	}
+}
+
+// The print row starts at "no preset" on every load too: the select is drawn
+// by the server, with that option the selected one.
+func TestPrintRowStartsWithoutPreset(t *testing.T) {
+	_, h, _ := printRig(t, printTree)
+	for range 2 {
+		body := get(h, "/print/presets").Body.String()
+		sel := body[strings.Index(body, `id="print-preset"`):]
+		sel = sel[:strings.Index(sel, "</select>")]
+		if strings.Count(sel, "selected") != 1 || !strings.Contains(sel, `<option value="" selected>no preset</option>`) {
+			t.Errorf("no preset is not the one selected option:\n%s", sel)
+		}
 	}
 }
 

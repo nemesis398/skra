@@ -685,6 +685,9 @@ function renderOpts() {
     copiesField(),
     seg("hold", [[false, "print now"], [true, "hold first"]]),
   );
+  // A printer switch or a swap of the row must not lose which fields still
+  // hold what a preset gave.
+  if (presetCtx.kind === "print") refreshSources();
 }
 
 // The paper and copies controls carry data-field, not data-opt: a click on
@@ -766,7 +769,7 @@ if ($("file")) {
   };
 }
 document.addEventListener("keydown", (e) => {
-  if (e.key === "o" && $("file") && !e.ctrlKey && !e.metaKey && !e.altKey && $("dialog").hidden &&
+  if (e.key === "o" && $("file") && !e.ctrlKey && !e.metaKey && !e.altKey && $("dialog").hidden && !presetOpen() &&
       !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
     $("file").click();
   }
@@ -1414,9 +1417,11 @@ if ($("viewer")) {
   });
 }
 
-// --- presets on the scan tab ---
-// The preset row fills the start form and the save row; it never starts a
-// scan. Every visit starts at "no preset": the pick is not kept anywhere, and
+// --- presets on the scan tab and the print row ---
+// One set of helpers serves both: presetCtx says which page this is, and holds
+// what differs (the fields, their urls, how a pick fills the page). A pick
+// never starts anything. On the Scan tab the preset row fills the start form
+// and the save row; on the print row it fills the printer and its options. Every visit starts at "no preset": the pick is not kept anywhere, and
 // a pick never changes what the page remembers of the destination and the
 // folder. A filled field shows where its value came from, in the .src span at
 // its row, for as long as it still holds the value the pick gave it. A pick
@@ -1528,16 +1533,83 @@ const presetWrite = {
   },
 };
 
-const readPresetForm = () => Object.fromEntries(presetKeys.map((k) => [k, presetRead[k]()]));
-const changedKeys = () => (presetValue ? presetKeys.filter((k) => !same(presetRead[k](), presetBase[k])) : []);
+// The print row's fields, as the row holds them in opts. A field the row has no
+// control for reads null, so it is neither compared nor saved.
+const printKeys = ["printer", "sides", "color", "quality", "paper", "copies", "hold"];
+const printRead = {
+  printer: () => opts.printer || null,
+  sides: () => opts.sides || null,
+  color: () => opts.color || null,
+  quality: () => (offer.quality ? opts.quality : null),
+  paper: () => (offer.paper ? opts.paper : null),
+  copies: () => String(opts.copies),
+  hold: () => String(opts.hold),
+};
+
+const scanPresets = {
+  kind: "scan",
+  slot: "scan-presets",
+  select: "scan-preset",
+  keys: presetKeys,
+  read: presetRead,
+  pickUrl: "/scan/preset",
+  saveUrl: "/presets/scan/save",
+  updateUrl: "/presets/scan/update",
+  query: () => ({ session: scanSession, scanner: $("scan-scanner")?.value ?? "" }),
+  ready: () => Boolean($("scan-preset-folders")),
+  saveButton: () => scanButton("preset"),
+  showSources: showScanSources,
+  fill: fillScan,
+  after: () => {
+    showSaveLabel();
+    showNewMark();
+    showScanPath();
+  },
+};
+const printPresets = {
+  kind: "print",
+  slot: "print-presets",
+  select: "print-preset",
+  keys: printKeys,
+  read: printRead,
+  pickUrl: "/print/preset",
+  saveUrl: "/presets/print/save",
+  updateUrl: "/presets/print/update",
+  query: () => ({ printer: opts.printer }),
+  ready: () => Boolean($("print-preset")),
+  saveButton: () => document.querySelector('[data-print="preset"]'),
+  showSources: showPrintSources,
+  fill: fillPrint,
+  after: () => {},
+  // The queue the values are for, so the server checks paper and quality
+  // against it.
+  extra: (form) => {
+    if (opts.printer) form.set("queue", opts.printer);
+  },
+};
+const presetCtx = $("print-presets") ? printPresets : scanPresets;
+
+const readPresetForm = () => Object.fromEntries(presetCtx.keys.map((k) => [k, presetCtx.read[k]()]));
+const changedKeys = () => (presetValue ? presetCtx.keys.filter((k) => !same(presetCtx.read[k](), presetBase[k])) : []);
 
 // refreshSources writes each source word beside its field, and takes it away
 // from a field that no longer holds what the pick gave it.
-function refreshSources() {
+const refreshSources = () => presetCtx.showSources();
+
+function showScanSources() {
   for (const el of document.querySelectorAll(".src[data-from]")) {
     const k = el.dataset.from;
     el.textContent = presetSrc[k] && same(presetRead[k]?.(), presetBase[k]) ? presetSrc[k] : "";
   }
+}
+
+// The print row has no room beside each control, so one line names the fields
+// that still hold what the preset gave.
+function showPrintSources() {
+  const el = $("print-src");
+  if (!el) return;
+  const kept = printKeys.filter((k) => presetSrc[k] && same(printRead[k](), presetBase[k]));
+  el.textContent = kept.length ? `from the preset: ${kept.join(", ")}` : "";
 }
 
 function presetNotes(texts, cls = "") {
@@ -1588,7 +1660,7 @@ async function formReady() {
 // loadPresets fetches the preset row, on opening the tab and after a save,
 // and keeps the pick when that preset is still there.
 async function loadPresets() {
-  const slot = $("scan-presets");
+  const slot = $(presetCtx.slot);
   if (!slot) return;
   const mine = ++presetListAsked;
   try {
@@ -1604,7 +1676,7 @@ async function loadPresets() {
     if (mine === presetListAsked) say("Could not reach skrá. Is it still running?", true);
     return;
   }
-  const select = $("scan-preset");
+  const select = $(presetCtx.select);
   if (!select) return;
   presetStamp = select.dataset.stamp ?? "";
   if (presetWant && [...select.options].some((o) => o.value === presetWant)) select.value = presetWant;
@@ -1616,6 +1688,7 @@ async function loadPresets() {
 }
 
 async function pickPreset(value) {
+  const c = presetCtx;
   const mine = ++presetAsked;
   presetWant = value;
   if (!value) {
@@ -1626,15 +1699,15 @@ async function pickPreset(value) {
   const back = () => {
     if (mine !== presetAsked) return;
     presetWant = presetValue;
-    if ($("scan-preset")) $("scan-preset").value = presetValue;
+    if ($(c.select)) $(c.select).value = presetValue;
   };
   const path = value.split(presetSep);
   const name = path[path.length - 1];
-  const q = new URLSearchParams({ session: scanSession, scanner: $("scan-scanner")?.value ?? "" });
+  const q = new URLSearchParams(c.query());
   for (const p of path) q.append("p", p);
   let ans;
   try {
-    const res = await fetch(`/scan/preset?${q}`, { cache: "no-store" });
+    const res = await fetch(`${c.pickUrl}?${q}`, { cache: "no-store" });
     const text = await res.text();
     if (mine !== presetAsked) return;
     if (!res.ok) {
@@ -1649,12 +1722,32 @@ async function pickPreset(value) {
     back();
     return;
   }
-  const fields = ans.fields ?? {};
   const notes = [...(ans.notes ?? [])];
 
+  // The page fills itself: false when a newer pick came meanwhile, null when
+  // it could not and has said so.
+  const src = await c.fill({ mine, fields: ans.fields ?? {}, notes, name });
+  if (src === false) return;
+  if (src === null) {
+    back();
+    return;
+  }
+  presetValue = value;
+  presetPath = path;
+  presetStamp = ans.stamp || presetStamp;
+  presetSrc = src;
+  presetBase = readPresetForm();
+  refreshSources();
+  presetNotes(notes);
+  c.after();
+}
+
+// fillScan fills the start form and the save row, switching to the scanner the
+// preset names first.
+async function fillScan({ mine, fields, notes, name }) {
   // The form of the scanner the preset names, or of the one that is picked.
   let ready = await formReady();
-  if (mine !== presetAsked) return;
+  if (mine !== presetAsked) return false;
   const select = $("scan-scanner");
   const want = shownJob() ? null : fields.scanner?.value;
   if (want && select && select.value !== want && [...select.options].some((o) => o.value === want)) {
@@ -1662,7 +1755,7 @@ async function pickPreset(value) {
     select.value = want;
     loadScanForm();
     ready = await formReady();
-    if (mine !== presetAsked) return;
+    if (mine !== presetAsked) return false;
     if (!ready) {
       // The form comes back with its defaults, so no earlier pick is in it.
       select.value = before;
@@ -1672,8 +1765,7 @@ async function pickPreset(value) {
   }
   if (!ready) {
     presetNotes(["The scanner gave no form, so the preset was not filled in. Pick it again when the scanner answers."], "need");
-    back();
-    return;
+    return null;
   }
 
   // The Paperless part, when the preset sends there, before anything is filled.
@@ -1681,7 +1773,7 @@ async function pickPreset(value) {
   if ($("scan-dest") && fields.destination) dest = fields.destination.value ?? presetDefault.destination();
   if ($("scan-dest") && dest === "paperless") {
     await loadPaperless();
-    if (mine !== presetAsked) return;
+    if (mine !== presetAsked) return false;
     if (!paperlessLists()) notes.push("The Paperless lists did not load, so type and correspondent stay empty.");
   }
   // With the lists there, type and correspondent are filled for a folder too:
@@ -1716,16 +1808,40 @@ async function pickPreset(value) {
     if (presetTitle && $("scan-title").value === presetTitle) $("scan-title").value = "";
     presetTitle = "";
   }
-  presetValue = value;
-  presetPath = path;
-  presetStamp = ans.stamp || presetStamp;
-  presetSrc = src;
-  presetBase = readPresetForm();
-  refreshSources();
-  presetNotes(notes);
-  showSaveLabel();
-  showNewMark();
-  showScanPath();
+  return src;
+}
+
+// fillPrint switches the print row to the queue the preset names, then sets
+// every field it has a value for; a field it leaves, or the queue does not
+// list, goes back to the queue's default. The values live in opts, so the row
+// redraws them from there whenever a printer switch or the event stream
+// redraws it.
+async function fillPrint({ fields, notes, name }) {
+  const printers = parseList($("opts")?.dataset.printers);
+  const src = {};
+  const want = fields.printer?.value;
+  if (want) {
+    if (printers.some((p) => p.name === want)) {
+      opts.printer = want;
+      src.printer = "own";
+    } else notes.push(`${name} names a printer that this page does not know yet. Reload the page.`);
+  }
+  const asked = {};
+  for (const key of printKeys) {
+    const f = fields[key];
+    if (!f || key === "printer") continue;
+    asked[key] = f.value;
+    if (key === "copies") opts.copies = f.value ?? "1";
+    else if (key === "hold") opts.hold = f.value === "true";
+    else opts[key] = f.value ?? ""; // renderOpts takes the queue's default for ""
+  }
+  renderOpts();
+  for (const [key, v] of Object.entries(asked)) {
+    if (v === null) continue;
+    if (String(opts[key]) === v) src[key] = "own";
+    else notes.push(`${name} asks for ${key} ${v}, which the row cannot show. The default stays.`);
+  }
+  return src;
 }
 
 // --- the save as preset panel ---
@@ -1757,6 +1873,7 @@ function presetPanelEdited() {
 function openPresetPanel() {
   const panel = $("preset-panel");
   if (!panel) return;
+  const c = presetCtx;
   const folders = $("scan-preset-folders");
   const select = $("preset-folder");
   select.replaceChildren(...[...(folders?.options ?? [])].map((o) => new Option(o.textContent, o.value)));
@@ -1764,14 +1881,14 @@ function openPresetPanel() {
   if (presetValue && [...select.options].some((o) => o.value === parent)) select.value = parent;
   $("preset-name").value = "";
   $("preset-keep-title").checked = false;
-  $("preset-title-row").hidden = !$("scan-title").value;
+  if (c.kind === "scan") $("preset-title-row").hidden = !$("scan-title").value;
   presetReplace = false;
   presetSaveLabel();
   const update = panel.querySelector('[data-preset="update"]');
   update.hidden = changedKeys().length === 0;
   update.textContent = `update "${presetPath[presetPath.length - 1] ?? ""}"`;
-  panel.querySelector('[data-preset="save"]').disabled = !folders;
-  presetPanelNote(folders ? "" : $("scan-presets")?.textContent.trim() || "The presets could not be read.", "need");
+  panel.querySelector('[data-preset="save"]').disabled = !c.ready();
+  presetPanelNote(c.ready() ? "" : $(c.slot)?.textContent.trim() || "The presets could not be read.", "need");
   presetBack = document.activeElement;
   panel.hidden = false;
   $("preset-name").focus();
@@ -1779,7 +1896,7 @@ function openPresetPanel() {
 
 function closePresetPanel() {
   $("preset-panel").hidden = true;
-  const target = presetBack?.isConnected ? presetBack : scanButton("preset");
+  const target = presetBack?.isConnected ? presetBack : presetCtx.saveButton();
   target?.focus?.();
   presetBack = null;
 }
@@ -1788,7 +1905,7 @@ function closePresetPanel() {
 function presetForm(keys) {
   const form = new URLSearchParams();
   for (const k of keys) {
-    const v = presetRead[k]();
+    const v = presetCtx.read[k]();
     if (v === null) continue;
     if (k === "source") {
       form.set("source", v === "Duplex" ? "Feeder" : v);
@@ -1796,6 +1913,7 @@ function presetForm(keys) {
     } else form.set(k, v);
   }
   form.set("stamp", presetStamp);
+  presetCtx.extra?.(form);
   return form;
 }
 
@@ -1805,17 +1923,17 @@ async function presetPanelAction(b) {
     closePresetPanel();
     return;
   }
-  let url = "/presets/scan/save";
+  let url = presetCtx.saveUrl;
   let form;
   if (what === "update") {
     const keys = changedKeys();
-    url = "/presets/scan/update";
+    url = presetCtx.updateUrl;
     form = presetForm(keys);
     for (const p of presetPath) form.append("p", p);
     if (keys.includes("title")) form.set("keep_title", "true");
   } else {
     const keep = $("preset-keep-title").checked && !$("preset-title-row").hidden;
-    form = presetForm(presetKeys.filter((k) => k !== "title" || keep));
+    form = presetForm(presetCtx.keys.filter((k) => k !== "title" || keep));
     for (const p of $("preset-folder").value ? $("preset-folder").value.split(presetSep) : []) form.append("p", p);
     form.set("name", $("preset-name").value);
     if (keep) form.set("keep_title", "true");
@@ -1848,7 +1966,7 @@ async function presetPanelAction(b) {
   } catch (err) {
     presetPanelNote("Could not reach skrá. Is it still running?", "bad");
   } finally {
-    for (const x of buttons) x.disabled = x.dataset.preset === "save" && !$("scan-preset-folders");
+    for (const x of buttons) x.disabled = x.dataset.preset === "save" && !presetCtx.ready();
   }
 }
 
@@ -1906,8 +2024,11 @@ document.addEventListener("click", (e) => {
   else if (act === "continue") continueScan(b);
   else if (act === "preset") openPresetPanel();
 });
+document.addEventListener("click", (e) => {
+  if (e.target.closest('button[data-print="preset"]')) openPresetPanel();
+});
 document.addEventListener("change", (e) => {
-  if (e.target.id === "scan-preset") {
+  if (e.target.id === presetCtx.select) {
     pickPreset(e.target.value);
     return;
   }
@@ -1929,7 +2050,7 @@ document.addEventListener("keydown", (e) => {
   if (e.target.id === "scan-title" && e.key === "Enter" && !scanButton("save").disabled) saveScan(scanButton("save"));
 });
 if ($("scan-scanners")) loadScanners();
-if ($("scan-presets")) loadPresets();
+if ($(presetCtx.slot)) loadPresets();
 
 // --- the Settings tab ---
 // Each part's tree is a fragment from the server. The script folds the
