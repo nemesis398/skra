@@ -1981,6 +1981,7 @@ function editNote(text, cls = "") {
 
 async function openEdit(row) {
   closeEdit();
+  closeAct();
   const q = new URLSearchParams({ t: row.closest(".ptable").dataset.tree });
   for (const p of JSON.parse(row.dataset.p)) q.append("p", p);
   let res, text;
@@ -2065,8 +2066,38 @@ function closeNew(focusBack = false) {
   const panel = $("settings-new");
   if (!panel) return;
   const slot = $(panel.dataset.slot);
+  const opener = panel.dataset.opener;
   panel.remove();
-  if (focusBack) slot?.querySelector('[data-act^="new-"]')?.focus();
+  if (focusBack) slot?.querySelector(`[data-act="${opener}"]`)?.focus();
+}
+
+// mk makes an element with a class and a text; the text is never HTML.
+function mk(tag, cls = "", text = "") {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text) el.textContent = text;
+  return el;
+}
+
+// labelled puts a field into a row with its label, as in the edit panel.
+function labelled(text, field) {
+  const row = mk("div", "frow");
+  const label = mk("label", "k", text);
+  label.htmlFor = field.id;
+  row.append(label, field);
+  return row;
+}
+
+// folderOptions lists the top of a tree and its folders as options, indented
+// by depth. Those at or below skip, a path, are left out.
+function folderOptions(table, skip = null) {
+  const out = [new Option(table.dataset.tree, "[]")];
+  for (const row of table.querySelectorAll('.prow[data-folder="true"]')) {
+    const path = rowPath(row);
+    if (skip && sameJson(path.slice(0, skip.length), skip)) continue;
+    out.push(new Option("\u00a0\u00a0".repeat(path.length - 1) + row.dataset.name, row.dataset.p));
+  }
+  return out;
 }
 
 function openNew(btn) {
@@ -2075,10 +2106,12 @@ function openNew(btn) {
   const folder = btn.dataset.act === "new-folder";
   closeNew();
   closeEdit();
+  closeAct();
   const panel = document.createElement("div");
   panel.className = "panel pnew";
   panel.id = "settings-new";
   panel.dataset.slot = slot.id;
+  panel.dataset.opener = btn.dataset.act;
   panel.dataset.folder = String(folder);
   const title = document.createElement("h3");
   title.textContent = folder ? "New folder" : "New preset";
@@ -2089,26 +2122,9 @@ function openNew(btn) {
   name.maxLength = 100;
   name.autocomplete = "off";
   name.spellcheck = false;
-  const where = document.createElement("select");
-  where.className = "f";
+  const where = mk("select", "f");
   where.id = "pnew-in";
-  where.append(new Option(table.dataset.tree, "[]"));
-  for (const row of table.querySelectorAll('.prow[data-folder="true"]')) {
-    if (row.dataset.p === "[]") continue;
-    const depth = JSON.parse(row.dataset.p).length - 1;
-    where.append(new Option("  ".repeat(depth) + row.dataset.name, row.dataset.p));
-  }
-  // labelled puts a field into a row with its label, as in the edit panel.
-  const labelled = (text, field) => {
-    const row = document.createElement("div");
-    row.className = "frow";
-    const label = document.createElement("label");
-    label.className = "k";
-    label.htmlFor = field.id;
-    label.textContent = text;
-    row.append(label, field);
-    return row;
-  };
+  where.append(...folderOptions(table));
   const whereRow = labelled("in", where);
   whereRow.hidden = where.hidden = slot.dataset.tree === "print";
   const note = document.createElement("div");
@@ -2136,6 +2152,7 @@ function openNew(btn) {
 async function addNew() {
   const panel = $("settings-new");
   if (!panel) return;
+  if (panel.dataset.import === "true") return addImport();
   const slot = $(panel.dataset.slot);
   const table = slot.querySelector(".ptable");
   const note = $("pnew-note");
@@ -2166,6 +2183,475 @@ async function addNew() {
   }
 }
 
+// --- rename, move, duplicate, delete and export ---
+// The actions of a row sit behind its "more" button, in a panel under the
+// row. What each one does, and what it refuses, is the server's to say; the
+// panel posts the stamp of the tree it was opened from, or, for a move, the
+// one of the list of changes it showed.
+const rowPath = (row) => JSON.parse(row.dataset.p);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const rowAt = (tree, path) => [...$(`settings-${tree}`).querySelectorAll(".prow")].find((r) => sameJson(rowPath(r), path));
+const actNote = (text, cls = "") => {
+  const el = $("act-note");
+  if (!el) return;
+  el.textContent = text;
+  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
+  el.hidden = !text;
+};
+let actAsked = 0; // the newest question of the move list; an older answer is dropped
+
+// visibleRow finds the row of a path, or the nearest folder above it that is
+// shown, so that the focus has somewhere to go when a folder is folded.
+function visibleRow(tree, path) {
+  for (let p = path; p.length; p = p.slice(0, -1)) {
+    const row = rowAt(tree, p);
+    if (row && !row.hidden) return row;
+  }
+  return null;
+}
+
+function focusRow(tree, path) {
+  const row = visibleRow(tree, path);
+  const btn = row?.querySelector('[data-act="more"]') ?? row?.querySelector("button");
+  (btn ?? $(`settings-${tree}`)?.querySelector('[data-act^="new-"]'))?.focus();
+}
+
+// neighbour is the path of the row to focus when this one goes: the next row
+// that is not inside it, else the one before.
+function neighbour(row) {
+  const mine = rowPath(row);
+  const rows = [...row.closest(".ptable").querySelectorAll(".prow")].filter((r) => !r.hidden);
+  const i = rows.indexOf(row);
+  const inside = (r) => rowPath(r).length > mine.length && sameJson(rowPath(r).slice(0, mine.length), mine);
+  const next = rows.slice(i + 1).find((r) => !inside(r));
+  return rowPath(next ?? rows[i - 1] ?? row);
+}
+
+function closeAct(focusBack = false) {
+  actAsked++;
+  const panel = $("settings-act");
+  if (!panel) return;
+  const row = panel.previousElementSibling;
+  panel.remove();
+  row?.classList.remove("editing");
+  const more = row?.querySelector('[data-act="more"]');
+  more?.setAttribute("aria-expanded", "false");
+  if (focusBack) more?.focus();
+}
+
+function openAct(row, kind = "") {
+  closeEdit();
+  closeAct();
+  const table = row.closest(".ptable");
+  const tree = table.dataset.tree;
+  const folder = row.dataset.folder === "true";
+  const readonly = table.dataset.readonly === "true";
+  const panel = mk("div", "panel pnew");
+  panel.id = "settings-act";
+  panel.dataset.tree = tree;
+  panel.dataset.p = row.dataset.p;
+  const title = mk("h3", "", row.dataset.name);
+  title.append(mk("span", "", folder ? "folder" : `${tree} preset`));
+  const group = mk("div", "seg");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Actions");
+  const can = {
+    rename: !readonly,
+    move: !readonly && tree === "scan",
+    duplicate: !readonly,
+    export: !folder,
+    delete: !readonly,
+  };
+  for (const [what, ok] of Object.entries(can)) {
+    if (!ok) continue;
+    const b = mk("button", "", what);
+    b.type = "button";
+    b.dataset.do = what;
+    b.setAttribute("aria-pressed", "false");
+    group.append(b);
+  }
+  const body = mk("div");
+  body.id = "act-body";
+  const note = mk("div", "scanmsg");
+  note.id = "act-note";
+  note.hidden = true;
+  const close = mk("button", "btn", "close");
+  close.type = "button";
+  close.dataset.do = "close";
+  const go = mk("button", "btn");
+  go.type = "button";
+  go.id = "act-go";
+  go.dataset.do = "go";
+  go.hidden = true;
+  const bar = mk("div", "row");
+  bar.append(close, go);
+  panel.append(title, group, body, note, bar);
+  row.after(panel);
+  row.classList.add("editing");
+  row.querySelector('[data-act="more"]')?.setAttribute("aria-expanded", "true");
+  if (["rename", "move", "duplicate"].includes(kind) && can[kind]) showAct(kind);
+  else group.querySelector("button")?.focus();
+  panel.scrollIntoView?.({ block: "nearest" });
+}
+
+// showAct draws the form of one action in the open panel.
+function showAct(kind) {
+  const panel = $("settings-act");
+  if (!panel) return;
+  actAsked++;
+  const row = panel.previousElementSibling;
+  const table = row.closest(".ptable");
+  const folder = row.dataset.folder === "true";
+  panel.dataset.kind = kind;
+  for (const b of panel.querySelectorAll(".seg [data-do]")) {
+    const on = b.dataset.do === kind;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  }
+  const body = $("act-body");
+  const go = $("act-go");
+  body.replaceChildren();
+  actNote("");
+  go.hidden = false;
+  go.disabled = false;
+  delete go.dataset.stamp;
+  const nameField = (value) => {
+    const f = mk("input", "f");
+    f.type = "text";
+    f.id = "act-name";
+    f.maxLength = 100;
+    f.autocomplete = "off";
+    f.spellcheck = false;
+    f.value = value;
+    return f;
+  };
+  let first;
+  if (kind === "rename") {
+    first = nameField(row.dataset.name);
+    body.append(labelled("new name", first));
+    go.replaceChildren(mk("i", "", "\u{F0193}"), "rename");
+  } else if (kind === "move") {
+    first = mk("select", "f");
+    first.id = "act-to";
+    const ask = new Option("pick a folder", "", true, true);
+    ask.disabled = true;
+    first.append(ask, ...folderOptions(table, folder ? rowPath(row) : null));
+    first.onchange = previewMove;
+    const preview = mk("div");
+    preview.id = "act-preview";
+    body.append(labelled("into", first), preview);
+    go.replaceChildren(mk("i", "", "\u{F0193}"), "move");
+    go.disabled = true;
+  } else if (kind === "duplicate") {
+    first = nameField([...`${row.dataset.name} copy`].slice(0, 100).join(""));
+    const to = mk("select", "f");
+    to.id = "act-to";
+    to.append(...folderOptions(table));
+    to.value = row.dataset.in;
+    const where = labelled("into", to);
+    where.hidden = table.dataset.tree === "print";
+    body.append(labelled("name of the copy", first), where);
+    go.replaceChildren(mk("i", "", "\u{F0193}"), "copy");
+  }
+  first?.focus();
+  if (first?.select) first.select();
+}
+
+// previewMove asks the server what the move would change and shows it above
+// the button that moves. Picking another folder asks again; an answer that is
+// not for the newest pick is dropped.
+async function previewMove() {
+  const panel = $("settings-act");
+  const to = $("act-to");
+  const go = $("act-go");
+  const box = $("act-preview");
+  if (!panel || !to || !go || !box) return;
+  go.disabled = true;
+  delete go.dataset.stamp;
+  actNote("");
+  const mine = ++actAsked;
+  box.replaceChildren(mk("span", "wait", "looking at what changes"));
+  const q = new URLSearchParams({ t: panel.dataset.tree, to: to.value });
+  for (const p of JSON.parse(panel.dataset.p)) q.append("p", p);
+  const shown = (text, cls) => box.replaceChildren(mk("div", cls ? `scanmsg ${cls}` : "scanmsg", text));
+  try {
+    const res = await fetch(`/settings/presets/move?${q}`, { cache: "no-store" });
+    const text = (await res.text()).trim();
+    if (mine !== actAsked) return;
+    if (!res.ok) {
+      shown(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return;
+    }
+    box.innerHTML = text;
+    const info = box.querySelector(".pmove");
+    if (info && info.dataset.same !== "true") {
+      go.dataset.stamp = info.dataset.stamp;
+      go.disabled = false;
+    }
+  } catch (err) {
+    if (mine === actAsked) shown("Could not reach skrá. Is it still running?", "bad");
+  }
+}
+
+function actClick(b) {
+  const panel = $("settings-act");
+  const row = panel?.previousElementSibling;
+  if (!row) return;
+  const what = b.dataset.do;
+  if (what === "close") closeAct(true);
+  else if (what === "go") actGo();
+  else if (what === "delete") askDelete(row);
+  else if (what === "export") exportRow(row);
+  else showAct(what);
+}
+
+// actGo posts the form of the open action.
+async function actGo() {
+  const panel = $("settings-act");
+  const go = $("act-go");
+  if (!panel || !go || go.disabled) return;
+  const row = panel.previousElementSibling;
+  const tree = panel.dataset.tree;
+  const path = rowPath(row);
+  const kind = panel.dataset.kind;
+  const form = new URLSearchParams({ t: tree, stamp: row.closest(".ptable").dataset.stamp });
+  for (const p of path) form.append("p", p);
+  let after;
+  if (kind === "rename") {
+    const name = $("act-name").value;
+    form.set("name", name);
+    after = [...path.slice(0, -1), name];
+  } else if (kind === "move") {
+    form.set("to", $("act-to").value);
+    form.set("stamp", go.dataset.stamp ?? form.get("stamp"));
+    after = [...JSON.parse($("act-to").value), path.at(-1)];
+  } else if (kind === "duplicate") {
+    const name = $("act-name").value;
+    form.set("name", name);
+    form.set("to", $("act-to").value);
+    after = [...JSON.parse($("act-to").value), name];
+  } else return;
+  await actPost(`/settings/presets/${kind}`, form, after);
+}
+
+// actPost sends one action of the open panel. When it worked the tree is
+// drawn again and the focus goes to the row it names. When the file changed,
+// or the entry is gone, the tree is drawn again and the panel opens again on
+// the new tree, with the answer and what was typed.
+async function actPost(url, form, after) {
+  const panel = $("settings-act");
+  if (!panel) return;
+  const tree = panel.dataset.tree;
+  const path = JSON.parse(panel.dataset.p);
+  const kind = panel.dataset.kind;
+  const typed = { name: $("act-name")?.value, to: $("act-to")?.value };
+  const buttons = [...panel.querySelectorAll("button")];
+  const off = buttons.filter((x) => x.disabled);
+  for (const x of buttons) x.disabled = true;
+  try {
+    const res = await post(url, form);
+    const text = (await res.text()).trim() || `skrá answered ${res.status}.`;
+    const cls = res.headers.get("X-Skra-Class") ?? "bad";
+    if (res.ok) {
+      closeAct();
+      say(text);
+      await loadTrees();
+      focusRow(tree, after);
+      return;
+    }
+    if (res.status === 409 || res.status === 404) {
+      await loadTrees();
+      const row = rowAt(tree, path);
+      if (!row) {
+        say(text, true);
+        focusRow(tree, path);
+        return;
+      }
+      openAct(row, kind);
+      if ($("act-name") && typed.name !== undefined) $("act-name").value = typed.name;
+      if ($("act-to") && typed.to) {
+        $("act-to").value = typed.to;
+        if (kind === "move") await previewMove();
+      }
+      actNote(text, cls);
+      return;
+    }
+    actNote(text, cls);
+  } catch (err) {
+    actNote("Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    for (const x of buttons) if (x.isConnected) x.disabled = off.includes(x);
+  }
+}
+
+// askDelete names what goes, with the counts the server put on a folder's
+// row, and deletes after a yes.
+async function askDelete(row) {
+  const name = row.dataset.name;
+  const goes = row.dataset.goes ?? "";
+  let text;
+  if (row.dataset.folder !== "true") {
+    text = `The preset "${name}" is deleted for good. Export it first if you want to keep a copy.`;
+  } else if (goes) {
+    text = `The folder "${name}" is deleted for good, with ${goes} in it. Export a preset first if you want to keep a copy.`;
+  } else {
+    text = `The empty folder "${name}" is deleted for good.`;
+  }
+  const yes = await confirmBox(`Delete "${name}"?`, text, "delete", "keep", null, undefined, "\u{F01B4}");
+  if (!yes || !$("settings-act")) return;
+  $("settings-act").dataset.kind = ""; // a stale answer reopens the actions, not a form
+  const form = new URLSearchParams({ t: row.closest(".ptable").dataset.tree, stamp: row.closest(".ptable").dataset.stamp });
+  for (const p of rowPath(row)) form.append("p", p);
+  await actPost("/settings/presets/delete", form, neighbour(row));
+}
+
+// exportRow fetches the preset and hands it to the browser as a download, so
+// that a refusal is shown in the footer and not as a page of its own.
+async function exportRow(row) {
+  const tree = row.closest(".ptable").dataset.tree;
+  const q = new URLSearchParams({ t: tree });
+  for (const p of rowPath(row)) q.append("p", p);
+  let res;
+  try {
+    res = await fetch(`/settings/presets/export?${q}`, { cache: "no-store" });
+    if (!res.ok) {
+      say((await res.text()).trim() || `skrá answered ${res.status}.`, true);
+      return;
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const a = mk("a");
+    a.href = url;
+    a.download = `${row.dataset.name}.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+    return;
+  }
+  say(`Exported "${row.dataset.name}".`);
+  closeAct(true);
+}
+
+// --- importing a preset ---
+
+function openImport(btn) {
+  const slot = btn.closest(".ptree");
+  const table = slot.querySelector(".ptable");
+  closeNew();
+  closeEdit();
+  closeAct();
+  const panel = mk("div", "panel pnew");
+  panel.id = "settings-new";
+  panel.dataset.slot = slot.id;
+  panel.dataset.opener = btn.dataset.act;
+  panel.dataset.import = "true";
+  const title = mk("h3", "", "Import a preset");
+  title.append(mk("span", "", "pick a file or drop it here"));
+  const file = mk("input", "f");
+  file.type = "file";
+  file.id = "pnew-file";
+  file.accept = ".json,application/json";
+  const name = mk("input", "f");
+  name.type = "text";
+  name.id = "pnew-name";
+  name.maxLength = 100;
+  name.autocomplete = "off";
+  name.spellcheck = false;
+  name.placeholder = "the file's name";
+  const where = mk("select", "f");
+  where.id = "pnew-in";
+  where.append(...folderOptions(table));
+  const whereRow = labelled("in", where);
+  whereRow.hidden = where.hidden = slot.dataset.tree === "print";
+  const note = mk("div", "scanmsg");
+  note.id = "pnew-note";
+  note.hidden = true;
+  const cancel = mk("button", "btn", "cancel");
+  cancel.type = "button";
+  cancel.dataset.pnew = "cancel";
+  const add = mk("button", "btn", "import");
+  add.type = "button";
+  add.dataset.pnew = "add";
+  const row = mk("div", "row");
+  row.append(cancel, add);
+  panel.append(title, labelled("file", file), labelled("name", name), whereRow, note, row);
+  // A new pick, name or folder is a new question: the replace asked for is off.
+  const reset = () => {
+    delete panel.dataset.replace;
+    add.textContent = "import";
+  };
+  file.addEventListener("change", () => {
+    reset();
+    const picked = file.files[0];
+    name.placeholder = picked ? picked.name.replace(/\.json$/i, "") : "the file's name";
+  });
+  name.addEventListener("input", reset);
+  where.addEventListener("change", reset);
+  panel.addEventListener("dragover", (e) => e.preventDefault());
+  panel.addEventListener("drop", (e) => {
+    e.preventDefault();
+    if (!e.dataTransfer?.files?.length) return;
+    file.files = e.dataTransfer.files;
+    file.dispatchEvent(new Event("change"));
+  });
+  slot.querySelector(".phead").after(panel);
+  file.focus();
+}
+
+async function addImport() {
+  const panel = $("settings-new");
+  if (!panel) return;
+  const slot = $(panel.dataset.slot);
+  const table = slot.querySelector(".ptable");
+  const note = $("pnew-note");
+  const show = (text, cls) => {
+    note.textContent = text;
+    note.className = `scanmsg ${cls}`;
+    note.hidden = false;
+  };
+  const file = $("pnew-file").files[0];
+  if (!file) {
+    show("Pick a file to import.", "need");
+    return;
+  }
+  const form = new FormData();
+  form.set("t", slot.dataset.tree);
+  form.set("stamp", table?.dataset.stamp ?? "");
+  if ($("pnew-name").value) form.set("name", $("pnew-name").value);
+  const folder = $("pnew-in").hidden ? [] : JSON.parse($("pnew-in").value);
+  for (const p of folder) form.append("p", p);
+  if (panel.dataset.replace === "true") form.set("replace", "true");
+  form.set("file", file, file.name);
+  const buttons = [...panel.querySelectorAll("button")];
+  for (const x of buttons) x.disabled = true;
+  try {
+    const res = await post("/settings/presets/import", form);
+    const text = (await res.text()).trim() || `skrá answered ${res.status}.`;
+    if (res.ok) {
+      const name = decodeURIComponent(res.headers.get("X-Skra-Name") ?? "");
+      closeNew();
+      say(text);
+      await loadTrees();
+      focusRow(slot.dataset.tree, [...folder, name]);
+      return;
+    }
+    if (res.status === 409 && res.headers.get("X-Skra-Ask") === "replace") {
+      panel.dataset.replace = "true";
+      buttons.find((x) => x.dataset.pnew === "add").textContent = "replace";
+      show(text, "need");
+      return;
+    }
+    show(text, res.headers.get("X-Skra-Class") ?? "bad");
+    if (res.status === 409) loadTrees(); // take the file's new stamp
+  } catch (err) {
+    show("Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    for (const x of buttons) x.disabled = false;
+  }
+}
+
 document.addEventListener("click", (e) => {
   const mode = e.target.closest("#preset-edit [data-mode]");
   if (mode) {
@@ -2188,6 +2674,11 @@ document.addEventListener("click", (e) => {
     else closeNew(true);
     return;
   }
+  const act = e.target.closest("#settings-act [data-do]");
+  if (act) {
+    actClick(act);
+    return;
+  }
   const b = e.target.closest("#settings-presets button[data-act]");
   if (!b) return;
   const row = b.closest(".prow");
@@ -2196,9 +2687,13 @@ document.addEventListener("click", (e) => {
     foldRows(row.closest(".ptable"));
     saveFolds();
   } else if (b.dataset.act === "edit" && row) {
-    if (row.classList.contains("editing")) closeEdit(true);
+    if (row.nextElementSibling?.id === "preset-edit") closeEdit(true);
     else openEdit(row);
-  } else if (b.dataset.act.startsWith("new-")) openNew(b);
+  } else if (b.dataset.act === "more" && row) {
+    if (row.nextElementSibling?.id === "settings-act") closeAct(true);
+    else openAct(row);
+  } else if (b.dataset.act === "import") openImport(b);
+  else if (b.dataset.act.startsWith("new-")) openNew(b);
 });
 const touchEdit = (e) => {
   const r = e.target.closest("#preset-edit .frow[data-key]");
@@ -2214,6 +2709,14 @@ document.addEventListener("keydown", (e) => {
     } else if (e.key === "Enter" && e.target.matches("input")) {
       e.preventDefault();
       saveEdit();
+    }
+  } else if (e.target.closest?.("#settings-act")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeAct(true);
+    } else if (e.key === "Enter" && e.target.matches("input") && !$("act-go")?.disabled) {
+      e.preventDefault();
+      actGo();
     }
   } else if (e.target.closest?.("#settings-new")) {
     if (e.key === "Escape") {

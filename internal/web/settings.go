@@ -903,10 +903,12 @@ func readImport(w http.ResponseWriter, r *http.Request) (form url.Values, data [
 		}
 		if part.FormName() == "file" {
 			filename = part.FileName()
-			haveFile = true
 			if data, err = io.ReadAll(io.LimitReader(part, importMax+1)); err != nil {
 				return nil, nil, "", bad(err)
 			}
+			// A browser sends an empty part with no file name for a field
+			// nothing was picked in.
+			haveFile = filename != "" || len(data) > 0
 			continue
 		}
 		b, err := io.ReadAll(io.LimitReader(part, importFieldMax+1))
@@ -980,5 +982,7 @@ func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r, "preset.import", target.String(), detail, nil)
+	// The page has no other way to know the name a file without one was given.
+	w.Header().Set("X-Skra-Name", url.PathEscape(name))
 	reply(w, http.StatusOK, fmt.Sprintf("Imported the preset %q.", name))
 }

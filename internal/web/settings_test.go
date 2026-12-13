@@ -794,6 +794,9 @@ func TestImportRoundTrip(t *testing.T) {
 	if !maps.Equal(want, got) {
 		t.Errorf("the import means something else:\n got %v\nwant %v", got, want)
 	}
+	if got := rec.Header().Get("X-Skra-Name"); got != "IKK%20copy" {
+		t.Errorf("X-Skra-Name = %q", got)
+	}
 	if ev := lastEvent(t, rig.s); ev.Action != "preset.import" || ev.Target != "scan ▸ IKK copy" || !ev.OK {
 		t.Errorf("event = %+v", ev)
 	}
@@ -804,6 +807,9 @@ func TestImportRoundTrip(t *testing.T) {
 	}
 	if got := ownValues(t, path, "Glass", "Aus Datei"); string(got["future"]) != "1" || string(got["color"]) != `"gray"` {
 		t.Errorf("imported values: %v", got)
+	}
+	if got := rec.Header().Get("X-Skra-Name"); got != "Aus%20Datei" {
+		t.Errorf("X-Skra-Name = %q", got)
 	}
 	// Print takes it too.
 	f := url.Values{"t": {"print"}, "stamp": {fileStamp(t, path)}}
@@ -830,6 +836,7 @@ func TestImportRefusals(t *testing.T) {
 		"not json":      {setForm(t, path, "name", "A"), "a.json", []byte(`{"a":`), 400, "not valid at line"},
 		"wrong type":    {setForm(t, path, "name", "A"), "a.json", []byte(`{"resolution": "x"}`), 400, "resolution"},
 		"taken folder":  {setForm(t, path, "name", "glass"), "a.json", []byte(`{}`), 409, "already in this folder"},
+		"empty pick":    {setForm(t, path, "name", "A"), "", nil, 400, "Pick a file"},
 		"no file":       {setForm(t, path, "name", "A"), "-", nil, 400, "Pick a file"},
 		"bad name":      {setForm(t, path, "name", "a▸b"), "a.json", []byte(`{}`), 400, "separates folders"},
 		"no name":       {setForm(t, path), ".json", []byte(`{}`), 400, "name is empty"},
