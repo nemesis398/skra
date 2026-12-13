@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -38,6 +41,13 @@ func (s *Server) settingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /settings/presets/edit", s.settingsEdit)
 	mux.HandleFunc("POST /settings/presets/set", s.settingsSet)
 	mux.HandleFunc("POST /settings/presets/new", s.settingsNew)
+	mux.HandleFunc("POST /settings/presets/rename", s.settingsRename)
+	mux.HandleFunc("GET /settings/presets/move", s.settingsMovePreview)
+	mux.HandleFunc("POST /settings/presets/move", s.settingsMove)
+	mux.HandleFunc("POST /settings/presets/duplicate", s.settingsDuplicate)
+	mux.HandleFunc("POST /settings/presets/delete", s.settingsDelete)
+	mux.HandleFunc("GET /settings/presets/export", s.settingsExport)
+	mux.HandleFunc("POST /settings/presets/import", s.settingsImport)
 }
 
 // treeOf reads the tree a request is about.
@@ -86,6 +96,7 @@ type settingsRow struct {
 	Facts   string
 	Problem string
 	Note    string
+	Goes    string // what a delete takes with a folder, "3 presets and 1 folder"
 }
 
 type settingsTreeView struct {
@@ -155,7 +166,9 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 	v := settingsTreeView{Tree: tree.String(), Stamp: stamp.String(), Problem: sentence}
 	if sentence == "" {
 		v.ReadOnly = s.notWritable()
-		for _, e := range f.Entries(tree) {
+		entries := f.Entries(tree)
+		below := countBelow(entries)
+		for _, e := range entries {
 			row := settingsRow{Folder: e.Folder, Problem: e.Problem, Note: strings.Join(e.Warnings, "; ")}
 			n := len(e.Ref.Path)
 			if n == 0 {
@@ -170,6 +183,9 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 				row.Parent = jsonPath(e.Ref.Path[:n-1])
 			}
 			row.Path = jsonPath(e.Ref.Path)
+			if e.Folder {
+				row.Goes = goesText(below[row.Path][0], below[row.Path][1])
+			}
 			if e.Problem != "" {
 				row.Problem += " Fix it in presets.json."
 			} else if rs, err := f.Resolve(e.Ref); err == nil {
@@ -179,6 +195,38 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.fragment(w, "presetTree", v, renderFailedText)
+}
+
+// countBelow counts, per folder, the presets and the folders below it, which
+// is what a delete of the folder takes with it. The key is the folder's path
+// as jsonPath writes it.
+func countBelow(entries []presets.Entry) map[string][2]int {
+	out := map[string][2]int{}
+	for _, e := range entries {
+		for i := 1; i < len(e.Ref.Path); i++ {
+			k := jsonPath(e.Ref.Path[:i])
+			c := out[k]
+			if e.Folder {
+				c[1]++
+			} else {
+				c[0]++
+			}
+			out[k] = c
+		}
+	}
+	return out
+}
+
+// goesText names what a delete takes with a folder, empty when it is empty.
+func goesText(presetCount, folderCount int) string {
+	var parts []string
+	if presetCount > 0 {
+		parts = append(parts, plural(presetCount, "preset", "presets"))
+	}
+	if folderCount > 0 {
+		parts = append(parts, plural(folderCount, "folder", "folders"))
+	}
+	return strings.Join(parts, " and ")
 }
 
 // --- the edit panel ---
@@ -538,4 +586,399 @@ func (s *Server) settingsNew(w http.ResponseWriter, r *http.Request) {
 		kind = "folder"
 	}
 	reply(w, http.StatusOK, fmt.Sprintf("Added the %s %q.", kind, name))
+}
+
+// --- rename, move, duplicate, delete ---
+
+const (
+	toAskText       = "Pick the folder it goes to."
+	onlyPresetText  = "Only a preset can be exported. Pick a preset."
+	alreadyHereText = "It is already in that folder."
+	pickFileText    = "Pick a file to import."
+	formUploadText  = "Send the file as a form upload."
+	importMax       = 64 << 10
+	importFieldMax  = 4 << 10
+	importBodyMax   = importMax + 16<<10
+)
+
+// toRef reads the folder an action goes to: a JSON list of names, empty for
+// the top of the tree.
+func toRef(t presets.Tree, raw string) (presets.Ref, bool) {
+	var path []string
+	if raw == "" || json.Unmarshal([]byte(raw), &path) != nil {
+		return presets.Ref{}, false
+	}
+	return presets.Ref{Tree: t, Path: path}, true
+}
+
+// folderGone turns a missing entry into the sentence for the folder it was
+// to go into, when that is what is missing.
+func folderGone(file *presets.File, to presets.Ref, err error) error {
+	if errors.Is(err, presets.ErrNoEntry) && to.Tree == presets.Scan {
+		if _, rerr := file.Resolve(to); errors.Is(rerr, presets.ErrNoEntry) {
+			return refuse(http.StatusNotFound, goneFolderText)
+		}
+	}
+	return err
+}
+
+// settingsApply runs one edit with the stamp the form carries. It answers
+// when the edit is refused, recording a write that went wrong, and says
+// whether it was done; the caller records and answers the success.
+func (s *Server) settingsApply(w http.ResponseWriter, r *http.Request, f url.Values, action string, target presets.Ref, detail string, edit func(*presets.File) error) bool {
+	_, refusal := s.editPresets(f.Get("stamp"), edit)
+	if refusal == nil {
+		return true
+	}
+	if refusal.Failed {
+		s.record(r, action, target.String(), detail, refusal)
+	}
+	replyRefusal(w, refusal)
+	return false
+}
+
+// settingsEntry is settingsWrite for an action on an entry: it also refuses
+// the top of a tree, which has no name to act on.
+func (s *Server) settingsEntry(w http.ResponseWriter, r *http.Request) (url.Values, presets.Ref, bool) {
+	f, ref, ok := s.settingsWrite(w, r)
+	if ok && len(ref.Path) == 0 {
+		reply(w, http.StatusNotFound, noPresetText)
+		return nil, presets.Ref{}, false
+	}
+	return f, ref, ok
+}
+
+func (s *Server) settingsRename(w http.ResponseWriter, r *http.Request) {
+	f, ref, ok := s.settingsEntry(w, r)
+	if !ok {
+		return
+	}
+	name := f.Get("name")
+	if name == targetName(ref.Path) {
+		reply(w, http.StatusBadRequest, nothingToSaveTxt)
+		return
+	}
+	detail := fmt.Sprintf("to %q", name)
+	if !s.settingsApply(w, r, f, "preset.rename", ref, detail, func(file *presets.File) error {
+		return file.Rename(ref, name)
+	}) {
+		return
+	}
+	s.record(r, "preset.rename", ref.String(), detail, nil)
+	reply(w, http.StatusOK, fmt.Sprintf("Renamed %q to %q.", targetName(ref.Path), name))
+}
+
+type moveRow struct{ Label, From, To string }
+
+type moveView struct {
+	Stamp   string
+	Summary string
+	Same    bool
+	Rows    []moveRow
+}
+
+// moveValue is one end of a change in words.
+func moveValue(raw json.RawMessage) string {
+	if raw == nil {
+		return shownDefault
+	}
+	return valueText(raw)
+}
+
+func (s *Server) settingsMovePreview(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	q := r.URL.Query()
+	tree, ok := treeOf(q.Get("t"))
+	if !ok {
+		reply(w, http.StatusBadRequest, treeAskText)
+		return
+	}
+	path := q["p"]
+	if len(path) == 0 {
+		reply(w, http.StatusNotFound, noPresetText)
+		return
+	}
+	to, ok := toRef(tree, q.Get("to"))
+	if !ok {
+		reply(w, http.StatusBadRequest, toAskText)
+		return
+	}
+	file, stamp, sentence := s.readPresets()
+	if sentence != "" {
+		reply(w, http.StatusConflict, sentence)
+		return
+	}
+	ref := presets.Ref{Tree: tree, Path: path}
+	v := moveView{Stamp: stamp.String()}
+	var err error
+	switch {
+	case slices.Equal(path[:len(path)-1], to.Path) && tree == presets.Scan:
+		v.Same = true
+		v.Summary = alreadyHereText
+	case tree == presets.Scan && !isPreset(file, path):
+		var refs []presets.Ref
+		if refs, err = file.FolderMoveChanges(ref, to); err == nil {
+			switch len(refs) {
+			case 0:
+				v.Summary = "No preset below it changes values."
+			case 1:
+				v.Summary = "1 preset below it changes values."
+			default:
+				v.Summary = fmt.Sprintf("%d presets below it change values.", len(refs))
+			}
+		}
+	default:
+		var list []presets.Change
+		if list, err = file.MoveChanges(ref, to); err == nil {
+			v.Summary = "No value changes."
+			if len(list) > 0 {
+				v.Summary = "It takes on the values of its new folder. These change:"
+			}
+			for _, c := range list {
+				v.Rows = append(v.Rows, moveRow{strings.ReplaceAll(c.Key, "_", " "), moveValue(c.From), moveValue(c.To)})
+			}
+		}
+	}
+	if err != nil {
+		var e *presetRefusal
+		if err = folderGone(file, to, err); !errors.As(err, &e) {
+			e = refuseEdit(err)
+		}
+		replyRefusal(w, e)
+		return
+	}
+	s.fragment(w, "presetMove", v, renderFailedText)
+}
+
+func (s *Server) settingsMove(w http.ResponseWriter, r *http.Request) {
+	f, ref, ok := s.settingsEntry(w, r)
+	if !ok {
+		return
+	}
+	to, ok := toRef(ref.Tree, f.Get("to"))
+	if !ok {
+		reply(w, http.StatusBadRequest, toAskText)
+		return
+	}
+	if ref.Tree == presets.Scan && slices.Equal(ref.Path[:len(ref.Path)-1], to.Path) {
+		reply(w, http.StatusBadRequest, alreadyHereText)
+		return
+	}
+	detail := "to " + to.String()
+	if !s.settingsApply(w, r, f, "preset.move", ref, detail, func(file *presets.File) error {
+		return folderGone(file, to, file.Move(ref, to))
+	}) {
+		return
+	}
+	s.record(r, "preset.move", ref.String(), detail, nil)
+	reply(w, http.StatusOK, fmt.Sprintf("Moved %q into %s.", targetName(ref.Path), to.String()))
+}
+
+func (s *Server) settingsDuplicate(w http.ResponseWriter, r *http.Request) {
+	f, ref, ok := s.settingsEntry(w, r)
+	if !ok {
+		return
+	}
+	to, ok := toRef(ref.Tree, f.Get("to"))
+	if !ok {
+		reply(w, http.StatusBadRequest, toAskText)
+		return
+	}
+	name := f.Get("name")
+	target := presets.Ref{Tree: ref.Tree, Path: append(slices.Clone(to.Path), name)}
+	detail := "copy of " + ref.String()
+	if !s.settingsApply(w, r, f, "preset.duplicate", target, detail, func(file *presets.File) error {
+		return folderGone(file, to, file.Duplicate(ref, to, name))
+	}) {
+		return
+	}
+	s.record(r, "preset.duplicate", target.String(), detail, nil)
+	reply(w, http.StatusOK, fmt.Sprintf("Copied %q as %q.", targetName(ref.Path), name))
+}
+
+func (s *Server) settingsDelete(w http.ResponseWriter, r *http.Request) {
+	f, ref, ok := s.settingsEntry(w, r)
+	if !ok {
+		return
+	}
+	var folder bool
+	var goes string
+	if !s.settingsApply(w, r, f, "preset.delete", ref, "", func(file *presets.File) error {
+		folder = ref.Tree == presets.Scan && !isPreset(file, ref.Path)
+		pc, fc, err := file.Delete(ref)
+		goes = goesText(pc, fc)
+		return err
+	}) {
+		return
+	}
+	kind, detail := "preset", ""
+	if folder {
+		kind = "folder"
+		if goes != "" {
+			detail = "with " + goes
+		}
+	}
+	s.record(r, "preset.delete", ref.String(), detail, nil)
+	text := fmt.Sprintf("Deleted the %s %q", kind, targetName(ref.Path))
+	if goes != "" {
+		text += " with " + goes + " in it"
+	}
+	reply(w, http.StatusOK, text+".")
+}
+
+// --- export and import ---
+
+func (s *Server) settingsExport(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	q := r.URL.Query()
+	tree, ok := treeOf(q.Get("t"))
+	if !ok {
+		reply(w, http.StatusBadRequest, treeAskText)
+		return
+	}
+	path := q["p"]
+	if len(path) == 0 {
+		reply(w, http.StatusNotFound, noPresetText)
+		return
+	}
+	file, _, sentence := s.readPresets()
+	if sentence != "" {
+		reply(w, http.StatusConflict, sentence)
+		return
+	}
+	ref := presets.Ref{Tree: tree, Path: path}
+	if tree == presets.Scan && file.Scan != nil && !isPreset(file, path) {
+		if _, err := file.Resolve(ref); err == nil {
+			reply(w, http.StatusBadRequest, onlyPresetText)
+			return
+		}
+	}
+	data, err := file.Export(ref)
+	if err != nil {
+		e := refuseEdit(err)
+		reply(w, e.Status, e.Text)
+		return
+	}
+	name := strings.NewReplacer("/", "_", `\`, "_").Replace(targetName(path)) + ".json"
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Write(data)
+	s.record(r, "preset.export", ref.String(), "", nil)
+}
+
+// readImport reads the multipart body of an import part by part, so that
+// nothing of it goes to disk and nothing beyond the limits is read: the
+// fields, which stay small, and the file, of which one byte more than may be
+// kept is taken so that the presets package can refuse it.
+func readImport(w http.ResponseWriter, r *http.Request) (form url.Values, data []byte, filename string, refusal *presetRefusal) {
+	r.Body = http.MaxBytesReader(w, r.Body, importBodyMax)
+	bad := func(err error) *presetRefusal {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			return refuse(http.StatusRequestEntityTooLarge, presets.ErrTooBig.Error())
+		}
+		return refuse(http.StatusBadRequest, "That upload is not readable. Pick the file again.")
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return nil, nil, "", refuse(http.StatusBadRequest, formUploadText)
+	}
+	form = url.Values{}
+	haveFile := false
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, "", bad(err)
+		}
+		if part.FormName() == "file" {
+			filename = part.FileName()
+			haveFile = true
+			if data, err = io.ReadAll(io.LimitReader(part, importMax+1)); err != nil {
+				return nil, nil, "", bad(err)
+			}
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(part, importFieldMax+1))
+		if err != nil {
+			return nil, nil, "", bad(err)
+		}
+		if len(b) > importFieldMax {
+			return nil, nil, "", refuse(http.StatusBadRequest, "A field of that form is too long.")
+		}
+		form.Add(part.FormName(), string(b))
+	}
+	if !haveFile {
+		return nil, nil, "", refuse(http.StatusBadRequest, pickFileText)
+	}
+	return form, data, filename, nil
+}
+
+// importName is the name an import takes without one: the file's, without
+// .json.
+func importName(filename string) string {
+	name := path.Base(strings.ReplaceAll(filename, `\`, "/"))
+	if name == "." || name == "/" {
+		return ""
+	}
+	if strings.EqualFold(path.Ext(name), ".json") {
+		name = name[:len(name)-len(".json")]
+	}
+	return name
+}
+
+func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Presets == "" {
+		reply(w, http.StatusNotFound, presetsOffText)
+		return
+	}
+	f, data, filename, refusal := readImport(w, r)
+	if refusal != nil {
+		replyRefusal(w, refusal)
+		return
+	}
+	tree, ok := treeOf(f.Get("t"))
+	if !ok {
+		reply(w, http.StatusBadRequest, treeAskText)
+		return
+	}
+	if sentence := s.notWritable(); sentence != "" {
+		scanReply(w, http.StatusConflict, sentence, "need")
+		return
+	}
+	folder := presets.Ref{Tree: tree, Path: f["p"]}
+	name := f.Get("name")
+	if name == "" {
+		name = importName(filename)
+	}
+	replace := f.Get("replace") == "true"
+	target := presets.Ref{Tree: tree, Path: append(slices.Clone(folder.Path), name)}
+	detail := ""
+	if filename != "" {
+		detail = fmt.Sprintf("from %q", filename)
+	}
+	if !s.settingsApply(w, r, f, "preset.import", target, detail, func(file *presets.File) error {
+		err := file.Import(folder, name, data, replace)
+		// Print has no folders, so a name there is always a preset's.
+		if errors.Is(err, presets.ErrNameTaken) && !replace && (tree == presets.Print || isPreset(file, target.Path)) {
+			e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", name))
+			e.Ask = "replace"
+			return e
+		}
+		return folderGone(file, folder, err)
+	}) {
+		return
+	}
+	s.record(r, "preset.import", target.String(), detail, nil)
+	reply(w, http.StatusOK, fmt.Sprintf("Imported the preset %q.", name))
 }

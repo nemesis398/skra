@@ -144,16 +144,28 @@ func (s *Server) editPresets(posted string, edit func(*presets.File) error) (pre
 	return presets.Stamp{}, e
 }
 
-// refuseEdit turns an error of the presets package into an answer.
+// refuseEdit turns an error of the presets package into an answer, each with
+// its own status and its own sentence. A state the person can fix by
+// reloading, by choosing another name or by hand is a 409, a file or a body
+// that is too big a 413, and what the person typed or picked wrong a 400.
 func refuseEdit(err error) *presetRefusal {
 	switch {
 	case errors.Is(err, presets.ErrNoEntry):
 		return refuse(http.StatusNotFound, gonePresetText)
 	case errors.Is(err, presets.ErrUnreadableEntry):
 		return refuse(http.StatusConflict, strings.TrimRight(err.Error(), ".")+". Fix presets.json by hand.")
-	case errors.Is(err, presets.ErrNameTaken):
+	case errors.Is(err, presets.ErrNameTaken), errors.Is(err, presets.ErrChanged):
 		return refuse(http.StatusConflict, err.Error())
+	case errors.Is(err, presets.ErrTooBig):
+		return refuse(http.StatusRequestEntityTooLarge, presets.ErrTooBig.Error())
+	case errors.Is(err, presets.ErrBadImport):
+		return refuse(http.StatusBadRequest, strings.TrimRight(err.Error(), ".")+". Pick a file that skrá exported, or one preset as a JSON object.")
+	case errors.Is(err, presets.ErrCaseOnly), errors.Is(err, presets.ErrTooDeep), errors.Is(err, presets.ErrIntoItself),
+		errors.Is(err, presets.ErrNoFolders), errors.Is(err, presets.ErrOtherTree), errors.Is(err, presets.ErrTop),
+		errors.Is(err, presets.ErrBadValues):
+		return refuse(http.StatusBadRequest, err.Error())
 	}
+	// What is left is a name that breaks the rules: its error is the rule.
 	return refuse(http.StatusBadRequest, err.Error())
 }
 

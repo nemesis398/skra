@@ -3,7 +3,12 @@
 package web
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"html"
+	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -414,5 +419,567 @@ func TestSettingsWritesNeedTheGuard(t *testing.T) {
 	}
 	if readFile(t, path) != before {
 		t.Error("a refused request changed the file")
+	}
+}
+
+// shareTree is a tree for moving, copying and sharing: a folder that sets the
+// glass, a folder with a preset and a subfolder of its own.
+const shareTree = `{
+  "version": 1,
+  "scan": {
+    "presets": {"Loose": {"source": "feeder-duplex", "color": "gray"}},
+    "folders": {
+      "Glass": {"settings": {"source": "glass"}, "presets": {}, "folders": {}},
+      "Versicherungen": {
+        "settings": {"source": "feeder-duplex", "resolution": 300},
+        "presets": {"IKK classic": {"correspondent": "IKK classic", "title": "Beitrag"}},
+        "folders": {
+          "Kranken": {
+            "settings": {"color": "bw"},
+            "presets": {"TK": {"correspondent": "TK"}, "Own": {"source": "glass", "resolution": 300}},
+            "folders": {}
+          }
+        }
+      }
+    }
+  },
+  "print": {"presets": {"Draft": {"quality": "draft"}, "Fine": {"quality": "high"}}}
+}
+`
+
+func shareRig(t *testing.T) (*scanRig, string) {
+	rig, path := presetRig(t, shareTree)
+	withPaperless(rig)
+	return rig, path
+}
+
+// pathJSON is a path as the routes take the `to` of a move.
+func pathJSON(names ...string) string {
+	b, _ := json.Marshal(append([]string{}, names...))
+	return string(b)
+}
+
+func postForm(rig *scanRig, route string, f url.Values) *httptest.ResponseRecorder {
+	return postTo(rig.s, rig.h, route, f)
+}
+
+func resolved(t *testing.T, path string, tree presets.Tree, names ...string) map[string]string {
+	t.Helper()
+	f, _, err := presets.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.Resolve(presets.Ref{Tree: tree, Path: names})
+	if err != nil {
+		t.Fatalf("resolve %v: %v", names, err)
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		out[r.Key] = string(r.Value)
+	}
+	return out
+}
+
+func TestMovePreviewAndMove(t *testing.T) {
+	rig, path := shareRig(t)
+	before := readFile(t, path)
+	q := url.Values{"t": {"scan"}, "p": {"Versicherungen", "IKK classic"}, "to": {pathJSON("Glass")}}
+	rec := getQuery(rig, "/settings/presets/move", q)
+	body := html.UnescapeString(rec.Body.String())
+	if rec.Code != 200 || !strings.Contains(body, "source") || !strings.Contains(body, "feeder-duplex → glass") {
+		t.Fatalf("preview: %d\n%s", rec.Code, body)
+	}
+	if !strings.Contains(body, `data-stamp="`+fileStamp(t, path)+`"`) {
+		t.Errorf("the preview carries no stamp:\n%s", body)
+	}
+	if readFile(t, path) != before {
+		t.Error("a preview changed the file")
+	}
+	// A move into the folder it is in changes nothing and says so.
+	q.Set("to", pathJSON("Versicherungen"))
+	if body := getQuery(rig, "/settings/presets/move", q).Body.String(); !strings.Contains(body, "already in that folder") {
+		t.Errorf("same folder:\n%s", body)
+	}
+	for name, c := range map[string]struct {
+		to   string
+		code int
+		want string
+	}{
+		"no target":  {"", 400, "folder"},
+		"bad target": {"nonsense", 400, "folder"},
+		"gone":       {pathJSON("Nowhere"), 404, "gone from presets.json"},
+	} {
+		q.Set("to", c.to)
+		rec := getQuery(rig, "/settings/presets/move", q)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: %d %q", name, rec.Code, rec.Body.String())
+		}
+	}
+	own := ownValues(t, path, "Versicherungen", "IKK classic")
+
+	form := setForm(t, path, "p", "Versicherungen", "p", "IKK classic", "to", pathJSON("Glass"))
+	if rec := postForm(rig, "/settings/presets/move", form); rec.Code != 200 {
+		t.Fatalf("move: %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := resolved(t, path, presets.Scan, "Glass", "IKK classic")["source"]; got != `"glass"` {
+		t.Errorf("source after the move = %s", got)
+	}
+	if got := ownValues(t, path, "Glass", "IKK classic"); string(got["correspondent"]) != string(own["correspondent"]) || len(got) != len(own) {
+		t.Errorf("own values changed: %v, was %v", got, own)
+	}
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.move" || ev.Target != "scan ▸ Versicherungen ▸ IKK classic" || !ev.OK || !strings.Contains(ev.Detail, "scan ▸ Glass") {
+		t.Errorf("event = %+v", ev)
+	}
+
+	for name, c := range map[string]struct {
+		form url.Values
+		code int
+		want string
+	}{
+		"same folder": {setForm(t, path, "p", "Glass", "p", "IKK classic", "to", pathJSON("Glass")), 400, "already in that folder"},
+		"taken":       {setForm(t, path, "p", "Loose", "to", pathJSON("Glass", "x")), 404, "gone from presets.json"},
+		"into itself": {setForm(t, path, "p", "Versicherungen", "to", pathJSON("Versicherungen", "Kranken")), 400, "into itself"},
+		"print":       {url.Values{"t": {"print"}, "p": {"Draft"}, "to": {"[]"}, "stamp": {fileStamp(t, path)}}, 400, "not kept in folders"},
+	} {
+		rec := postForm(rig, "/settings/presets/move", c.form)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: %d %q, want %d with %q", name, rec.Code, rec.Body.String(), c.code, c.want)
+		}
+	}
+}
+
+func TestFolderMoveCounts(t *testing.T) {
+	rig, path := shareRig(t)
+	q := url.Values{"t": {"scan"}, "p": {"Versicherungen", "Kranken"}, "to": {pathJSON("Glass")}}
+	rec := getQuery(rig, "/settings/presets/move", q)
+	body := html.UnescapeString(rec.Body.String())
+	// TK takes the glass; Own sets source and resolution itself.
+	if rec.Code != 200 || !strings.Contains(body, "1 preset below it changes values") {
+		t.Fatalf("folder preview: %d\n%s", rec.Code, body)
+	}
+	if strings.Contains(body, "TK") || strings.Contains(body, "→") {
+		t.Errorf("a folder's preview lists values or names:\n%s", body)
+	}
+	form := setForm(t, path, "p", "Versicherungen", "p", "Kranken", "to", pathJSON("Glass"))
+	if rec := postForm(rig, "/settings/presets/move", form); rec.Code != 200 {
+		t.Fatalf("move folder: %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := resolved(t, path, presets.Scan, "Glass", "Kranken", "TK")["source"]; got != `"glass"` {
+		t.Errorf("TK's source = %s", got)
+	}
+	// Moving a folder that changes nothing says so.
+	q = url.Values{"t": {"scan"}, "p": {"Glass"}, "to": {pathJSON("Versicherungen")}}
+	body = getQuery(rig, "/settings/presets/move", q).Body.String()
+	if !strings.Contains(body, "No preset below it changes values") && !strings.Contains(body, "preset below it changes") {
+		t.Errorf("empty folder preview:\n%s", body)
+	}
+}
+
+func TestRenameRefusesCaseOnly(t *testing.T) {
+	rig, path := shareRig(t)
+	post := func(p, name string) *httptest.ResponseRecorder {
+		return postForm(rig, "/settings/presets/rename", setForm(t, path, "p", p, "name", name))
+	}
+	before := readFile(t, path)
+	for name, c := range map[string]struct {
+		p, name string
+		code    int
+		want    string
+	}{
+		"case only": {"Loose", "loose", 400, "only in case"},
+		"taken":     {"Loose", "glass", 409, "already in this folder"},
+		"empty":     {"Loose", "", 400, "name is empty"},
+		"arrow":     {"Loose", "a▸b", 400, "separates folders"},
+		"same":      {"Loose", "Loose", 400, "Nothing was changed."},
+		"gone":      {"Nobody", "X", 404, "gone from presets.json"},
+	} {
+		rec := post(c.p, c.name)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: %d %q, want %d with %q", name, rec.Code, rec.Body.String(), c.code, c.want)
+		}
+	}
+	if readFile(t, path) != before {
+		t.Error("a refused rename changed the file")
+	}
+	if rec := post("Loose", "Lose 😀"); rec.Code != 200 {
+		t.Fatalf("rename: %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := ownValues(t, path, "Lose 😀"); string(got["color"]) != `"gray"` {
+		t.Errorf("a rename changed values: %v", got)
+	}
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.rename" || ev.Target != "scan ▸ Loose" || !ev.OK || !strings.Contains(ev.Detail, "Lose 😀") {
+		t.Errorf("event = %+v", ev)
+	}
+	// A folder and a print preset take the same route.
+	if rec := post("Glass", "Gläser"); rec.Code != 200 {
+		t.Errorf("rename folder: %d: %s", rec.Code, rec.Body.String())
+	}
+	f := setForm(t, path, "p", "Draft", "name", "Entwurf")
+	f.Set("t", "print")
+	if rec := postForm(rig, "/settings/presets/rename", f); rec.Code != 200 || !strings.Contains(readFile(t, path), "Entwurf") {
+		t.Errorf("rename print: %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDuplicateIntoAnotherFolder(t *testing.T) {
+	rig, path := shareRig(t)
+	own := ownValues(t, path, "Versicherungen", "IKK classic")
+	form := setForm(t, path, "p", "Versicherungen", "p", "IKK classic", "to", pathJSON("Glass"), "name", "IKK copy")
+	if rec := postForm(rig, "/settings/presets/duplicate", form); rec.Code != 200 {
+		t.Fatalf("duplicate: %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := ownValues(t, path, "Versicherungen", "IKK classic"); len(got) != len(own) || string(got["title"]) != string(own["title"]) {
+		t.Errorf("the original changed: %v", got)
+	}
+	if got := ownValues(t, path, "Glass", "IKK copy"); string(got["correspondent"]) != `"IKK classic"` || string(got["title"]) != `"Beitrag"` {
+		t.Errorf("the copy holds %v", got)
+	}
+	if got := resolved(t, path, presets.Scan, "Glass", "IKK copy")["source"]; got != `"glass"` {
+		t.Errorf("the copy did not take on the folder: source = %s", got)
+	}
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.duplicate" || ev.Target != "scan ▸ Glass ▸ IKK copy" || !ev.OK || !strings.Contains(ev.Detail, "scan ▸ Versicherungen ▸ IKK classic") {
+		t.Errorf("event = %+v", ev)
+	}
+	for name, c := range map[string]struct {
+		form url.Values
+		code int
+		want string
+	}{
+		"taken":  {setForm(t, path, "p", "Loose", "to", pathJSON("Glass"), "name", "ikk COPY"), 409, "already in this folder"},
+		"no to":  {setForm(t, path, "p", "Loose", "name", "X"), 400, "folder"},
+		"gone":   {setForm(t, path, "p", "Loose", "to", pathJSON("Nowhere"), "name", "X"), 404, "gone from presets.json"},
+		"nobody": {setForm(t, path, "p", "Nobody", "to", pathJSON("Glass"), "name", "X"), 404, "gone from presets.json"},
+		"name":   {setForm(t, path, "p", "Loose", "to", pathJSON("Glass"), "name", " X"), 400, "starts or ends with a space"},
+	} {
+		rec := postForm(rig, "/settings/presets/duplicate", c.form)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: %d %q, want %d with %q", name, rec.Code, rec.Body.String(), c.code, c.want)
+		}
+	}
+	// A folder is copied with what is in it; a print preset stays in print.
+	form = setForm(t, path, "p", "Versicherungen", "to", pathJSON(), "name", "Versicherungen 2")
+	if rec := postForm(rig, "/settings/presets/duplicate", form); rec.Code != 200 {
+		t.Fatalf("duplicate folder: %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := ownValues(t, path, "Versicherungen 2", "Kranken", "TK"); string(got["correspondent"]) != `"TK"` {
+		t.Errorf("the copied folder lacks TK: %v", got)
+	}
+	f := url.Values{"t": {"print"}, "p": {"Draft"}, "to": {"[]"}, "name": {"Draft 2"}, "stamp": {fileStamp(t, path)}}
+	if rec := postForm(rig, "/settings/presets/duplicate", f); rec.Code != 200 || !strings.Contains(readFile(t, path), "Draft 2") {
+		t.Errorf("duplicate print: %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDeleteFolderCounts(t *testing.T) {
+	rig, path := shareRig(t)
+	body := html.UnescapeString(getQuery(rig, "/settings/presets", url.Values{"t": {"scan"}}).Body.String())
+	row := regexp.MustCompile(`<div class="prow[^"]*" data-name="Versicherungen"[^>]*>`).FindString(body)
+	if !strings.Contains(row, `data-goes="3 presets and 1 folder"`) {
+		t.Errorf("the folder row does not name what goes: %s", row)
+	}
+	if row := regexp.MustCompile(`<div class="prow[^"]*" data-name="Loose"[^>]*>`).FindString(body); strings.Contains(row, "data-goes=\"") && !strings.Contains(row, `data-goes=""`) {
+		t.Errorf("a preset row names what goes: %s", row)
+	}
+	rec := postForm(rig, "/settings/presets/delete", setForm(t, path, "p", "Versicherungen"))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "3 presets and 1 folder") {
+		t.Fatalf("delete folder: %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(readFile(t, path), "Versicherungen") {
+		t.Error("the folder is still in the file")
+	}
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.delete" || ev.Target != "scan ▸ Versicherungen" || !ev.OK || !strings.Contains(ev.Detail, "3 presets and 1 folder") {
+		t.Errorf("event = %+v", ev)
+	}
+	if rec := postForm(rig, "/settings/presets/delete", setForm(t, path, "p", "Loose")); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Loose") {
+		t.Errorf("delete preset: %d: %s", rec.Code, rec.Body.String())
+	}
+	f := url.Values{"t": {"print"}, "p": {"Draft"}, "stamp": {fileStamp(t, path)}}
+	if rec := postForm(rig, "/settings/presets/delete", f); rec.Code != 200 || strings.Contains(readFile(t, path), "Draft") {
+		t.Errorf("delete print: %d: %s", rec.Code, rec.Body.String())
+	}
+	for name, c := range map[string]struct {
+		p    []string
+		code int
+	}{"gone": {[]string{"Loose"}, 404}, "top": {nil, 404}} {
+		f := setForm(t, path)
+		for _, p := range c.p {
+			f.Add("p", p)
+		}
+		if rec := postForm(rig, "/settings/presets/delete", f); rec.Code != c.code {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestExportDownload(t *testing.T) {
+	rig, path := shareRig(t)
+	rec := getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {"Versicherungen", "IKK classic"}})
+	if rec.Code != 200 {
+		t.Fatalf("export: %d: %s", rec.Code, rec.Body.String())
+	}
+	h := rec.Header()
+	if h.Get("Content-Disposition") != `attachment; filename="IKK classic.json"` || h.Get("Content-Type") != "application/json" || h.Get("Cache-Control") != "no-store" {
+		t.Errorf("headers: %v", h)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, rec.Body.String())
+	}
+	if string(got["source"]) != `"feeder-duplex"` || string(got["correspondent"]) != `"IKK classic"` || string(got["color"]) != "null" {
+		t.Errorf("export body: %s", rec.Body.String())
+	}
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.export" || ev.Target != "scan ▸ Versicherungen ▸ IKK classic" || !ev.OK {
+		t.Errorf("event = %+v", ev)
+	}
+	// A quote in the name is escaped as mime.FormatMediaType does.
+	if rec := postForm(rig, "/settings/presets/new", setForm(t, path, "name", `say "hi"`)); rec.Code != 200 {
+		t.Fatalf("new: %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {`say "hi"`}})
+	if want := `attachment; filename="say \"hi\".json"`; rec.Header().Get("Content-Disposition") != want {
+		t.Errorf("Content-Disposition = %q, want %q", rec.Header().Get("Content-Disposition"), want)
+	}
+	if rec := getQuery(rig, "/settings/presets/export", url.Values{"t": {"print"}, "p": {"Draft"}}); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"quality": "draft"`) {
+		t.Errorf("export print: %d: %s", rec.Code, rec.Body.String())
+	}
+	for name, c := range map[string]struct {
+		q    url.Values
+		code int
+		want string
+	}{
+		"folder": {url.Values{"t": {"scan"}, "p": {"Glass"}}, 400, "Only a preset"},
+		"gone":   {url.Values{"t": {"scan"}, "p": {"Nobody"}}, 404, "gone from presets.json"},
+		"no p":   {url.Values{"t": {"scan"}}, 404, "no such preset"},
+		"tree":   {url.Values{"t": {"x"}, "p": {"Loose"}}, 400, "Pick scan or print"},
+	} {
+		rec := getQuery(rig, "/settings/presets/export", c.q)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) || rec.Header().Get("Content-Disposition") != "" {
+			t.Errorf("%s: %d %q %v", name, rec.Code, rec.Body.String(), rec.Header())
+		}
+	}
+}
+
+// postImport sends a multipart import: the fields, then the file.
+func postImport(rig *scanRig, fields url.Values, filename string, data []byte) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, vs := range fields {
+		for _, v := range vs {
+			mw.WriteField(k, v)
+		}
+	}
+	if filename != "-" {
+		fw, _ := mw.CreateFormFile("file", filename)
+		fw.Write(data)
+	}
+	mw.Close()
+	req := httptest.NewRequest("POST", "/settings/presets/import", &buf)
+	req.Host = "127.0.0.1:7631"
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Skra-Token", rig.s.token)
+	rec := httptest.NewRecorder()
+	rig.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestImportRoundTrip(t *testing.T) {
+	rig, path := shareRig(t)
+	exp := getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {"Versicherungen", "IKK classic"}}).Body.Bytes()
+	rec := postImport(rig, setForm(t, path, "name", "IKK copy"), "IKK classic.json", exp)
+	if rec.Code != 200 {
+		t.Fatalf("import: %d: %s", rec.Code, rec.Body.String())
+	}
+	want := resolved(t, path, presets.Scan, "Versicherungen", "IKK classic")
+	got := resolved(t, path, presets.Scan, "IKK copy")
+	if !maps.Equal(want, got) {
+		t.Errorf("the import means something else:\n got %v\nwant %v", got, want)
+	}
+	if ev := lastEvent(t, rig.s); ev.Action != "preset.import" || ev.Target != "scan ▸ IKK copy" || !ev.OK {
+		t.Errorf("event = %+v", ev)
+	}
+	// Without a name the file's name, without .json, is taken; into a folder.
+	rec = postImport(rig, setForm(t, path, "p", "Glass"), "Aus Datei.json", []byte(`{"color": "gray", "future": 1}`))
+	if rec.Code != 200 {
+		t.Fatalf("import without a name: %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := ownValues(t, path, "Glass", "Aus Datei"); string(got["future"]) != "1" || string(got["color"]) != `"gray"` {
+		t.Errorf("imported values: %v", got)
+	}
+	// Print takes it too.
+	f := url.Values{"t": {"print"}, "stamp": {fileStamp(t, path)}}
+	if rec := postImport(rig, f, "Neu.json", []byte(`{"quality": "high"}`)); rec.Code != 200 || !strings.Contains(readFile(t, path), "Neu") {
+		t.Errorf("import print: %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestImportRefusals(t *testing.T) {
+	rig, path := shareRig(t)
+	before := readFile(t, path)
+	big := []byte(`{"title": "` + strings.Repeat("x", 65<<10) + `"}`)
+	huge := bytes.Repeat([]byte("x"), 1<<20)
+	for name, c := range map[string]struct {
+		form     url.Values
+		filename string
+		data     []byte
+		code     int
+		want     string
+	}{
+		"65 KiB":        {setForm(t, path, "name", "Big"), "big.json", big, 413, "bigger than 64 KiB"},
+		"over the body": {setForm(t, path, "name", "Big"), "big.json", huge, 413, "bigger than 64 KiB"},
+		"array":         {setForm(t, path, "name", "A"), "a.json", []byte(`[1]`), 400, "not a JSON object"},
+		"not json":      {setForm(t, path, "name", "A"), "a.json", []byte(`{"a":`), 400, "not valid at line"},
+		"wrong type":    {setForm(t, path, "name", "A"), "a.json", []byte(`{"resolution": "x"}`), 400, "resolution"},
+		"taken folder":  {setForm(t, path, "name", "glass"), "a.json", []byte(`{}`), 409, "already in this folder"},
+		"no file":       {setForm(t, path, "name", "A"), "-", nil, 400, "Pick a file"},
+		"bad name":      {setForm(t, path, "name", "a▸b"), "a.json", []byte(`{}`), 400, "separates folders"},
+		"no name":       {setForm(t, path), ".json", []byte(`{}`), 400, "name is empty"},
+		"gone folder":   {setForm(t, path, "p", "Nowhere", "name", "A"), "a.json", []byte(`{}`), 404, "gone from presets.json"},
+		"stale":         {url.Values{"t": {"scan"}, "name": {"A"}, "stamp": {"1.2.3"}}, "a.json", []byte(`{}`), 409, "The presets changed since you opened this."},
+		"no tree":       {url.Values{"name": {"A"}, "stamp": {fileStamp(t, path)}}, "a.json", []byte(`{}`), 400, "Pick scan or print"},
+	} {
+		rec := postImport(rig, c.form, c.filename, c.data)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: %d %q, want %d with %q", name, rec.Code, rec.Body.String(), c.code, c.want)
+		}
+	}
+	if readFile(t, path) != before {
+		t.Error("a refused import changed the file")
+	}
+	// A name that a preset has asks to replace; with replace it does.
+	rec := postImport(rig, setForm(t, path, "name", "Loose"), "a.json", []byte(`{"color": "bw"}`))
+	if rec.Code != 409 || rec.Header().Get("X-Skra-Ask") != "replace" || !strings.Contains(rec.Body.String(), "Replace it?") {
+		t.Fatalf("taken preset: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+	rec = postImport(rig, setForm(t, path, "name", "Loose", "replace", "true"), "a.json", []byte(`{"color": "bw"}`))
+	if rec.Code != 200 || string(ownValues(t, path, "Loose")["color"]) != `"bw"` {
+		t.Errorf("replace: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postTo(rig.s, rig.h, "/settings/presets/import", setForm(t, path, "name", "A")); rec.Code != 400 {
+		t.Errorf("a form that is no upload: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// staleForms is one form per write route, each with a stamp that is old.
+func staleForms(t *testing.T, path string) map[string]url.Values {
+	old := "1.2.3"
+	form := func(kv ...string) url.Values {
+		f := setForm(t, path, kv...)
+		f.Set("stamp", old)
+		return f
+	}
+	return map[string]url.Values{
+		"rename":    form("p", "Loose", "name", "Other"),
+		"move":      form("p", "Loose", "to", pathJSON("Glass")),
+		"duplicate": form("p", "Loose", "to", pathJSON("Glass"), "name", "Other"),
+		"delete":    form("p", "Loose"),
+		"set":       form("p", "Loose", "set.color", "bw"),
+		"new":       form("name", "Other"),
+	}
+}
+
+func TestStaleStampOnEveryWrite(t *testing.T) {
+	rig, path := shareRig(t)
+	before := readFile(t, path)
+	for route, f := range staleForms(t, path) {
+		rec := postForm(rig, "/settings/presets/"+route, f)
+		if rec.Code != 409 || !strings.Contains(rec.Body.String(), "The presets changed since you opened this. Reload and try again.") {
+			t.Errorf("%s: %d %q", route, rec.Code, rec.Body.String())
+		}
+	}
+	rec := postImport(rig, url.Values{"t": {"scan"}, "name": {"Other"}, "stamp": {"1.2.3"}}, "a.json", []byte(`{}`))
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "The presets changed since you opened this.") {
+		t.Errorf("import: %d %q", rec.Code, rec.Body.String())
+	}
+	if readFile(t, path) != before {
+		t.Error("a stale write changed the file")
+	}
+}
+
+func TestEveryWriteAnswersAReadOnlyFile(t *testing.T) {
+	rig, path := shareRig(t)
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	before := readFile(t, path)
+	want := "skrá cannot write " + path + "."
+	for route, f := range staleForms(t, path) {
+		f.Set("stamp", fileStamp(t, path))
+		rec := postForm(rig, "/settings/presets/"+route, f)
+		if rec.Code != 409 || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: %d %q", route, rec.Code, rec.Body.String())
+		}
+	}
+	rec := postImport(rig, setForm(t, path, "name", "Other"), "a.json", []byte(`{}`))
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("import: %d %q", rec.Code, rec.Body.String())
+	}
+	// Reading and exporting still work.
+	if rec := getQuery(rig, "/settings/presets/export", url.Values{"t": {"scan"}, "p": {"Loose"}}); rec.Code != 200 {
+		t.Errorf("export from a read-only file: %d", rec.Code)
+	}
+	if readFile(t, path) != before {
+		t.Error("a read-only write changed the file")
+	}
+}
+
+func TestNewRoutesNeedTheGuard(t *testing.T) {
+	rig, path := shareRig(t)
+	before := readFile(t, path)
+	for route, f := range staleForms(t, path) {
+		req := httptest.NewRequest("POST", "/settings/presets/"+route, strings.NewReader(f.Encode()))
+		req.Host = "127.0.0.1:7631"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		rig.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s without the token: %d, want 403", route, rec.Code)
+		}
+	}
+	req := httptest.NewRequest("POST", "/settings/presets/import", strings.NewReader("x"))
+	req.Host = "127.0.0.1:7631"
+	rec := httptest.NewRecorder()
+	rig.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("POST import without the token: %d, want 403", rec.Code)
+	}
+	if readFile(t, path) != before {
+		t.Error("a refused request changed the file")
+	}
+}
+
+func TestRefuseEditMapsEveryError(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+		want   string
+	}{
+		{presets.ErrNoEntry, 404, "gone from presets.json"},
+		{presets.ErrUnreadableEntry, 409, "Fix presets.json by hand"},
+		{fmt.Errorf("%w: key", presets.ErrUnreadableEntry), 409, "Fix presets.json by hand"},
+		{presets.ErrNameTaken, 409, "already in this folder"},
+		{presets.ErrChanged, 409, "The presets changed since you opened this."},
+		{presets.ErrTooBig, 413, "bigger than 64 KiB"},
+		{fmt.Errorf("%w: it is not a JSON object", presets.ErrBadImport), 400, "not a JSON object"},
+		{presets.ErrCaseOnly, 400, "only in case"},
+		{presets.ErrTooDeep, 400, "nest at most"},
+		{presets.ErrIntoItself, 400, "into itself"},
+		{presets.ErrNoFolders, 400, "not kept in folders"},
+		{presets.ErrOtherTree, 400, "scan to print"},
+		{presets.ErrTop, 400, "top folder"},
+		{fmt.Errorf("%w: resolution", presets.ErrBadValues), 400, "resolution"},
+		{presets.CheckName(""), 400, "name is empty"},
+	} {
+		e := refuseEdit(c.err)
+		if e.Status != c.status || !strings.Contains(e.Text, c.want) {
+			t.Errorf("%v: %d %q, want %d with %q", c.err, e.Status, e.Text, c.status, c.want)
+		}
+		if e.Text == "" || strings.Contains(e.Text, "—") {
+			t.Errorf("%v: sentence %q", c.err, e.Text)
+		}
 	}
 }
