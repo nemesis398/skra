@@ -798,6 +798,8 @@ func (s *Server) scanPage() *scanPageView {
 				u.Waiting = true
 			case scan.Overdue:
 				u.Note = overdueText(send)
+			case scan.Partial:
+				u.Note = partialText(send)
 			}
 		}
 		v.Unsaved = append(v.Unsaved, u)

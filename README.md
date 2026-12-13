@@ -78,6 +78,18 @@ page then says `In Paperless: <title> · open`. Meanwhile the scan is locked,
 and an upload whose answer was lost counts as sent, so a scan never becomes
 two documents.
 
+Paperless splits a stack at separator sheets and ASN stickers, and every part
+has the upload's file name. skrá therefore deletes the scan only when the
+documents with that name hold at least as many pages as it sent; several
+documents show one line, `In Paperless: <title>, 3 documents · open`, linked
+to the first. When some documents are there but their pages fall short, and no
+further one came for 5 minutes (or the 30 minutes are over), skrá keeps the
+scan, frees it, and says how many documents with how many of the pages
+arrived. A part may have failed in Paperless, for example on an ASN that
+exists already, and then it is only on paper. Paperless drops separator
+sheets, so a stack with them always ends that way: check the documents, then
+discard the scan. Sending it again would file them twice.
+
 Until you save or discard them, the pages wait in `scans/` under the state
 directory. A scan you did not save, because you closed the page or skra
 exited, shows at the top of the Scan tab the next time, with the time it

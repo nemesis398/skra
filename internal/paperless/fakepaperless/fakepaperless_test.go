@@ -472,13 +472,13 @@ func TestFakeRunsInsideSynctest(t *testing.T) {
 		if _, err := c.Upload(t.Context(), paperless.Upload{FileName: "skra-a-1.pdf"}, strings.NewReader("%PDF-1.4"), 8); err != nil {
 			t.Fatal(err)
 		}
-		if _, found, err := c.FindByFileName(t.Context(), "skra-a-1.pdf"); err != nil || found {
-			t.Fatalf("before an hour: found %v, %v", found, err)
+		if docs, err := c.FindByFileName(t.Context(), "skra-a-1.pdf"); err != nil || len(docs) > 0 {
+			t.Fatalf("before an hour: found %+v, %v", docs, err)
 		}
 		time.Sleep(time.Hour)
-		id, found, err := c.FindByFileName(t.Context(), "skra-a-1.pdf")
-		if err != nil || !found || id != f.Documents()[0].ID {
-			t.Fatalf("after an hour: %d, %v, %v", id, found, err)
+		docs, err := c.FindByFileName(t.Context(), "skra-a-1.pdf")
+		if err != nil || len(docs) != 1 || docs[0].ID != f.Documents()[0].ID {
+			t.Fatalf("after an hour: %+v, %v", docs, err)
 		}
 	})
 }
@@ -527,5 +527,22 @@ func TestPostDocumentWithoutLengthIsRefused(t *testing.T) {
 				t.Fatalf("%d documents", n)
 			}
 		})
+	}
+}
+
+// TestPageCounterCountsAcrossWrites: the pages of a PDF are counted however
+// the bytes come, and the page tree is not a page.
+func TestPageCounterCountsAcrossWrites(t *testing.T) {
+	pdf := "%PDF-1.4\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\n<< /Type /Page /Parent 2 0 R >>\n<< /Type /Page /Parent 2 0 R >>\n"
+	for _, chunk := range []int{1, 5, 13, len(pdf)} {
+		var c pageCounter
+		for i := 0; i < len(pdf); i += chunk {
+			if _, err := c.Write([]byte(pdf[i:min(i+chunk, len(pdf))])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.n != 2 {
+			t.Errorf("chunks of %d: %d pages, want 2", chunk, c.n)
+		}
 	}
 }

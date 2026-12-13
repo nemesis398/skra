@@ -69,7 +69,7 @@ type Paperless interface {
 	Correspondents(ctx context.Context) ([]paperless.Item, error)
 	CreateCorrespondent(ctx context.Context, name string) (paperless.Item, error)
 	Upload(ctx context.Context, u paperless.Upload, pdf io.Reader, size int64) (task string, err error)
-	FindByFileName(ctx context.Context, name string) (id int, found bool, err error)
+	FindByFileName(ctx context.Context, name string) ([]paperless.Document, error)
 	DocumentURL(id int) string
 }
 

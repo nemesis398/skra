@@ -612,9 +612,9 @@ func (stuckPaperless) Upload(ctx context.Context, _ paperless.Upload, _ io.Reade
 	<-ctx.Done()
 	return "", ctx.Err()
 }
-func (stuckPaperless) FindByFileName(ctx context.Context, _ string) (int, bool, error) {
+func (stuckPaperless) FindByFileName(ctx context.Context, _ string) ([]paperless.Document, error) {
 	<-ctx.Done()
-	return 0, false, ctx.Err()
+	return nil, ctx.Err()
 }
 func (stuckPaperless) DocumentURL(int) string { return "" }
 
@@ -812,4 +812,188 @@ func TestNoPaperlessFreesAWaitingScan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// splitFixture is a send of five pages to a Paperless that splits the next
+// upload into parts, and the rig and the scan it works on.
+func splitFixture(t *testing.T, parts ...fakepaperless.Part) (*fakepaperless.Fake, *sendRig, *scan.Session) {
+	t.Helper()
+	f := newFake(t)
+	f.SplitNext(parts...)
+	rig := newSendRig(t, f, "", "")
+	sess := addPages(t, rig.scans, scannerURL, 5)
+	if rec := rig.send(sess.ID, url.Values{"title": {"Stapel"}}); rec.Code != http.StatusOK {
+		t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+	}
+	return f, rig, sess
+}
+
+const partialOne = "Paperless made 1 document with 2 of the 5 pages you sent. Separator sheets do not count. " +
+	"Check them in Paperless, then discard this scan: sending it again would file them twice."
+
+// A stack that Paperless split into documents that hold all the pages is
+// filed: the scan goes, and one line names the documents.
+func TestSplitStackCompleteIsFiled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, rig, sess := splitFixture(t, fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 3})
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !gone(t, rig.scans, sess.ID) {
+			t.Error("the scan is still kept after Paperless filed all its pages")
+		}
+		docs := f.Documents()
+		if len(docs) != 2 {
+			t.Fatalf("documents = %+v", docs)
+		}
+		frag, err := rig.s.scanFragment()
+		want := `<div class="filed">In Paperless: Stapel, 2 documents · <a href="` + f.URL() + "/documents/" + strconv.Itoa(docs[0].ID) + `/details">open</a></div>`
+		if err != nil || !strings.Contains(frag, want) {
+			t.Errorf("scan fragment (%v) lacks %s:\n%s", err, want, frag)
+		}
+		if ev := rig.sends(t); len(ev) != 1 || !ev[0].OK {
+			t.Errorf("events = %+v", ev)
+		}
+	})
+}
+
+// A part that Paperless never files leaves the scan, which is freed and says
+// what arrived, so a failed part is never only on paper.
+func TestSplitStackKeepsTheScanWhenAPartIsMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, rig, sess := splitFixture(t, fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 3, Never: true})
+		time.Sleep(sendSettle - time.Minute)
+		synctest.Wait()
+		if stateOf(sess) != scan.Accepted {
+			t.Errorf("state before the settle time = %q, want accepted", stateOf(sess))
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if gone(t, rig.scans, sess.ID) {
+			t.Fatal("the scan went although a part never came")
+		}
+		if stateOf(sess) != scan.Partial {
+			t.Errorf("state = %q, want partial", stateOf(sess))
+		}
+		if err := sess.Rotate(1, 90); err != nil {
+			t.Errorf("the partial scan is not free: %v", err)
+		}
+		if body := get(rig.h, "/scan").Body.String(); !strings.Contains(body, partialOne) {
+			t.Errorf("the scan tab lacks the text:\n%s", body)
+		}
+		if ev := rig.sends(t); len(ev) != 1 || ev[0].OK || ev[0].Target != "Paperless" || !strings.HasSuffix(ev[0].Detail, ": "+partialOne) {
+			t.Errorf("events = %+v", ev)
+		}
+	})
+}
+
+// A part that comes minutes after the first is waited for, inside the settle
+// time.
+func TestSplitStackWaitsForALatePart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, rig, sess := splitFixture(t, fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 3, After: 4 * time.Minute})
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		if gone(t, rig.scans, sess.ID) || stateOf(sess) != scan.Accepted {
+			t.Errorf("after 3 minutes: gone %v, state %q; want it kept and waiting", gone(t, rig.scans, sess.ID), stateOf(sess))
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if !gone(t, rig.scans, sess.ID) {
+			t.Errorf("the scan is kept after the late part came, state %q", stateOf(sess))
+		}
+		if ev := rig.sends(t); len(ev) != 1 || !ev[0].OK {
+			t.Errorf("events = %+v", ev)
+		}
+	})
+}
+
+// The text of a partial send is on the Scan tab of a server that starts
+// later, and the scan can be discarded there.
+func TestPartialSendSurvivesARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		f.SplitNext(fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 3, Never: true})
+		dir := t.TempDir()
+		first := newSendRig(t, f, dir, "")
+		sess := addPages(t, first.scans, scannerURL, 5)
+		if rec := first.send(sess.ID, url.Values{"title": {"Stapel"}}); rec.Code != http.StatusOK {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(sendSettle + time.Minute)
+		synctest.Wait()
+		first.stop()
+
+		second := newSendRig(t, f, dir, "")
+		done, ln := second.serve(t, 0)
+		if body := get(second.h, "/scan").Body.String(); !strings.Contains(body, partialOne) {
+			t.Errorf("the new server's scan tab lacks the text:\n%s", body)
+		}
+		rec := postTo(second.s, second.h, "/scan/"+sess.ID+"/discard", url.Values{})
+		if rec.Code != http.StatusOK {
+			t.Errorf("discard: %d %q", rec.Code, rec.Body.String())
+		}
+		if !gone(t, second.scans, sess.ID) {
+			t.Error("the partial scan was not discarded")
+		}
+		if docs := f.Documents(); len(docs) != 2 {
+			t.Errorf("documents = %+v, want the two parts and no new upload", docs)
+		}
+		ln.Close()
+		<-done
+	})
+}
+
+// With no document at all the wait ends as it did, overdue.
+func TestNoDocumentStaysOverdue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		f.NeverFile()
+		rig := newSendRig(t, f, "", "")
+		sess := addPages(t, rig.scans, scannerURL, 2)
+		if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != http.StatusOK {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(sendWaitCap + time.Minute)
+		synctest.Wait()
+		if stateOf(sess) != scan.Overdue {
+			t.Errorf("state = %q, want overdue", stateOf(sess))
+		}
+	})
+}
+
+// A cap reached with some of the documents there is partial, and a token
+// refused after some of them ends the wait as it does without any.
+func TestSplitStackCapAndRefusedToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// A part every four minutes never lets the settle time pass, so the
+		// cap ends the wait.
+		parts := []fakepaperless.Part{{Pages: 1}}
+		for i := 1; i <= 7; i++ {
+			parts = append(parts, fakepaperless.Part{After: time.Duration(4*i) * time.Minute})
+		}
+		_, _, sess := splitFixture(t, parts...)
+		time.Sleep(sendWaitCap - time.Minute)
+		synctest.Wait()
+		if stateOf(sess) != scan.Accepted {
+			t.Errorf("state before the cap = %q, want accepted", stateOf(sess))
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if send, _ := sess.Send(); send.State != scan.Partial || send.Docs != 8 || send.Filed != 1 {
+			t.Errorf("send = %+v, want 8 documents with 1 page", send)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		f, rig, sess := splitFixture(t, fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 3, After: time.Hour})
+		time.Sleep(time.Minute)
+		f.RefuseToken()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if stateOf(sess) != scan.Overdue {
+			t.Errorf("state = %q, want overdue", stateOf(sess))
+		}
+		if ev := rig.sends(t); len(ev) != 1 || ev[0].OK || !strings.Contains(ev[0].Detail, sentence(paperless.TokenRefused)) {
+			t.Errorf("events = %+v", ev)
+		}
+	})
 }

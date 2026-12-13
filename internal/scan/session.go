@@ -94,6 +94,11 @@ const (
 	// Overdue is a send that Paperless has not filed in time. The pages
 	// are free again, as the document was not made.
 	Overdue SendState = "overdue"
+	// Partial is a send that Paperless split into documents of fewer pages
+	// than were sent, or of which it filed only some. The pages are free
+	// again, but the scan must not be sent again, as the documents that
+	// came are in Paperless already.
+	Partial SendState = "partial"
 )
 
 // Send is one send of a scan to Paperless: the file that goes there, what it
@@ -107,6 +112,9 @@ type Send struct {
 	State         SendState // how far the send has come
 	Task          string    // the task Paperless gave the document
 	At            time.Time // when the send began
+	Docs          int       `json:",omitempty"` // a partial send: the documents that arrived
+	Filed         int       `json:",omitempty"` // a partial send: the pages of those documents
+	Sent          int       `json:",omitempty"` // a partial send: the pages that were sent
 }
 
 // manifest is what session.json holds.
@@ -346,6 +354,10 @@ func checkSend(id string, send *Send) error {
 	}
 	switch send.State {
 	case "", Sending, Accepted, Overdue:
+	case Partial:
+		if send.Docs < 1 || send.Filed < 0 || send.Sent < 1 {
+			return fmt.Errorf("scan: %s: the partial send has %d documents with %d of %d pages", id, send.Docs, send.Filed, send.Sent)
+		}
 	default:
 		return fmt.Errorf("scan: %s: the send is in the state %q", id, send.State)
 	}
@@ -484,6 +496,30 @@ func (s *Session) Overdue() error {
 	s.send.State = Overdue
 	if err := s.save(); err != nil {
 		s.send.State = old
+		return err
+	}
+	return nil
+}
+
+// Partial records that Paperless made docs documents with pages pages of the
+// pages that were sent, fewer than all of them, or filed only some of the
+// documents. The pages are free again, as for an overdue send, and the number
+// of the pages sent is kept for the text. It refuses with the same checks as
+// Overdue, and with a count that cannot be.
+func (s *Session) Partial(docs, pages int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.locked() {
+		return errors.New("scan: there is no send on its way")
+	}
+	if docs < 1 || pages < 0 {
+		return fmt.Errorf("scan: a partial send of %d documents with %d pages", docs, pages)
+	}
+	old := *s.send
+	s.send.State = Partial
+	s.send.Docs, s.send.Filed, s.send.Sent = docs, pages, len(s.Pages)
+	if err := s.save(); err != nil {
+		*s.send = old
 		return err
 	}
 	return nil
