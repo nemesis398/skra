@@ -107,12 +107,21 @@ func TestResolveEightLevels(t *testing.T) {
 		}
 	}
 
-	f, _ = load(t, put(t, nest(9)))
-	for _, e := range f.Entries(Scan) {
-		if deep := len(e.Ref.Path) >= 9; deep != (e.Problem != "") {
-			t.Errorf("%s: problem %q", e.Ref, e.Problem)
+	// The first folder that is too deep stands for all below it: each entry
+	// there would carry a longer path than the last.
+	for _, levels := range []int{9, 14} {
+		f, _ = load(t, put(t, nest(levels)))
+		entries := f.Entries(Scan)
+		if len(entries) != 9 {
+			t.Errorf("%d folders deep: %d entries, want 9", levels, len(entries))
+		}
+		for _, e := range entries {
+			if deep := len(e.Ref.Path) >= 9; deep != (e.Problem != "") {
+				t.Errorf("%s: problem %q", e.Ref, e.Problem)
+			}
 		}
 	}
+	f, _ = load(t, put(t, nest(9)))
 	if _, err := f.Resolve(Ref{Scan, path(9)}); !errors.Is(err, ErrUnreadableEntry) {
 		t.Errorf("Resolve: %v, want ErrUnreadableEntry", err)
 	}

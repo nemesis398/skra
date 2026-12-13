@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -43,9 +44,10 @@ const (
 	// folders at their deepest take 20 levels of it; the rest is room for
 	// keys skrá does not know. Each level costs a copy and an indent of all
 	// below it, so a small file of thousands of levels would take gigabytes.
-	maxNesting = 64
-	// maxSize is the biggest file skrá reads: thousands of presets.
-	maxSize = 4 << 20
+	maxNesting = 32
+	// maxSize is the biggest file, in bytes, that skrá reads or writes. 200
+	// presets take less than a fifth of it.
+	maxSize = 512 << 10
 )
 
 var (
@@ -54,11 +56,15 @@ var (
 	// ErrChanged is the refusal to write over a file that is not the one
 	// that was read.
 	ErrChanged = errors.New("The presets changed since you opened this. Reload and try again.")
+
+	errFileSize   = fmt.Errorf("presets.json is bigger than %d KiB. Make it smaller by hand; skrá will not overwrite it.", maxSize>>10)
+	errResultSize = fmt.Errorf("presets.json would get bigger than %d KiB, so nothing was written. Delete presets you no longer need or make the file smaller by hand, then try again.", maxSize>>10)
 )
 
 // SyntaxError is a file skrá cannot read without losing something: it is not
-// JSON, its top is not an object, it is not UTF-8 text, or an object has one
-// key twice, of which only one would be left after a write.
+// JSON, its top is not an object, it is not UTF-8 text, it nests too deep, an
+// object has one key twice, of which only one would be left after a write, or
+// a key holds half a character, which would be written back as another one.
 type SyntaxError struct {
 	Line   int // the first line is 1
 	Reason string
@@ -222,13 +228,13 @@ func read(path string) ([]byte, Stamp, error) {
 	if !info.Mode().IsRegular() {
 		return nil, Stamp{}, fmt.Errorf("%s is not a file", path)
 	}
-	if info.Size() > maxSize {
-		return nil, Stamp{}, fmt.Errorf("%s is bigger than %d MB", path, maxSize>>20)
-	}
 	for range maxReads {
 		data, before, after, err := readOnce(path)
 		if err != nil {
 			return nil, Stamp{}, err
+		}
+		if len(data) > maxSize {
+			return nil, Stamp{}, errFileSize
 		}
 		if before == after && after.Size == int64(len(data)) {
 			return data, after, nil
@@ -237,6 +243,8 @@ func read(path string) ([]byte, Stamp, error) {
 	return nil, Stamp{}, fmt.Errorf("%s keeps changing", path)
 }
 
+// readOnce reads no more than one byte over maxSize, whatever size the file
+// reports: that size may be wrong, or old by the time of the read.
 func readOnce(path string) (data []byte, before, after Stamp, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -248,7 +256,7 @@ func readOnce(path string) (data []byte, before, after Stamp, err error) {
 		return nil, Stamp{}, Stamp{}, err
 	}
 	before = stampOf(info)
-	if data, err = io.ReadAll(f); err != nil {
+	if data, err = io.ReadAll(io.LimitReader(f, maxSize+1)); err != nil {
 		return nil, Stamp{}, Stamp{}, err
 	}
 	if info, err = f.Stat(); err != nil {
@@ -321,7 +329,11 @@ func Write(path string, f *File, read Stamp) (Stamp, error) {
 		return Stamp{}, err
 	}
 	data = append(data, '\n')
-	// What Load would refuse must not get into the file.
+	// What Load would refuse must not get into the file. The indent can make
+	// the content many times bigger than the file it came from.
+	if len(data) > maxSize {
+		return Stamp{}, errResultSize
+	}
 	if _, err := parse(data); err != nil {
 		return Stamp{}, fmt.Errorf("presets: the new content does not read back: %w", err)
 	}
@@ -749,20 +761,28 @@ func extra(m map[string]member) map[string]json.RawMessage {
 }
 
 // object splits a value into its members; ok is false when it is not an
-// object. A key that comes twice is an error, as a map keeps only one.
+// object. A key that comes twice is an error, as a map keeps only one, and so
+// is one with half a character, as decoding puts another in its place.
 func (p parser) object(m member) (out map[string]member, ok bool, err error) {
 	dec := json.NewDecoder(bytes.NewReader(m.raw))
+	// A number in the place of an object may be too big for a float64.
+	dec.UseNumber()
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, false, err
 	}
 	out = map[string]member{}
 	for dec.More() {
+		before := dec.InputOffset()
 		tok, err := dec.Token()
 		if err != nil {
 			return nil, false, err
 		}
 		key, _ := tok.(string)
 		keyEnd := m.at + int(dec.InputOffset())
+		if written := m.raw[before:dec.InputOffset()]; halfCharacter(written) {
+			written = written[bytes.IndexByte(written, '"'):]
+			return nil, false, p.fail(keyEnd, fmt.Sprintf("the key %s holds half a character, a \\u escape without its other half", written))
+		}
 		if _, twice := out[key]; twice {
 			return nil, false, p.fail(keyEnd, fmt.Sprintf("%q comes twice in one object", key))
 		}
@@ -773,6 +793,39 @@ func (p parser) object(m member) (out map[string]member, ok bool, err error) {
 		out[key] = member{raw: raw, at: m.at + int(dec.InputOffset()) - len(raw)}
 	}
 	return out, true, nil
+}
+
+// halfCharacter reports whether a valid JSON text holds the escape of one
+// half of a surrogate pair, such as \ud83d, without the other half.
+func halfCharacter(text []byte) bool {
+	// unit reads the \uXXXX at the start of b.
+	unit := func(b []byte) (rune, bool) {
+		if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+		return rune(n), err == nil
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\\' {
+			continue
+		}
+		first, ok := unit(text[i:])
+		if !ok {
+			i++ // a short escape, such as \\ or \"
+			continue
+		}
+		i += 5
+		if !utf16.IsSurrogate(first) {
+			continue
+		}
+		second, _ := unit(text[i+1:])
+		if utf16.DecodeRune(first, second) == utf8.RuneError {
+			return true
+		}
+		i += 6
+	}
+	return false
 }
 
 // valid checks that the document is one JSON value in UTF-8. Only then do

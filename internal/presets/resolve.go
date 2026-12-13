@@ -38,7 +38,12 @@ type Entry struct {
 // Entries lists a tree depth first, folders before presets at each level and
 // each by name. Everything in a folder with a problem has that problem too,
 // as a preset that misses what its folder says could send a document to
-// where nobody meant it to go.
+// where nobody meant it to go. The one exception is a folder whose only
+// problem is that a preset beside it has its name: the two share a path, but
+// what is inside the folder has one of its own and can be read.
+//
+// Of folders that nest too deep the first is listed, with its problem, and
+// what is in it is not.
 //
 // The top of the tree, a Ref without a path, comes first when it has a
 // problem or a warning of its own, and is left out otherwise.
@@ -61,7 +66,7 @@ func (f *File) Entries(t Tree) []Entry {
 }
 
 // level lists what is in the folder d at r. above is the problem of d or of
-// a folder around it.
+// a folder around it, a name shared with a preset left out.
 func level(r Ref, d *Folder, above string) []Entry {
 	alike := map[string]int{}
 	for n := range d.Folders {
@@ -93,7 +98,9 @@ func level(r Ref, d *Folder, above string) []Entry {
 		e.Problem, e.Warnings = sub.check(len(e.Ref.Path))
 		inside := cmp.Or(e.Problem, above)
 		out = append(out, finish(e, name))
-		out = append(out, level(e.Ref, sub, inside)...)
+		if len(e.Ref.Path) <= maxLevels {
+			out = append(out, level(e.Ref, sub, inside)...)
+		}
 	}
 	for _, name := range sortedNames(d.Presets) {
 		e := Entry{Ref: r.child(name)}
@@ -103,7 +110,8 @@ func level(r Ref, d *Folder, above string) []Entry {
 	return out
 }
 
-// sameName is the problem of a preset and a folder that share one path.
+// sameName is the problem of a preset and a folder that share one path. It is
+// theirs alone and not that of the entries in the folder.
 const sameName = "a preset and a folder here have the same name"
 
 // ambiguous reports whether name is both a preset and a folder in d, so that
@@ -253,6 +261,7 @@ func (f *File) chain(r Ref) ([]Values, error) {
 			return chain, nil
 		}
 		name, last := r.Path[depth], depth == len(r.Path)-1
+		// Further up the path the name can only mean the folder.
 		if last && d.ambiguous(name) {
 			return nil, unreadable(sameName)
 		}

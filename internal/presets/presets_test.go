@@ -3,6 +3,7 @@
 package presets
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -149,6 +150,11 @@ func TestWrongShapesAreKept(t *testing.T) {
 		{"print", `{"print":[3]}`, `"print":[3]`, "print", "not an object"},
 		{"print presets", `{"print":{"presets":[3]}}`, `"presets":[3]`, "print", `"presets"`},
 		{"print preset", `{"print":{"presets":{"D":3}}}`, `"D":3`, "print ▸ D", "not an object"},
+		{"preset beyond a float", `{"scan":{"presets":{"P":1e400}}}`, `"P":1e400`, "scan ▸ P", "not an object"},
+		{"folder beyond a float", `{"scan":{"folders":{"F":-1e400}}}`, `"F":-1e400`, "scan ▸ F", "not an object"},
+		{"settings beyond a float", `{"scan":{"settings":1e999}}`, `"settings":1e999`, "scan", `"settings"`},
+		{"scan beyond a float", `{"scan":1e999}`, `"scan":1e999`, "scan", "not an object"},
+		{"print beyond a float", `{"print":1e999}`, `"print":1e999`, "print", "not an object"},
 		{"version", `{"version":"two","scan":{}}`, `"version":"two"`, "", ""},
 		{"version 0", `{"version":0}`, `"version":0`, "", ""},
 	} {
@@ -176,12 +182,20 @@ func TestWrongShapesAreKept(t *testing.T) {
 }
 
 func compact(s string) (string, error) {
-	var v any
-	if err := json.Unmarshal([]byte(s), &v); err != nil {
-		return "", err
+	var b bytes.Buffer
+	err := json.Compact(&b, []byte(s))
+	return b.String(), err
+}
+
+// A number too big for a float64 is no reason to lose the presets beside it.
+func TestAWrongShapeLeavesTheRestReadable(t *testing.T) {
+	f, _ := load(t, put(t, `{"scan":{"presets":{"P":1e400,"Good":{}}}}`))
+	if _, err := f.Resolve(Ref{Scan, []string{"Good"}}); err != nil {
+		t.Errorf("Resolve(Good): %v", err)
 	}
-	b, err := json.Marshal(v)
-	return string(b), err
+	if _, err := f.Resolve(Ref{Scan, []string{"P"}}); !errors.Is(err, ErrUnreadableEntry) {
+		t.Errorf("Resolve(P): %v, want ErrUnreadableEntry", err)
+	}
 }
 
 // A preset added where the file holds something skrá could not read would
@@ -219,6 +233,7 @@ func TestLoadSyntaxError(t *testing.T) {
 		{"cut off before blank lines", "{\n\"scan\": {\n\n\n", 2, "end"},
 		{"list", `[]`, 1, "top"},
 		{"null", `null`, 1, "top"},
+		{"number", "\n1e400", 2, "top"},
 		{"empty", ``, 1, "empty"},
 		{"blank", " \n\n", 1, "empty"},
 		{"bad key", "{\n\"scan\": {},\nx\n}", 3, "invalid character 'x'"},
@@ -229,6 +244,11 @@ func TestLoadSyntaxError(t *testing.T) {
 		{"key twice", "{\n\"scan\": {},\n\"scan\": {}}", 3, `"scan" comes twice`},
 		{"preset twice", "{\"scan\": {\"presets\": {\n\"P\": {},\n\"Q\": {},\n\"P\": {\"title\": \"x\"}}}}", 4, `"P" comes twice`},
 		{"value twice", "{\"scan\": {\"folders\": {\"F\": {\"settings\":\n{\"title\": \"a\",\n\n\"title\": \"b\"}}}}}", 4, `"title" comes twice`},
+		{"half a pair in a name", "{\"scan\": {\"presets\": {\n\"a\\ud800\": {}}}}", 2, "half a character"},
+		{"half a pair in an unknown key", "{\n\n\"future\\udfff\": 1}", 3, "half a character"},
+		{"half a pair before another escape", `{"print": {"presets": {"\uD83D\u0041": {}}}}`, 1, "half a character"},
+		{"a pair the wrong way round", `{"scan": {"folders": {"\udcce\ud83d": {}}}}`, 1, "half a character"},
+		{"half a pair after a pair", `{"scan": {"settings": {"\ud83d\udcce\ud83d": 1}}}`, 1, "half a character"},
 		{"print value twice", "{\"print\": {\"presets\": {\"D\":\n{\"copies\": 1,\n\"copies\": 2}}}}", 3, `"copies" comes twice`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -647,6 +667,10 @@ func TestEntriesWithNamesAgainstTheRules(t *testing.T) {
 	if _, err := f.Resolve(Ref{Scan, []string{"Same"}}); !errors.Is(err, ErrUnreadableEntry) {
 		t.Errorf("Resolve: %v, want ErrUnreadableEntry", err)
 	}
+	// What is inside the folder has a path of its own.
+	if e := entry(t, entries, "scan ▸ Same ▸ Inside"); e.Problem != "" {
+		t.Errorf("%+v, want no problem", e)
+	}
 	if _, err := f.Resolve(Ref{Scan, []string{"Same", "Inside"}}); err != nil {
 		t.Errorf("Resolve inside: %v", err)
 	}
@@ -699,6 +723,27 @@ func TestNamesRoundTrip(t *testing.T) {
 	}
 }
 
+// Only a key that would come back as another one is refused. A value is
+// written back as it was, whatever it holds.
+func TestEscapedNamesRoundTrip(t *testing.T) {
+	path := put(t, `{"scan":{"presets":{"B\u00fcro \ud83d\udcce":{"title":"a\ud800"},"a\\ud800":{},"\ufffd":{}}},"future":{"b\udfff":1}}`)
+	f, s := load(t, path)
+	for _, n := range []string{"Büro 📎", `a\ud800`, "\ufffd"} {
+		if _, ok := f.Scan.Presets[n]; !ok {
+			t.Errorf("no preset %q in %v", n, f.Scan.Presets)
+		}
+	}
+	if _, err := Write(path, f, s); err != nil {
+		t.Fatal(err)
+	}
+	if got := content(t, path); !strings.Contains(got, `"a\ud800"`) || !strings.Contains(got, `"b\udfff"`) {
+		t.Errorf("the values became %s", got)
+	}
+	if again, _ := load(t, path); !reflect.DeepEqual(again.Scan.Presets, f.Scan.Presets) {
+		t.Errorf("names became %v", again.Scan.Presets)
+	}
+}
+
 // A document that nests deeper than skrá ever writes is refused while it is
 // read, before its levels multiply: 4900 folders in 85 KB took more than 2 GB
 // to write back. What nests to the limit still reads and writes.
@@ -711,7 +756,7 @@ func TestLoadRefusesDeepNesting(t *testing.T) {
 	}
 	for name, doc := range map[string]string{
 		"folders":          folders(4900),
-		"one too many":     lists(maxNesting),
+		"one too many":     lists(32),
 		"an unknown value": "{\n\"future\":" + strings.Repeat(`{"a":`, 9000) + "1" + strings.Repeat("}", 9001),
 	} {
 		path := put(t, doc)
@@ -725,7 +770,7 @@ func TestLoadRefusesDeepNesting(t *testing.T) {
 	}
 	// Brackets in a text are no nesting, also after an escaped quote.
 	for name, doc := range map[string]string{
-		"at the limit": lists(maxNesting - 1),
+		"at the limit": lists(31),
 		"in a text":    `{"future":"\"\\` + strings.Repeat("[{", 500) + `"}`,
 	} {
 		path := put(t, doc)
@@ -736,13 +781,87 @@ func TestLoadRefusesDeepNesting(t *testing.T) {
 	}
 }
 
-// A file far bigger than presets get is refused before it is read into memory.
+// limit is the size of the biggest file skrá reads and writes.
+const limit = 512 << 10
+
 func TestLoadRefusesAHugeFile(t *testing.T) {
 	path := put(t, `{}`)
-	if err := os.Truncate(path, maxSize+1); err != nil {
+	if err := os.Truncate(path, limit+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "bigger than") {
+	if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "bigger than 512 KiB. Make it smaller by hand") {
 		t.Errorf("Load = %v, want the size refused", err)
+	}
+}
+
+// The size a file reports is no bound: it can grow after the look at it, and
+// the files of the kernel report none.
+func TestReadStopsAtTheLimit(t *testing.T) {
+	path := put(t, ``)
+	if err := os.Truncate(path, 8*limit); err != nil {
+		t.Fatal(err)
+	}
+	data, _, _, err := readOnce(path)
+	if err != nil || len(data) != limit+1 {
+		t.Errorf("readOnce gave %d bytes (%v), want %d", len(data), err, limit+1)
+	}
+
+	const big = "/proc/kallsyms" // some megabytes
+	info, err := os.Stat(big)
+	if err != nil || info.Size() != 0 {
+		t.Skip("no file here reports a size of 0 and holds more")
+	}
+	if _, _, err := Load(big); err == nil || !strings.Contains(err.Error(), "bigger than") {
+		t.Errorf("Load = %v, want the size refused", err)
+	}
+}
+
+// The indent can make a small file many times bigger. What Load would refuse
+// for its size is not written, as the presets would then be lost for good.
+func TestWriteRefusesWhatLoadWouldRefuse(t *testing.T) {
+	doc := `{"future":` + strings.Repeat("[", 31) + strings.Repeat("1,", 100_000) + "1" + strings.Repeat("]", 31) + `}`
+	if len(doc) >= limit {
+		t.Fatalf("the file has %d bytes, too many for Load", len(doc))
+	}
+	path := put(t, doc)
+	f, s := load(t, path)
+	if _, err := Write(path, f, s); err == nil || !strings.Contains(err.Error(), "bigger than 512 KiB") ||
+		!strings.Contains(err.Error(), "Delete") {
+		t.Errorf("Write = %v, want the size refused and what to do", err)
+	}
+	if content(t, path) != doc {
+		t.Error("the file changed")
+	}
+	onlyFile(t, path)
+}
+
+func TestWriteToTheLimit(t *testing.T) {
+	path := put(t, `{"future":""}`)
+	f, s := load(t, path)
+	data, err := f.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill := func(n int) { f.Extra["future"] = raw(`"` + strings.Repeat("x", n) + `"`) }
+	room := limit - len(data) - 1 // the final newline
+
+	fill(room + 1)
+	if _, err := Write(path, f, s); err == nil {
+		t.Error("Write of one byte too many went through")
+	}
+	if got := content(t, path); got != `{"future":""}` {
+		t.Errorf("the file became %.200q", got)
+	}
+	onlyFile(t, path)
+
+	fill(room)
+	if _, err := Write(path, f, s); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if n := len(content(t, path)); n != limit {
+		t.Errorf("the file has %d bytes, want %d", n, limit)
+	}
+	if again, _ := load(t, path); !reflect.DeepEqual(again, f) {
+		t.Error("the file reads back as something else")
 	}
 }
