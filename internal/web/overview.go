@@ -235,7 +235,8 @@ type optPrinter struct {
 	SidesDefault string   `json:"sidesDefault"`
 	ColorDefault string   `json:"colorDefault"`
 	// Quality and Media are what the queue lists, Media with the queue's
-	// default first; both are left out when it lists none, and the row then
+	// default first, or with "" for a default that is not in the list, which
+	// sends no paper; both are left out when it lists none, and the row then
 	// has no control for them. Words names each of their values: the quality
 	// enums as text, and the media keywords as paper sizes.
 	Quality        []int             `json:"quality,omitempty"`
@@ -258,17 +259,20 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	if len(p.MediaSupported) == 0 {
 		return
 	}
-	o.Media = slices.Clone(p.MediaSupported)
-	if i := slices.Index(o.Media, p.MediaDefault); i > 0 {
-		o.Media = slices.Insert(slices.Delete(o.Media, i, i+1), 0, p.MediaDefault)
-	}
-	o.MediaDefault = o.Media[0]
 	if o.Words == nil {
 		o.Words = make(map[string]string)
 	}
+	o.Media = slices.Clone(p.MediaSupported)
 	for _, m := range o.Media {
 		o.Words[m] = words("paper", m)
 	}
+	if i := slices.Index(o.Media, p.MediaDefault); i >= 0 {
+		o.Media = slices.Insert(slices.Delete(o.Media, i, i+1), 0, p.MediaDefault)
+		o.MediaDefault = p.MediaDefault
+		return
+	}
+	o.Media = slices.Insert(o.Media, 0, "")
+	o.Words[""] = "printer's default"
 }
 
 type printerView struct {

@@ -1105,6 +1105,21 @@ func TestOptsCarryQualityAndMedia(t *testing.T) {
 	}
 }
 
+// A queue whose default paper is not in its list, or that names none, starts
+// on "printer's default", which sends no paper. It never starts on a paper
+// skrá picked.
+func TestOptsInventNoPaper(t *testing.T) {
+	for _, def := range []string{"", "iso_a3_297x420mm"} {
+		p := withOptions()
+		p.MediaDefault = def
+		var o optPrinter
+		printOptions(&o, p)
+		if want := append([]string{""}, p.MediaSupported...); !slices.Equal(o.Media, want) || o.MediaDefault != "" || o.Words[""] != "printer's default" {
+			t.Errorf("default %q: media = %q, default %q, words %q", def, o.Media, o.MediaDefault, o.Words)
+		}
+	}
+}
+
 func TestWords(t *testing.T) {
 	for _, tc := range []struct{ key, value, want string }{
 		{"paper", "iso_a4_210x297mm", "A4"},

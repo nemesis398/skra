@@ -15,6 +15,7 @@ import (
 
 	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/cups"
+	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/presets"
 )
 
@@ -345,8 +346,8 @@ func TestResolvePresetNotes(t *testing.T) {
 	if got := a.value("destination"); got != "paperless" {
 		t.Errorf("destination = %q, nothing falls back to the folder", got)
 	}
-	if got := a.value("folder"); got != "<absent>" {
-		t.Errorf("an unknown folder is set: %q", got)
+	if got := a.value("folder"); got != "<default>" {
+		t.Errorf("an unknown folder = %q, want the default: the folder of an earlier pick must not stay", got)
 	}
 
 	a = pickPreset(t, rig, q("Five hundred"))
@@ -374,6 +375,30 @@ func TestResolvePresetNotes(t *testing.T) {
 	}
 	if got := a.value("folder"); got != "Haushalt" {
 		t.Errorf("folder = %q", got)
+	}
+}
+
+// What the scanner does not offer goes to the form's default, so that nothing
+// of an earlier pick stays in the form.
+func TestResolvePresetDefaultsWhatTheScannerLacks(t *testing.T) {
+	rig, _ := presetRig(t, `{"version": 1, "scan": {"settings": {}, "presets": {
+  "Rich": {"source": "feeder-duplex", "color": "color", "resolution": 600, "size": "A3", "format": "png"}
+}, "folders": {}}}`)
+	q := url.Values{"p": {"Rich"}, "scanner": {rig.url}}
+	rig.s.scanCaps[rig.url] = escl.Caps{Sources: []escl.Source{{Name: "Platen"}}, Colors: []string{"Grayscale8"}, MaxWidth: 2480, MaxHeight: 3508}
+	a := pickPreset(t, rig, q)
+	for _, key := range []string{"source", "color", "resolution", "size"} {
+		if got := a.value(key); got != "<default>" {
+			t.Errorf("%s = %q, want the default", key, got)
+		}
+	}
+	if got := a.value("format"); got != "png" {
+		t.Errorf("format = %q, want png: it is no matter of the scanner", got)
+	}
+	for _, what := range []string{"both sides from the feeder", "color", "600 dpi", "A3"} {
+		if want := "Rich asks for " + what + ", which " + fakeScannerName + " does not offer."; !contains(a.Notes, want) {
+			t.Errorf("notes = %q, want %q", a.Notes, want)
+		}
 	}
 }
 
@@ -1003,6 +1028,32 @@ func TestSaveAndUpdatePrintPreset(t *testing.T) {
 	}
 	if ev := lastEvent(t, s); ev.Action != "preset.update" || ev.Target != "print ▸ Draft" {
 		t.Errorf("event = %+v", ev)
+	}
+
+	// An empty paper is "printer's default": an update takes the paper away.
+	u = url.Values{"p": {"Fine"}, "stamp": {fileStamp(t, path)}, "queue": {"Virtual-MFC"}, "paper": {""}}
+	if rec = postTo(s, h, "/presets/print/update", u); rec.Code != 200 || printValuesOf(t, path, "Fine")["paper"] != "null" {
+		t.Errorf("no paper: %d %s, paper %s", rec.Code, rec.Body.String(), printValuesOf(t, path, "Fine")["paper"])
+	}
+	if a := pickPrint(t, h, "Fine", "Virtual-MFC"); a.value("paper") != "<default>" {
+		t.Errorf("picked paper = %q, want the default", a.value("paper"))
+	}
+}
+
+// A write that goes wrong says what to check, the disk too.
+func TestFailedPresetWriteSaysWhatToCheck(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	s, h, path := printRig(t, printTree)
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	rec := postTo(s, h, "/presets/print/save", printRow(url.Values{"stamp": {fileStamp(t, path)}}))
+	if rec.Code != 500 || !strings.HasSuffix(strings.TrimSpace(rec.Body.String()), ". Check that skrá may write there and that the disk has room, then try again.") {
+		t.Errorf("a failed write: %d %q", rec.Code, rec.Body.String())
 	}
 }
 

@@ -861,6 +861,23 @@ func TestImportRefusals(t *testing.T) {
 	if rec.Code != 200 || string(ownValues(t, path, "Loose")["color"]) != `"bw"` {
 		t.Errorf("replace: %d %s", rec.Code, rec.Body.String())
 	}
+	// A name that differs only in case is taken too, but not by a preset of
+	// that name, so replacing cannot work and is not offered.
+	for _, tc := range []struct{ tree, name string }{{"print", "draft"}, {"scan", "loose"}} {
+		for _, replace := range []string{"", "true"} {
+			f := setForm(t, path, "name", tc.name, "replace", replace)
+			f.Set("t", tc.tree)
+			rec := postImport(rig, f, "a.json", []byte(`{"color": "color"}`))
+			if rec.Code != 409 || rec.Header().Get("X-Skra-Ask") != "" || strings.Contains(rec.Body.String(), "Replace it?") {
+				t.Errorf("import of %q into %s, replace %q: %d %q, asks %q", tc.name, tc.tree, replace, rec.Code, rec.Body.String(), rec.Header().Get("X-Skra-Ask"))
+			}
+		}
+	}
+	f := setForm(t, path, "name", "Draft")
+	f.Set("t", "print")
+	if rec := postImport(rig, f, "a.json", []byte(`{"color": "color"}`)); rec.Code != 409 || rec.Header().Get("X-Skra-Ask") != "replace" {
+		t.Errorf("import of a taken print preset: %d %q", rec.Code, rec.Body.String())
+	}
 	if rec := postTo(rig.s, rig.h, "/settings/presets/import", setForm(t, path, "name", "A")); rec.Code != 400 {
 		t.Errorf("a form that is no upload: %d %s", rec.Code, rec.Body.String())
 	}

@@ -970,13 +970,7 @@ func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.settingsApply(w, r, f, "preset.import", target, detail, func(file *presets.File) error {
 		err := file.Import(folder, name, data, replace)
-		// Print has no folders, so a name there is always a preset's.
-		if errors.Is(err, presets.ErrNameTaken) && !replace && (tree == presets.Print || isPreset(file, target.Path)) {
-			e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", name))
-			e.Ask = "replace"
-			return e
-		}
-		return folderGone(file, folder, err)
+		return folderGone(file, folder, askReplace(file, target, replace, err))
 	}) {
 		return
 	}

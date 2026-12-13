@@ -154,7 +154,7 @@ func (s *Server) editPresets(posted string, edit func(*presets.File) error) (pre
 	case errors.Is(err, presets.ErrChanged):
 		return presets.Stamp{}, refuse(http.StatusConflict, err.Error())
 	}
-	e := refuse(http.StatusInternalServerError, "Could not write presets.json: "+strings.TrimRight(err.Error(), ".")+". Check that skrá may write there, then try again.")
+	e := refuse(http.StatusInternalServerError, "Could not write presets.json: "+strings.TrimRight(err.Error(), ".")+". Check that skrá may write there and that the disk has room, then try again.")
 	e.Failed = true
 	return presets.Stamp{}, e
 }
@@ -422,9 +422,12 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// notOffered drops a value the scanner cannot do, with the note.
-	notOffered := func(what string) {
+	// notOffered puts a field to the form's default, with the note, when the
+	// scanner cannot do what the preset asks for. Left alone, the field would
+	// keep the value of the preset picked before.
+	notOffered := func(key, what string) {
 		note("%s asks for %s, which %s does not offer.", name, what, target.Name)
+		ans.Fields[key] = field(presets.Resolved{}, "")
 	}
 
 	for _, rf := range resolved {
@@ -443,7 +446,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if haveForm && !offers(form.Source, v) {
-				notOffered(sourceAsked[t])
+				notOffered("source", sourceAsked[t])
 				continue
 			}
 			ans.Fields["source"] = field(rf, v)
@@ -458,13 +461,13 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if haveForm && !offers(form.Color, v) {
-				notOffered(colorWords[t])
+				notOffered("color", colorWords[t])
 				continue
 			}
 			ans.Fields["color"] = field(rf, v)
 		case "size":
 			if set && haveForm && !offers(form.Size, t) {
-				notOffered(t)
+				notOffered("size", t)
 				continue
 			}
 			ans.Fields["size"] = field(rf, t)
@@ -480,7 +483,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				want, _ := strconv.Atoi(t)
 				near, ok := nearestDPI(form.Resolution.Choices, want)
 				if !ok {
-					notOffered(t + " dpi")
+					notOffered("resolution", t+" dpi")
 					continue
 				}
 				note("%s asks for %s dpi, which %s does not offer. %d dpi is the nearest.", name, t, target.Name, near)
@@ -499,6 +502,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			}
 			if _, ok := s.configFolder(t); !ok {
 				note("%s names the folder %q, which is not in skrá's config.", name, t)
+				ans.Fields["folder"] = field(presets.Resolved{}, "")
 				continue
 			}
 			ans.Fields["folder"] = field(rf, t)
@@ -696,9 +700,28 @@ func postedForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 // has no folder and no fields that depend on a destination.
 func (s *Server) presetFormValues(ctx context.Context, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
 	if tree == presets.Print {
-		return s.printValues(ctx, f)
+		return s.printValues(ctx, f, all)
 	}
 	return s.presetValues(ctx, f, all)
+}
+
+// askReplace turns the error about a taken name into the question whether to
+// replace, when a yes can work: a preset has exactly that name, and replacing
+// was not asked for yet. Any other error comes back as it is.
+func askReplace(file *presets.File, target presets.Ref, replace bool, err error) error {
+	if !errors.Is(err, presets.ErrNameTaken) || replace {
+		return err
+	}
+	taken := isPreset(file, target.Path)
+	if target.Tree == presets.Print {
+		taken = isPrintPreset(file, target.Path)
+	}
+	if !taken {
+		return err
+	}
+	e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", target.Path[len(target.Path)-1]))
+	e.Ask = "replace"
+	return e
 }
 
 // presetSave saves the form as a new preset of the tree.
@@ -731,15 +754,10 @@ func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 		target := presets.Ref{Tree: tree, Path: append(slices.Clone(folder.Path), name)}
 		_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
 			err := file.Save(folder, name, values, replace)
-			switch {
-			case errors.Is(err, presets.ErrNoEntry):
+			if errors.Is(err, presets.ErrNoEntry) {
 				return refuse(http.StatusNotFound, goneFolderText)
-			case errors.Is(err, presets.ErrNameTaken) && !replace && (tree == presets.Scan && isPreset(file, target.Path) || tree == presets.Print && isPrintPreset(file, target.Path)):
-				e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", name))
-				e.Ask = "replace"
-				return e
 			}
-			return err
+			return askReplace(file, target, replace, err)
 		})
 		if refusal != nil {
 			if refusal.Failed {
@@ -964,8 +982,10 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 
 // printValues turns the fields the print row posts into the values of a
 // preset: those that are posted and not empty, each checked against the queue
-// the row shows (queue) or names (printer) when the page says which.
-func (s *Server) printValues(ctx context.Context, f url.Values) (presets.Values, *presetRefusal) {
+// the row shows (queue) or names (printer) when the page says which. An empty
+// paper is the printer's default: a save leaves it out, and an update (not
+// all) clears the paper the preset had.
+func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (presets.Values, *presetRefusal) {
 	out := presets.Values{}
 	bad := func(text string) (presets.Values, *presetRefusal) { return nil, refuse(http.StatusBadRequest, text) }
 
@@ -1015,6 +1035,8 @@ func (s *Server) printValues(ctx context.Context, f url.Values) (presets.Values,
 			return bad(paperText)
 		}
 		out["paper"] = jsonText(v)
+	} else if !all && f.Has("paper") {
+		out["paper"] = json.RawMessage("null")
 	}
 	if v := f.Get("copies"); v != "" {
 		n, err := strconv.Atoi(v)
