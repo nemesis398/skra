@@ -122,7 +122,7 @@ func TestPresetTreeShowsSourcesAndProblems(t *testing.T) {
 	}
 	rec = getQuery(rig, "/settings/presets", url.Values{"t": {"print"}})
 	body = html.UnescapeString(rec.Body.String())
-	if rec.Code != 200 || !strings.Contains(body, "Draft") || !strings.Contains(body, "monochrome · draft") || strings.Contains(body, "Versicherungen") {
+	if rec.Code != 200 || !strings.Contains(body, "Draft") || !strings.Contains(body, "gray · draft") || strings.Contains(body, "Versicherungen") {
 		t.Errorf("print tree: %d\n%s", rec.Code, body)
 	}
 	if rec := getQuery(rig, "/settings/presets", url.Values{"t": {"x"}}); rec.Code != 400 {

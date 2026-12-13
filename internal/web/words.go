@@ -19,6 +19,9 @@ var sidesNames = map[string]string{
 	"two-sided-short-edge": "2-sided, short edge",
 }
 
+// colorNames turns the IPP word into the one the pages use.
+var colorNames = map[string]string{"monochrome": "gray"}
+
 // qualityNames name the IPP print-quality enums, and the words a preset keeps.
 var qualityNames = map[string]string{
 	"3": "draft", "4": "normal", "5": "high",
@@ -26,8 +29,8 @@ var qualityNames = map[string]string{
 }
 
 // words is the readable name of a print option's value, for the print row and
-// the Settings tab alike. key is "paper" (a media keyword), "sides" or
-// "quality" (an IPP enum or the word a preset keeps). Any value it has no
+// the Settings tab alike. key is "paper" (a media keyword), "sides",
+// "color" or "quality" (an IPP enum or the word a preset keeps). Any value it has no
 // name for, and any other key, comes back as it is.
 func words(key, value string) string {
 	var table map[string]string
@@ -38,6 +41,8 @@ func words(key, value string) string {
 		table = sidesNames
 	case "quality":
 		table = qualityNames
+	case "color":
+		table = colorNames
 	}
 	if w, ok := table[value]; ok {
 		return w
