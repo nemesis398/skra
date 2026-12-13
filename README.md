@@ -18,8 +18,10 @@ exits after five idle minutes.
 ## 🖨️ What it does
 
 - **Overview:** each printer with its state and ink levels, a test page button,
-  and printing a PDF, JPEG, PNG or text file by dropping it on the page. The
-  page updates itself over Server-Sent Events while it is visible.
+  and printing a PDF, JPEG, PNG or text file by dropping it on the page, with
+  the sides, color, quality, paper size and number of copies the printer
+  offers, or on hold. The page updates itself over Server-Sent Events while it
+  is visible.
 - **Queue:** hold, release, move to another printer and cancel your jobs.
   Canceling a job that is already printing asks first, and so does anything
   that destroys more than one job.
@@ -37,6 +39,10 @@ exits after five idle minutes.
   it, scan more, and save the pages as one PDF or as a PNG or JPEG file per
   page into a folder picked from the config, or send them to Paperless-ngx
   with a title, a document type and a correspondent. See [Scan](#-scan).
+- **Presets and Settings:** a preset is a named set of scan or print options.
+  Pick one on the Scan tab or in the print row, save the current options as a
+  new one, and change, rename, move, copy, delete, export and import them in
+  the Settings tab. See [Presets](#-presets).
 - **History:** the finished jobs CUPS keeps, each with a reprint button.
 
 Every action is recorded with the user who did it, in a SQLite file under the
@@ -117,6 +123,51 @@ after 11 seconds and all six after 28, about 3.5 seconds a page; a page
 was 110 to 460 KB, and the four kept pages made a 1.3 MB PDF. One A4 page
 from the glass in color at 600 dpi took 19 seconds and saved as a 1.1 MB
 JPEG.
+
+## 🎛️ Presets
+
+A preset is a name for a set of options, so that a habit takes one pick
+instead of five. There are two kinds. A scan preset holds a scanner, source,
+color mode, resolution, paper size, file format, where to save, a folder, a
+title, and for Paperless a document type and a correspondent. A print preset holds a printer, sides, color, quality, paper
+size, a number of copies, and whether the job is held. A preset need not set
+every field. A field it leaves out stays as it was, and a field it sets to
+nothing goes back to the form's default.
+
+Scan presets sit in folders, and a preset takes over what the folders above it
+set, unless it sets the field itself. Print presets are one flat list.
+skrá writes five presets on the first start: Paperwork, Text document and
+Photo for scans, and Draft and Both sides gray for prints.
+
+**Using one.** The Scan tab has a preset row above the form, and the print row
+on the Overview has one beside the options. Picking a preset fills the fields
+and shows which of them still hold its values. Change a field by hand and its
+mark goes away. A pick that names another printer switches to that printer
+first. A value the printer does not list stays at its default, and a line under
+the row says so. A preset never prints and never scans: it fills the form and
+you press the button. The page starts at no preset on every visit and
+remembers nothing about the last pick. The `save as preset` button beside the
+row writes the current options as a new preset, or as an update of the one
+picked, and asks for a name first.
+
+**The Settings tab.** It shows both trees. Each preset has an edit panel with a
+row per field, where the value comes from, and a switch between taking the
+value over and setting it there. The same panel renames a preset, moves it to
+another folder (after showing which values would change), copies it and
+deletes it. Folders are made here too.
+
+**Export and import.** `export` downloads one preset as a small JSON file. It
+holds the values the preset comes to, including the ones it takes from its
+folders, so the file stands on its own. `import` takes such a file, up to
+64 KiB, and adds it as a new preset. When the name is taken, skrá asks
+whether to replace the preset that has it.
+
+**Where they live.** In `presets.json` next to `config.json`, so
+`~/.config/skra/presets.json` unless you moved the config. It has mode `0600`.
+skrá never writes `config.json`. It reads `presets.json` on each request, so a
+change by hand shows at the next click, and it keeps keys it does not know
+through every write. Each edit is checked against the file as the page read
+it. If the file changed in between, skrá writes nothing and asks you to reload.
 
 ## 📦 Install
 
@@ -203,6 +254,9 @@ The token file holds the Paperless API token and has mode `0600`. Fill it once
 with `install -m 0600 /dev/null ~/.config/skra/paperless-token && rbw get 'Paperless - API token' mboehme > ~/.config/skra/paperless-token`.
 skrá refuses to start when it is missing, empty or open to others.
 
+The presets are not in the config. They have their own file, `presets.json`,
+in the same directory (see [Presets](#-presets)).
+
 ## 🧪 The harness
 
 The tests never touch your real CUPS. `make harness-up` starts a rootless
@@ -222,8 +276,8 @@ screenshots above come from it. `dev/harness/README.md` has the details.
 ### Checking the page script by hand
 
 `web/static/skra.js` has no test suite and the repo has no JavaScript
-toolchain, so these checks are run by a person. The first four run against
-`make dev`; the fifth needs `paperless` in your own config. Open
+toolchain, so these checks are run by a person. The first four and the sixth
+run against `make dev`; the fifth needs `paperless` in your own config. Open
 `http://127.0.0.1:7631/printers` in a browser. They need two printers for the
 second check, so add one in the harness first, for example
 `lpadmin -h .dev/run/cups.sock -p Second -E -m everywhere -v ipp://localhost:8631/ipp/print`.
@@ -249,6 +303,13 @@ second check, so add one in the harness first, for example
    send it to Paperless: the row says Paperless does not answer, and the scan
    stays. Turn both on again and send once more: Paperless holds one
    document, not two.
+6. **A print preset fills the row and prints nothing.** On the Overview pick
+   Draft in the preset row: the quality becomes draft and a line names the
+   fields that came from the preset. Change the sides by hand and that field
+   leaves the line. Switch printers and wait for the page to update: the pick
+   and its line are still there. Reload the page: it starts at no preset.
+   Nothing was sent to a printer at any point. Open the Scan tab and check
+   that its preset row works as before.
 
 ## ⚡ Budgets
 
@@ -295,8 +356,19 @@ ends the process.
 - **Paperless gets a title, a type and a correspondent.** Tags, an archive
   serial number, custom fields and the owner are left to Paperless's own
   rules. A household paper that should belong to the household goes through
-  a folder that Paperless consumes, not through the send. OCR in skrá and
-  scan presets are not part of this version.
+  a folder that Paperless consumes, not through the send. OCR in skrá is not
+  part of this version.
+- **A preset file that was broken by hand is not written over.** When
+  `presets.json` is not valid JSON, or one key stands twice in one object,
+  skrá shows what is wrong, lets the file be read as far as it can, and
+  refuses every write until you fix it. After an edit by someone else, a save
+  says the presets changed and asks for a reload.
+- **Print presets are flat and the row has one 2-sided choice.** There are no
+  folders for prints. The print row offers 2-sided on the long edge, so a
+  preset that asks for the short edge gets that choice, with a note.
+- **A preset never starts a job.** It fills the form. The scanner and the
+  resolution stay as they are while a scan holds pages, because scan more adds
+  pages from the same scanner at the same resolution.
 - **The scan folder needs hard links.** A save writes each file under a
   hidden name and then links it to its own, so it never overwrites a file.
   FAT and exFAT, and some network mounts, cannot link, and a save there
@@ -311,3 +383,4 @@ ends the process.
 ## 📄 License
 
 The code is licensed under [AGPL-3.0-or-later](LICENSE).
+
