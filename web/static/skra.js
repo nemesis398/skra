@@ -73,9 +73,9 @@ function swap(id, html) {
 
 function connect() {
   if (source) return;
-  // The history and scan tabs ask for their own fragments only.
+  // The history, scan and settings tabs ask for their own fragments only.
   const page = document.body.dataset.page;
-  source = new EventSource(page === "history" || page === "scan" ? `/events?page=${page}` : "/events");
+  source = new EventSource(["history", "scan", "settings"].includes(page) ? `/events?page=${page}` : "/events");
   for (const id of slots) {
     source.addEventListener(id, (e) => swap(id, e.data));
   }
@@ -1867,6 +1867,348 @@ document.addEventListener("keydown", (e) => {
 });
 if ($("scan-scanners")) loadScanners();
 if ($("scan-presets")) loadPresets();
+
+// --- the Settings tab ---
+// Each part's tree is a fragment from the server. The script folds the
+// folders, opens the edit panel under a row and posts what was touched; the
+// server decides what a value comes to and what is refused. Names reach the
+// page only through the server's escaped HTML or textContent.
+const settingsOpenKey = "skra.settings.open";
+const settingsAsked = {};
+
+const foldButton = (row) => row.querySelector('[data-act="fold"]');
+const foldKey = (row) => `${row.closest(".ptable").dataset.tree}:${row.dataset.p}`;
+
+function setFold(btn, open) {
+  btn.setAttribute("aria-expanded", String(open));
+  btn.textContent = open ? "▾" : "▸";
+}
+
+// foldRows hides the rows below a folded folder.
+function foldRows(table) {
+  const rows = [...table.querySelectorAll(".prow")];
+  const byPath = new Map(rows.map((r) => [r.dataset.p, r]));
+  for (const row of rows) {
+    let hide = false;
+    for (let up = byPath.get(row.dataset.in); up && !hide; up = byPath.get(up.dataset.in)) {
+      hide = foldButton(up)?.getAttribute("aria-expanded") === "false";
+    }
+    row.hidden = hide;
+  }
+}
+
+// restoreFolds takes the open folders from localStorage; with nothing kept
+// every folder is open.
+function restoreFolds(table) {
+  let saved = null;
+  try {
+    const list = JSON.parse(remembered(settingsOpenKey) ?? "null");
+    if (Array.isArray(list)) saved = new Set(list);
+  } catch (err) {}
+  if (saved) {
+    for (const row of table.querySelectorAll('.prow[data-folder="true"]')) {
+      const btn = foldButton(row);
+      if (btn) setFold(btn, saved.has(foldKey(row)));
+    }
+  }
+  foldRows(table);
+}
+
+function saveFolds() {
+  const open = [];
+  for (const row of document.querySelectorAll('#settings-presets .prow[data-folder="true"]')) {
+    if (foldButton(row)?.getAttribute("aria-expanded") === "true") open.push(foldKey(row));
+  }
+  remember(settingsOpenKey, JSON.stringify(open));
+}
+
+async function loadTree(slot) {
+  const mine = (settingsAsked[slot.id] = (settingsAsked[slot.id] ?? 0) + 1);
+  try {
+    const res = await fetch(slot.dataset.src, { cache: "no-store" });
+    const text = await res.text();
+    if (mine !== settingsAsked[slot.id]) return;
+    if (!res.ok) {
+      slot.textContent = text.trim() || `skrá answered ${res.status}.`;
+      return;
+    }
+    slot.innerHTML = text;
+  } catch (err) {
+    if (mine === settingsAsked[slot.id]) slot.textContent = "Could not reach skrá. Is it still running?";
+    return;
+  }
+  const table = slot.querySelector(".ptable");
+  if (table) restoreFolds(table);
+}
+
+const treeRow = (tree, p) => [...$(`settings-${tree}`).querySelectorAll(".prow")].find((r) => r.dataset.p === p);
+
+// --- the edit panel ---
+
+function closeEdit(focusBack = false) {
+  const panel = $("preset-edit");
+  if (!panel) return;
+  const row = panel.previousElementSibling;
+  panel.remove();
+  row?.classList.remove("editing");
+  if (focusBack) row?.querySelector('[data-act="edit"]')?.focus();
+}
+
+const editMode = (r) => r.querySelector('[data-mode="set"]').getAttribute("aria-pressed") === "true";
+
+function syncEditRow(r) {
+  const set = editMode(r);
+  for (const b of r.querySelectorAll("[data-mode]")) {
+    b.classList.toggle("on", (b.dataset.mode === "set") === set);
+  }
+  r.querySelector("[data-val]").disabled = !set;
+}
+
+function editNote(text, cls = "") {
+  const el = $("pedit-note");
+  if (!el) return;
+  el.textContent = text;
+  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
+  el.hidden = !text;
+}
+
+async function openEdit(row) {
+  closeEdit();
+  const q = new URLSearchParams({ t: row.closest(".ptable").dataset.tree });
+  for (const p of JSON.parse(row.dataset.p)) q.append("p", p);
+  let res, text;
+  try {
+    res = await fetch(`/settings/presets/edit?${q}`, { cache: "no-store" });
+    text = (await res.text()).trim();
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+    return;
+  }
+  if (!res.ok) {
+    say(text || `skrá answered ${res.status}.`, true);
+    return;
+  }
+  const holder = document.createElement("div");
+  holder.innerHTML = text;
+  const panel = holder.firstElementChild;
+  if (!panel) return;
+  closeEdit();
+  row.after(panel);
+  row.classList.add("editing");
+  for (const r of panel.querySelectorAll(".frow[data-key]")) syncEditRow(r);
+  panel.querySelector("button")?.focus();
+  panel.scrollIntoView?.({ block: "nearest" });
+}
+
+// reopenEdit draws the tree again and, when the entry is still in it, its
+// panel, so every row shows where its value comes from now.
+async function reopenEdit(tree, p, text, cls) {
+  await loadTree($(`settings-${tree}`));
+  const row = treeRow(tree, p);
+  if (row) {
+    await openEdit(row);
+    if (text) editNote(text, cls);
+  } else if (text) say(text, true);
+}
+
+async function saveEdit() {
+  const panel = $("preset-edit");
+  if (!panel) return;
+  const form = new URLSearchParams({ t: panel.dataset.t, stamp: panel.dataset.stamp });
+  for (const p of JSON.parse(panel.dataset.p)) form.append("p", p);
+  let touched = 0;
+  for (const r of panel.querySelectorAll('.frow[data-touched="1"]')) {
+    touched++;
+    if (editMode(r)) form.append(`set.${r.dataset.key}`, r.querySelector("[data-val]").value);
+    else form.append("inherit", r.dataset.key);
+  }
+  if (!touched) {
+    editNote("Nothing was changed.");
+    return;
+  }
+  const buttons = [...panel.querySelectorAll("button[data-pedit]")];
+  const off = buttons.filter((x) => x.disabled); // save is off in a read-only file
+  for (const x of buttons) x.disabled = true;
+  const tree = panel.dataset.t;
+  const path = panel.dataset.p;
+  try {
+    const res = await post("/settings/presets/set", form);
+    const text = (await res.text()).trim() || `skrá answered ${res.status}.`;
+    if (res.ok) {
+      say(text);
+      await reopenEdit(tree, path, "", "");
+      return;
+    }
+    if (res.status === 409 || res.status === 404) {
+      // The file changed, or the entry is gone: show what it is now.
+      await reopenEdit(tree, path, text, res.headers.get("X-Skra-Class") ?? "need");
+      return;
+    }
+    editNote(text, res.headers.get("X-Skra-Class") ?? "bad");
+  } catch (err) {
+    editNote("Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    for (const x of buttons) x.disabled = off.includes(x);
+  }
+}
+
+// --- adding a preset or a folder ---
+
+function closeNew(focusBack = false) {
+  const panel = $("settings-new");
+  if (!panel) return;
+  const slot = $(panel.dataset.slot);
+  panel.remove();
+  if (focusBack) slot?.querySelector('[data-act^="new-"]')?.focus();
+}
+
+function openNew(btn) {
+  const slot = btn.closest(".ptree");
+  const table = slot.querySelector(".ptable");
+  const folder = btn.dataset.act === "new-folder";
+  closeNew();
+  closeEdit();
+  const panel = document.createElement("div");
+  panel.className = "panel pnew";
+  panel.id = "settings-new";
+  panel.dataset.slot = slot.id;
+  panel.dataset.folder = String(folder);
+  const title = document.createElement("h3");
+  title.textContent = folder ? "New folder" : "New preset";
+  const name = document.createElement("input");
+  name.className = "f";
+  name.type = "text";
+  name.id = "pnew-name";
+  name.maxLength = 100;
+  name.autocomplete = "off";
+  name.spellcheck = false;
+  name.setAttribute("aria-label", folder ? "Folder name" : "Preset name");
+  const where = document.createElement("select");
+  where.className = "f";
+  where.id = "pnew-in";
+  where.setAttribute("aria-label", "In folder");
+  where.append(new Option(table.dataset.tree, "[]"));
+  for (const row of table.querySelectorAll('.prow[data-folder="true"]')) {
+    if (row.dataset.p === "[]") continue;
+    const depth = JSON.parse(row.dataset.p).length - 1;
+    where.append(new Option("  ".repeat(depth) + row.dataset.name, row.dataset.p));
+  }
+  where.hidden = slot.dataset.tree === "print";
+  const note = document.createElement("div");
+  note.className = "scanmsg";
+  note.id = "pnew-note";
+  note.hidden = true;
+  const row = document.createElement("div");
+  row.className = "row";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "btn";
+  cancel.dataset.pnew = "cancel";
+  cancel.textContent = "cancel";
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "btn";
+  add.dataset.pnew = "add";
+  add.textContent = "add";
+  row.append(cancel, add);
+  panel.append(title, name, where, note, row);
+  slot.before(panel);
+  name.focus();
+}
+
+async function addNew() {
+  const panel = $("settings-new");
+  if (!panel) return;
+  const slot = $(panel.dataset.slot);
+  const table = slot.querySelector(".ptable");
+  const note = $("pnew-note");
+  const form = new URLSearchParams({ t: slot.dataset.tree, name: $("pnew-name").value, stamp: table?.dataset.stamp ?? "" });
+  if (!$("pnew-in").hidden) for (const p of JSON.parse($("pnew-in").value)) form.append("p", p);
+  if (panel.dataset.folder === "true") form.set("folder", "true");
+  const buttons = [...panel.querySelectorAll("button")];
+  for (const x of buttons) x.disabled = true;
+  try {
+    const res = await post("/settings/presets/new", form);
+    const text = (await res.text()).trim() || `skrá answered ${res.status}.`;
+    if (res.ok) {
+      closeNew();
+      say(text);
+      await loadTree(slot);
+      return;
+    }
+    note.textContent = text;
+    note.className = `scanmsg ${res.headers.get("X-Skra-Class") ?? "bad"}`;
+    note.hidden = false;
+    if (res.status === 409) loadTree(slot); // take the file's new stamp
+  } catch (err) {
+    note.textContent = "Could not reach skrá. Is it still running?";
+    note.className = "scanmsg bad";
+    note.hidden = false;
+  } finally {
+    for (const x of buttons) x.disabled = false;
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const mode = e.target.closest("#preset-edit [data-mode]");
+  if (mode) {
+    const r = mode.closest(".frow");
+    for (const b of r.querySelectorAll("[data-mode]")) b.setAttribute("aria-pressed", String(b === mode));
+    r.dataset.touched = "1";
+    syncEditRow(r);
+    if (editMode(r)) r.querySelector("[data-val]").focus();
+    return;
+  }
+  const pedit = e.target.closest("#preset-edit [data-pedit]");
+  if (pedit) {
+    if (pedit.dataset.pedit === "save") saveEdit();
+    else closeEdit(true);
+    return;
+  }
+  const pnew = e.target.closest("#settings-new [data-pnew]");
+  if (pnew) {
+    if (pnew.dataset.pnew === "add") addNew();
+    else closeNew(true);
+    return;
+  }
+  const b = e.target.closest("#settings-presets button[data-act]");
+  if (!b) return;
+  const row = b.closest(".prow");
+  if (b.dataset.act === "fold" && row) {
+    setFold(b, b.getAttribute("aria-expanded") !== "true");
+    foldRows(row.closest(".ptable"));
+    saveFolds();
+  } else if (b.dataset.act === "edit" && row) {
+    if (row.classList.contains("editing")) closeEdit(true);
+    else openEdit(row);
+  } else if (b.dataset.act.startsWith("new-")) openNew(b);
+});
+const touchEdit = (e) => {
+  const r = e.target.closest("#preset-edit .frow[data-key]");
+  if (r && e.target.matches("[data-val]")) r.dataset.touched = "1";
+};
+document.addEventListener("input", touchEdit);
+document.addEventListener("change", touchEdit);
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest?.("#preset-edit")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeEdit(true);
+    } else if (e.key === "Enter" && e.target.matches("input")) {
+      e.preventDefault();
+      saveEdit();
+    }
+  } else if (e.target.closest?.("#settings-new")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeNew(true);
+    } else if (e.key === "Enter" && e.target.matches("input")) {
+      e.preventDefault();
+      addNew();
+    }
+  }
+});
+for (const slot of document.querySelectorAll(".ptree[data-src]")) loadTree(slot);
 
 // --- clock ---
 // A browser timer at minute resolution; the service itself never ticks.

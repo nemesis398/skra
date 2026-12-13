@@ -218,3 +218,29 @@ select.f option { background:var(--mantle); color:var(--text); }
 }
 .frow .btns { display:flex; gap:2px; flex-wrap:wrap; }
 .c-qa { width:34rem; }
+
+/* the Settings tab: the preset trees, their rows and the edit panel */
+.ptree + .ptree { margin-top:0.923rem; }
+.phead { display:flex; gap:0.769rem; align-items:baseline; color:var(--sub0); padding:0.308rem 0.615rem; }
+.phead b { color:var(--text); }
+.phead .rule { flex:1; border-bottom:1px solid var(--s0); transform:translateY(-0.308rem); }
+.phead .btns { display:flex; gap:2px; }
+.prow { display:grid; grid-template-columns:minmax(14rem, 22rem) minmax(0, 1fr) auto; gap:0.923rem; align-items:center;
+  min-height:2.462rem; padding:0.154rem 0.615rem; }
+.prow:hover, .prow.editing { background:var(--s0); }
+.prow .pname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prow.folder .pname { font-weight:700; }
+.prow .pfacts { color:var(--sub0); font-size:0.923rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prow .pnote { color:var(--peach); }
+.prow.bad .pname, .prow.bad .pfacts { color:var(--peach); }
+.prow .tog { color:var(--accent); width:1.4em; text-align:left; }
+.prow.d1 { --ind:1.4rem; } .prow.d2 { --ind:2.8rem; } .prow.d3 { --ind:4.2rem; } .prow.d4 { --ind:5.6rem; }
+.prow.d5 { --ind:7rem; } .prow.d6 { --ind:8.4rem; } .prow.d7 { --ind:9.8rem; } .prow.d8 { --ind:11.2rem; }
+.prow .pname { padding-left:var(--ind, 0rem); }
+.prow:not(.folder) .pname { padding-left:calc(var(--ind, 0rem) + 1.4em); }
+.pedit, .pnew { background:var(--crust); }
+.pnew .f { margin:0 0 0.462rem; }
+.pcell { display:flex; gap:0.615rem; align-items:center; }
+.pcell .f { flex:1; min-width:0; }
+.pcell .f:disabled { color:var(--o0); border-bottom-color:var(--s0); }
+.frow .hint .note { color:var(--sub0); margin-left:0.615rem; }
