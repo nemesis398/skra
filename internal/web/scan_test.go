@@ -1414,3 +1414,26 @@ func TestPaperlessPartFields(t *testing.T) {
 		t.Errorf("the scan page has no #scan-title for the Paperless title")
 	}
 }
+
+// Each page in the strip is a button that opens the viewer, also while the
+// scan runs, and only the Scan tab carries the viewer.
+func TestPageOpensInTheViewer(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 2)
+	rig.s.adopt(sess)
+	frag, err := rig.s.scanFragment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"1", "2"} {
+		want := `<button type="button" class="th" data-scan="view" data-n="` + n + `" title="Show page ` + n + ` larger" aria-label="Show page ` + n + ` larger"><img src="/scan/` + sess.ID + `/page/` + n + `?`
+		if !strings.Contains(frag, want) {
+			t.Errorf("the fragment lacks %s:\n%s", want, frag)
+		}
+	}
+	for path, want := range map[string]int{"/scan": 1, "/": 0, "/printers": 0, "/history": 0} {
+		if n := strings.Count(get(rig.h, path).Body.String(), `id="viewer"`); n != want {
+			t.Errorf("GET %s holds %d viewers, want %d", path, n, want)
+		}
+	}
+}

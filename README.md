@@ -51,8 +51,11 @@ nothing until you open the tab. Pick the source (feeder, feeder on both
 sides, or glass), the color mode, the resolution and the paper size from what
 that scanner says it can do, then press scan.
 
-Each page shows as it arrives. Turn a page left or right, or drop it, and
-press scan more to add pages from the same scanner at the same resolution.
+Each page shows as it arrives. Click a page to see it as large as the window,
+also while the scan runs: a click on it there or `larger` zooms in, the arrow
+keys go from page to page, and Escape closes it. Turn a page left or right, or
+drop it, and press scan more to add pages from the same scanner at the same
+resolution.
 The save row shows the full path before anything is written, and it follows
 the title as you type, for example
 `~/Nextcloud/Documents/Scans/2026-11-14 Krankenkasse Beitragsbescheid.pdf`.

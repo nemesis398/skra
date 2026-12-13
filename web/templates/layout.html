@@ -27,7 +27,7 @@
 
   {{template "foot" .V}}
 </div>
-<div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title" hidden>
+{{if eq .Page "scan"}}{{template "viewer"}}{{end}}<div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title" hidden>
   <h4 id="dlg-title"></h4>
   <p id="dlg-text"></p>
   <div class="opts" id="dlg-choice" hidden></div>
