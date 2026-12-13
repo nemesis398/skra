@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -52,12 +53,17 @@ func treeOf(t string) (presets.Tree, bool) {
 
 // notWritable is the sentence for a presets file skrá cannot write, empty
 // when it can. The file is replaced through a temporary file beside it, so
-// what counts is the directory: a file made there and removed again tells.
+// the directory has to be writable, and a file that is there as well, as
+// Write leaves a read-only one alone.
 func (s *Server) notWritable() string {
-	f, err := os.CreateTemp(filepath.Dir(s.deps.Presets), ".skra-write-check-*")
+	const write = 2 // W_OK of access(2)
+	err := syscall.Access(filepath.Dir(s.deps.Presets), write)
 	if err == nil {
-		f.Close()
-		os.Remove(f.Name())
+		if err = syscall.Access(s.deps.Presets, write); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+	}
+	if err == nil {
 		return ""
 	}
 	return fmt.Sprintf("skrá cannot write %s.", s.deps.Presets)
@@ -264,13 +270,13 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		rf := resolved[i]
 		row := editRow{
 			Key: fd.Key, Label: strings.ReplaceAll(fd.Key, "_", " "), Own: rf.Own, Min: fd.Min, Max: fd.Max,
-			Source: "default", Shown: shownDefault, Overrides: overrideText(over[fd.Key]),
+			Source: "default", Overrides: overrideText(over[fd.Key]),
 		}
 		switch fd.Kind {
 		case presets.Enum:
 			row.Kind = "enum"
 			for _, a := range fd.Allowed {
-				row.Choices = append(row.Choices, presetOption{a, a})
+				row.Choices = append(row.Choices, presetOption{a, factWords(fd.Key, jsonText(a))})
 			}
 		case presets.Int:
 			row.Kind = "int"
@@ -290,6 +296,9 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case rf.Own:
 			row.Source = "own"
+			if rf.Value == nil {
+				row.Shown = shownDefault // cleared here
+			}
 		case rf.Value != nil && len(rf.From.Path) == 0:
 			row.Source = "from scan"
 		case rf.Value != nil:

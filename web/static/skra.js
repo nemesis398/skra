@@ -1873,7 +1873,7 @@ if ($("scan-presets")) loadPresets();
 // folders, opens the edit panel under a row and posts what was touched; the
 // server decides what a value comes to and what is refused. Names reach the
 // page only through the server's escaped HTML or textContent.
-const settingsOpenKey = "skra.settings.open";
+const settingsFoldedKey = "skra.settings.folded";
 const settingsAsked = {};
 
 const foldButton = (row) => row.querySelector('[data-act="fold"]');
@@ -1897,29 +1897,27 @@ function foldRows(table) {
   }
 }
 
-// restoreFolds takes the open folders from localStorage; with nothing kept
-// every folder is open.
+// restoreFolds folds the folders that localStorage names. It keeps the folded
+// ones and not the open ones, so that a new folder is open.
 function restoreFolds(table) {
-  let saved = null;
+  let folded = [];
   try {
-    const list = JSON.parse(remembered(settingsOpenKey) ?? "null");
-    if (Array.isArray(list)) saved = new Set(list);
+    const list = JSON.parse(remembered(settingsFoldedKey) ?? "null");
+    if (Array.isArray(list)) folded = list;
   } catch (err) {}
-  if (saved) {
-    for (const row of table.querySelectorAll('.prow[data-folder="true"]')) {
-      const btn = foldButton(row);
-      if (btn) setFold(btn, saved.has(foldKey(row)));
-    }
+  for (const row of table.querySelectorAll('.prow[data-folder="true"]')) {
+    const btn = foldButton(row);
+    if (btn) setFold(btn, !folded.includes(foldKey(row)));
   }
   foldRows(table);
 }
 
 function saveFolds() {
-  const open = [];
+  const folded = [];
   for (const row of document.querySelectorAll('#settings-presets .prow[data-folder="true"]')) {
-    if (foldButton(row)?.getAttribute("aria-expanded") === "true") open.push(foldKey(row));
+    if (foldButton(row)?.getAttribute("aria-expanded") === "false") folded.push(foldKey(row));
   }
-  remember(settingsOpenKey, JSON.stringify(open));
+  remember(settingsFoldedKey, JSON.stringify(folded));
 }
 
 async function loadTree(slot) {
@@ -1932,7 +1930,12 @@ async function loadTree(slot) {
       slot.textContent = text.trim() || `skrá answered ${res.status}.`;
       return;
     }
+    // The panel for a new entry stays, with what was typed into it.
+    const adding = slot.querySelector("#settings-new");
+    const focus = adding?.contains(document.activeElement) ? document.activeElement : null;
     slot.innerHTML = text;
+    if (adding) slot.querySelector(".phead")?.after(adding);
+    focus?.focus();
   } catch (err) {
     if (mine === settingsAsked[slot.id]) slot.textContent = "Could not reach skrá. Is it still running?";
     return;
@@ -1940,6 +1943,10 @@ async function loadTree(slot) {
   const table = slot.querySelector(".ptable");
   if (table) restoreFolds(table);
 }
+
+// loadTrees reloads both parts after a write: they are one file, so a change
+// in one gives the other a new stamp too.
+const loadTrees = () => Promise.all([...document.querySelectorAll(".ptree[data-src]")].map(loadTree));
 
 const treeRow = (tree, p) => [...$(`settings-${tree}`).querySelectorAll(".prow")].find((r) => r.dataset.p === p);
 
@@ -2003,7 +2010,7 @@ async function openEdit(row) {
 // reopenEdit draws the tree again and, when the entry is still in it, its
 // panel, so every row shows where its value comes from now.
 async function reopenEdit(tree, p, text, cls) {
-  await loadTree($(`settings-${tree}`));
+  await loadTrees();
   const row = treeRow(tree, p);
   if (row) {
     await openEdit(row);
@@ -2082,18 +2089,28 @@ function openNew(btn) {
   name.maxLength = 100;
   name.autocomplete = "off";
   name.spellcheck = false;
-  name.setAttribute("aria-label", folder ? "Folder name" : "Preset name");
   const where = document.createElement("select");
   where.className = "f";
   where.id = "pnew-in";
-  where.setAttribute("aria-label", "In folder");
   where.append(new Option(table.dataset.tree, "[]"));
   for (const row of table.querySelectorAll('.prow[data-folder="true"]')) {
     if (row.dataset.p === "[]") continue;
     const depth = JSON.parse(row.dataset.p).length - 1;
     where.append(new Option("  ".repeat(depth) + row.dataset.name, row.dataset.p));
   }
-  where.hidden = slot.dataset.tree === "print";
+  // labelled puts a field into a row with its label, as in the edit panel.
+  const labelled = (text, field) => {
+    const row = document.createElement("div");
+    row.className = "frow";
+    const label = document.createElement("label");
+    label.className = "k";
+    label.htmlFor = field.id;
+    label.textContent = text;
+    row.append(label, field);
+    return row;
+  };
+  const whereRow = labelled("in", where);
+  whereRow.hidden = where.hidden = slot.dataset.tree === "print";
   const note = document.createElement("div");
   note.className = "scanmsg";
   note.id = "pnew-note";
@@ -2111,8 +2128,8 @@ function openNew(btn) {
   add.dataset.pnew = "add";
   add.textContent = "add";
   row.append(cancel, add);
-  panel.append(title, name, where, note, row);
-  slot.before(panel);
+  panel.append(title, labelled("name", name), whereRow, note, row);
+  slot.querySelector(".phead").after(panel);
   name.focus();
 }
 
@@ -2133,13 +2150,13 @@ async function addNew() {
     if (res.ok) {
       closeNew();
       say(text);
-      await loadTree(slot);
+      await loadTrees();
       return;
     }
     note.textContent = text;
     note.className = `scanmsg ${res.headers.get("X-Skra-Class") ?? "bad"}`;
     note.hidden = false;
-    if (res.status === 409) loadTree(slot); // take the file's new stamp
+    if (res.status === 409) loadTrees(); // take the file's new stamp
   } catch (err) {
     note.textContent = "Could not reach skrá. Is it still running?";
     note.className = "scanmsg bad";
@@ -2208,7 +2225,7 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
-for (const slot of document.querySelectorAll(".ptree[data-src]")) loadTree(slot);
+loadTrees();
 
 // --- clock ---
 // A browser timer at minute resolution; the service itself never ticks.
