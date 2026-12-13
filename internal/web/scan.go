@@ -774,6 +774,8 @@ type scanPageView struct {
 	// switch between the folder and Paperless, which Dest is.
 	Paperless bool
 	Dest      segView
+	// Presets says there is a presets file: the page has the preset row.
+	Presets bool
 }
 
 // folderView is one scan folder to pick: its name and its path with ~ for the
@@ -794,7 +796,8 @@ type unsavedView struct {
 // the event stream's scan fragment.
 func (s *Server) scanPage() *scanPageView {
 	v := &scanPageView{
-		Format: segFirst("format", slices.Clone(saveFormats), "pdf"),
+		Format:  segFirst("format", slices.Clone(saveFormats), "pdf"),
+		Presets: s.deps.Presets != "",
 	}
 	if s.deps.Paperless != nil {
 		v.Paperless = true

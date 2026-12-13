@@ -4,15 +4,13 @@
 {{define "printerspage"}}{{template "queues" .}}
 <div id="panel"></div>
 <div class="sec"><b>add a printer</b><span class="rule"></span></div>
-<div class="head-acts">
-  <button type="button" class="btn" data-act="search" data-seconds="10"><i>&#xF0349;</i>find printers on the network and USB</button>
+<div class="panel">
+  <div class="frow"><span class="k">on the network and USB</span><span><button type="button" class="btn sm" data-act="search" data-seconds="10">find printers</button></span><span class="hint"></span></div>
+  <div class="frow"><label class="k" for="manual-uri">or at an address</label>
+    <span><input class="f" id="manual-uri" placeholder="ipp://printer.local/ipp/print" spellcheck="false"></span>
+    <span><button type="button" class="btn sm" data-act="add-manual">add</button></span></div>
 </div>
 <div id="devices"></div>
-<div class="panel">
-  <div class="frow"><label class="k" for="manual-uri">or enter an address</label>
-    <span><input class="f" id="manual-uri" placeholder="ipp://printer.local/ipp/print" spellcheck="false"></span>
-    <span><button type="button" class="btn sm" data-act="add-manual"><i>&#xF0415;</i>add</button></span></div>
-</div>
 <div id="add-panel"></div>
 <div class="sec"><b>CUPS log</b><span class="rule"></span></div>
 <div id="log"></div>{{end}}
@@ -39,8 +37,8 @@
   {{if .Quality.Choices}}<div class="frow"><span class="k">default quality</span><span>{{template "seg" .Quality}}</span><span class="hint"></span></div>{{end}}
   {{if .Media.Choices}}<div class="frow"><label class="k" for="c-media">default paper</label><span>{{template "sel" .Media}}</span><span class="hint"></span></div>{{end}}
   {{if .Policy.Choices}}<div class="frow"><label class="k" for="c-policy">when printing fails</label><span>{{template "sel" .Policy}}</span><span class="hint"></span></div>{{end}}
-  <div class="row"><button type="button" class="btn" data-act="close" data-q="{{.Name}}">close</button><button type="button" class="btn" data-act="save" data-q="{{.Name}}"><i>&#xF0193;</i>save changes</button></div>
-  {{if .Commands}}<div class="frow"><span class="k">maintenance</span><span class="btns">{{range .Commands}}<button type="button" class="btn sm" data-act="command" data-q="{{$.Name}}" data-command="{{.Name}}"{{if .ConfirmText}} data-keep="{{.Keep}}" data-confirm-title="{{.ConfirmTitle}}" data-confirm="{{.ConfirmText}}" data-confirm-label="{{.ConfirmLabel}}"{{end}}><i>&#xF05B7;</i>{{.Label}}</button>{{end}}</span><span class="hint">sent to the printer as a job</span></div>{{end}}
+  <div class="row"><button type="button" class="btn" data-act="close" data-q="{{.Name}}">close</button><button type="button" class="btn go" data-act="save" data-q="{{.Name}}">save changes</button></div>
+  {{if .Commands}}<div class="frow"><span class="k">maintenance</span><span class="btns">{{range .Commands}}<button type="button" class="btn sm" data-act="command" data-q="{{$.Name}}" data-command="{{.Name}}"{{if .ConfirmText}} data-keep="{{.Keep}}" data-confirm-title="{{.ConfirmTitle}}" data-confirm="{{.ConfirmText}}" data-confirm-label="{{.ConfirmLabel}}"{{end}}>{{.Label}}</button>{{end}}</span><span class="hint">sent to the printer as a job</span></div>{{end}}
 </div>{{end}}
 
 
@@ -53,8 +51,8 @@
      lines are text: html/template escapes them. */}}
 {{define "log"}}<div class="panel">
   <div class="frow"><span class="k">log level</span><span><div class="seg" role="group" aria-label="log level">{{range .Levels}}<button type="button"{{if .On}} class="on"{{end}} aria-pressed="{{.On}}" data-act="log-level" data-level="{{.Value}}"{{if $.Locked}} disabled{{end}}>{{.Label}}</button>{{end}}</div></span><span class="hint">{{.Hint}}</span></div>
-  {{if .AskPassword}}<div class="frow" id="log-pw" hidden><label class="k" for="log-password">password for {{.User}}</label><span><input class="f" type="password" id="log-password" name="password" autocomplete="current-password" spellcheck="false" autocapitalize="off"></span><span class="btns"><button type="button" class="btn sm" data-act="log-send"><i>&#xF0193;</i>change log level</button><button type="button" class="btn sm" data-act="log-cancel">cancel</button></span></div>{{end}}
-  <div class="frow"><span class="k">cups.service journal</span><span class="btns"><button type="button" class="btn sm" data-act="log-refresh"><i>&#xF0450;</i>refresh log</button></span><span class="hint">the last {{.Count}} lines, newest at the bottom</span></div>
+  {{if .AskPassword}}<div class="frow" id="log-pw" hidden><label class="k" for="log-password">password for {{.User}}</label><span><input class="f" type="password" id="log-password" name="password" autocomplete="current-password" spellcheck="false" autocapitalize="off"></span><span class="btns"><button type="button" class="btn sm" data-act="log-send">change log level</button><button type="button" class="btn sm" data-act="log-cancel">cancel</button></span></div>{{end}}
+  <div class="frow"><span class="k">cups.service journal</span><span class="btns"><button type="button" class="btn sm" data-act="log-refresh">refresh log</button></span><span class="hint">the last {{.Count}} lines, newest at the bottom</span></div>
 </div>
 {{if .Error}}<div class="wait">{{.Error}}</div>{{else if not .Lines}}<div class="wait">The journal has no CUPS lines yet.</div>{{else}}<pre class="logbox" id="logbox" tabindex="0">{{range .Lines}}{{if .TS}}<span class="ts">{{.TS}}</span>{{end}}{{.Rest}}
 {{end}}</pre>{{end}}{{end}}
@@ -63,14 +61,14 @@
      for: the address, the description, the model and the IEEE 1284 id. The
      address is not in data-uri: html/template reads that as a link and
      blanks a dnssd: one. */}}
-{{define "devices"}}{{if .}}<table class="q">
-  <colgroup><col><col><col class="c-pr"><col class="c-st"><col class="c-a"></colgroup>
-  <thead><tr><th>printer</th><th>model</th><th>connection</th><th>queue</th><th></th></tr></thead>
+{{define "devices"}}{{if .}}<div class="panel"><table class="q">
+  <colgroup><col><col class="c-mo"><col class="c-pr"><col class="c-st"><col class="c-a"></colgroup>
+  <thead><tr><th>printer</th><th class="jp">model</th><th class="jp">connection</th><th>queue</th><th></th></tr></thead>
   <tbody>
-{{range .}}  <tr><td class="jn" title="{{.URI}}">{{.Name}}</td><td class="jp">{{.Model}}</td><td class="jp">{{.Conn}}</td><td{{if .Has}} class="off"{{end}}>{{if .Has}}has a queue · {{.Queue}}{{else}}none yet{{end}}</td><td class="ja"><button type="button" class="btn sm" data-act="add-device" data-device="{{.URI}}" data-info="{{.Info}}" data-model="{{.Model}}" data-id="{{.ID}}"><i>&#xF0415;</i>{{if .Has}}add again{{else}}add{{end}}</button></td></tr>
+{{range .}}  <tr><td class="jn" title="{{.URI}}">{{.Name}}</td><td class="jp">{{.Model}}</td><td class="jp">{{.Conn}}</td><td{{if .Has}} class="off"{{end}}>{{if .Has}}has a queue · {{.Queue}}{{else}}none yet{{end}}</td><td class="ja"><button type="button" class="btn sm" data-act="add-device" data-device="{{.URI}}" data-info="{{.Info}}" data-model="{{.Model}}" data-id="{{.ID}}">{{if .Has}}add again{{else}}add{{end}}</button></td></tr>
 {{end}}  </tbody>
-</table>
-{{else}}<div class="empty">No printer answered. Check that it is on and on this network, or enter its address below.</div>
+</table></div>
+{{else}}<div class="empty">No printer answered. Check that it is on and on this network, or enter its address above.</div>
 {{end}}{{end}}
 
 {{/* The add panel. Every field is named like its form field; skra.js posts
@@ -88,7 +86,7 @@
   </div>
   <div class="frow"><span class="k">shared on the network</span><span>{{template "seg" .Shared}}</span><span class="hint">only matters when CUPS listens beyond localhost</span></div>
   <div class="frow"><span class="k">default printer</span><span>{{template "seg" .Default}}</span><span class="hint"></span></div>
-  <div class="row"><button type="button" class="btn" data-act="cancel-add">cancel</button><button type="button" class="btn" data-act="create"><i>&#xF0415;</i>add printer</button></div>
+  <div class="row"><button type="button" class="btn" data-act="cancel-add">cancel</button><button type="button" class="btn go" data-act="create">add printer</button></div>
 </div>{{end}}
 
 {{/* The row of the add panel that lists drivers, or says why it does not. */}}

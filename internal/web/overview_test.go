@@ -163,7 +163,7 @@ func TestOverviewShowsPrintersQueueAndRecent(t *testing.T) {
 		"Brother MFC-L2710DW", "default", "ready", "Study",
 		`<span class="k">B</span>`, `<span class="k">C</span>`, "68 %", "48 %",
 		`class="c low"`, // Magenta at 6 % is below its low mark of 10
-		"print a file", "drop a PDF here",
+		"print a file", "Drop a file here to print it",
 		"Invoice.pdf", "printing · sheet 2", "held · waits for you",
 		"Old.pdf", "printed", "Broken.pdf", "failed · paper jam",
 		"1 held", // the bar says what needs you
@@ -311,7 +311,7 @@ func TestOverviewAwayIsNotRed(t *testing.T) {
 	p := brother()
 	p.Reasons = []string{"offline-report"}
 	body := pageFor(t, &fakeCUPS{printers: []cups.Printer{p}})
-	if !strings.Contains(body, `class="pr away"`) || !strings.Contains(body, `class="st away"`) {
+	if !strings.Contains(body, `class="panel pr away"`) || !strings.Contains(body, `class="st away"`) {
 		t.Error("an unreachable printer should render class away")
 	}
 	if !strings.Contains(body, "away") {

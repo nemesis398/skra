@@ -135,6 +135,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 	if which == "scan" {
 		data.V.Scan = s.scanPage()
 	}
+	data.V.PresetsOn = s.deps.Presets != ""
 	if err := s.tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "Could not render the page.", http.StatusInternalServerError)
 		return
@@ -153,6 +154,7 @@ var (
 	overviewSlots = []string{"printers", "opts", "queue", "queues", "recent", "need", "foot"}
 	historySlots  = []string{"history", "need", "foot"}
 	scanSlots     = []string{"scan", "need", "foot"}
+	settingsSlots = []string{"need", "foot"}
 )
 
 // fragmentsFor renders the pieces the event stream of the page swaps; page is
@@ -167,6 +169,8 @@ func (s *Server) fragmentsFor(page string, snap Snapshot) []fragment {
 		slots = historySlots
 	case "scan":
 		slots = scanSlots
+	case "settings":
+		slots = settingsSlots
 	}
 	for _, name := range slots {
 		var html string
@@ -210,6 +214,9 @@ type view struct {
 	DefaultName string
 	// Scan is the Scan tab's own part; only that tab draws it.
 	Scan *scanPageView
+	// PresetsOn says the config has a presets file; the Settings tab shows
+	// its tree only then.
+	PresetsOn bool
 }
 
 // moveTarget is a queue the move dialog offers.
@@ -227,6 +234,45 @@ type optPrinter struct {
 	Color        []string `json:"color"`
 	SidesDefault string   `json:"sidesDefault"`
 	ColorDefault string   `json:"colorDefault"`
+	// Quality and Media are what the queue lists, Media with the queue's
+	// default first, or with "" for a default that is not in the list, which
+	// sends no paper; both are left out when it lists none, and the row then
+	// has no control for them. Words names each of their values: the quality
+	// enums as text, and the media keywords as paper sizes.
+	Quality        []int             `json:"quality,omitempty"`
+	QualityDefault int               `json:"qualityDefault,omitempty"`
+	Media          []string          `json:"media,omitempty"`
+	MediaDefault   string            `json:"mediaDefault,omitempty"`
+	Words          map[string]string `json:"words,omitempty"`
+}
+
+// printOptions fills the quality and paper part of an optPrinter.
+func printOptions(o *optPrinter, p cups.Printer) {
+	o.Quality = p.QualitySupported
+	if len(o.Quality) > 0 {
+		o.QualityDefault = p.QualityDefault
+		o.Words = make(map[string]string)
+		for _, q := range o.Quality {
+			o.Words[qualityKey(q)] = words("quality", qualityKey(q))
+		}
+	}
+	if len(p.MediaSupported) == 0 {
+		return
+	}
+	if o.Words == nil {
+		o.Words = make(map[string]string)
+	}
+	o.Media = slices.Clone(p.MediaSupported)
+	for _, m := range o.Media {
+		o.Words[m] = words("paper", m)
+	}
+	if i := slices.Index(o.Media, p.MediaDefault); i >= 0 {
+		o.Media = slices.Insert(slices.Delete(o.Media, i, i+1), 0, p.MediaDefault)
+		o.MediaDefault = p.MediaDefault
+		return
+	}
+	o.Media = slices.Insert(o.Media, 0, "")
+	o.Words[""] = "printer's default"
 }
 
 type printerView struct {
@@ -284,8 +330,10 @@ func (s *Server) view(snap Snapshot) view {
 	names := shortNames(snap.Printers)
 	opts := make([]optPrinter, 0, len(snap.Printers))
 	for _, p := range snap.Printers {
-		opts = append(opts, optPrinter{Name: p.Name, Label: names[p.Name], Sides: p.SidesSupported, Color: p.ColorSupported,
-			SidesDefault: p.SidesDefault, ColorDefault: p.ColorDefault})
+		o := optPrinter{Name: p.Name, Label: names[p.Name], Sides: p.SidesSupported, Color: p.ColorSupported,
+			SidesDefault: p.SidesDefault, ColorDefault: p.ColorDefault}
+		printOptions(&o, p)
+		opts = append(opts, o)
 	}
 	if raw, err := json.Marshal(opts); err == nil {
 		v.Opts = string(raw)
@@ -618,7 +666,7 @@ func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) job
 		jv.State = fmt.Sprintf("printing · sheet %d", j.Sheets+1)
 		jv.ConfirmTitle = "Cancel " + quoted(jv.Name) + "?"
 		jv.ConfirmText = fmt.Sprintf("It is printing on the %s. The sheet in the printer may still come out.", jv.Printer)
-		jv.ConfirmLabel = fmt.Sprintf("Cancel job %d", j.ID)
+		jv.ConfirmLabel = fmt.Sprintf("cancel job %d", j.ID)
 	case 7:
 		jv.Class = "off"
 	case 6, 8:

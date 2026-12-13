@@ -155,7 +155,7 @@ func TestSendFilesAndDeletes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFake(t)
 		f.FileAfter(10 * time.Second)
-		typ, corr := f.AddDocumentType("Bescheid"), f.AddCorrespondent("IKK classic")
+		typ, corr := f.AddDocumentType("Bescheid"), f.AddCorrespondent("Nordlicht Kasse")
 		rig := newSendRig(t, f, "", "")
 		sess := addPages(t, rig.scans, scannerURL, 2)
 		rec := rig.send(sess.ID, url.Values{"title": {"Beitragsbescheid"},
@@ -189,13 +189,13 @@ func TestSendCreatesANewCorrespondent(t *testing.T) {
 		name, typed, want string
 		count             int
 	}{
-		{name: "existing", typed: "  ikk classic ", want: "IKK classic", count: 1},
+		{name: "existing", typed: "  nordlicht kasse ", want: "Nordlicht Kasse", count: 1},
 		{name: "new", typed: "Neu GmbH", want: "Neu GmbH", count: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFake(t)
-				f.AddCorrespondent("IKK classic")
+				f.AddCorrespondent("Nordlicht Kasse")
 				rig := newSendRig(t, f, "", "")
 				sess := addPages(t, rig.scans, scannerURL, 1)
 				if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}, "correspondent_new": {tc.typed}}); rec.Code != http.StatusOK {
@@ -1099,9 +1099,9 @@ func TestUnfiledScansHaveALineForEveryTab(t *testing.T) {
 	buttons := func(id, pages string) []string {
 		return []string{
 			`data-kept="` + id + `"`,
-			`<button type="button" class="btn sm" data-scan="continue" data-session="` + id + `"><i>&#xF040A;</i>continue</button>`,
+			`<button type="button" class="btn sm" data-scan="continue" data-session="` + id + `">continue</button>`,
 			`<button type="button" class="btn sm" data-scan="discard" data-session="` + id + `" data-confirm-title="Discard this scan?" data-confirm="The scan and its ` +
-				pages + ` are deleted, not saved." data-confirm-label="discard ` + pages + `"><i>&#xF01B4;</i>discard</button>`,
+				pages + ` are deleted, not saved." data-confirm-label="discard ` + pages + `">discard</button>`,
 		}
 	}
 	t.Run("partial", func(t *testing.T) {

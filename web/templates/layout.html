@@ -10,19 +10,20 @@
 <body data-page="{{.Page}}">
 <div class="app" id="app">
   <nav class="bar">
-    <div class="brand"><i>&#xF042A;</i> skrá</div>
-    <a class="tab{{if eq .Page "overview"}} on{{end}}" id="tab-overview" href="/">Overview</a>
-    <a class="tab{{if eq .Page "scan"}} on{{end}}" id="tab-scan" href="/scan">Scan</a>
-    <a class="tab{{if eq .Page "printers"}} on{{end}}" id="tab-printers" href="/printers">Printers</a>
-    <a class="tab{{if eq .Page "history"}} on{{end}}" id="tab-history" href="/history">History</a>
-    <a class="tab" href="http://localhost:631/admin">CUPS <i class="ext">&#xF03CC;</i></a>
+    <div class="brand">ᛋ skrá</div>
+    <a class="tab{{if eq .Page "overview"}} on{{end}}" id="tab-overview" href="/">overview</a>
+    <a class="tab{{if eq .Page "scan"}} on{{end}}" id="tab-scan" href="/scan">scan</a>
+    <a class="tab{{if eq .Page "printers"}} on{{end}}" id="tab-printers" href="/printers">printers</a>
+    <a class="tab{{if eq .Page "history"}} on{{end}}" id="tab-history" href="/history">history</a>
+    <a class="tab{{if eq .Page "settings"}} on{{end}}" id="tab-settings" href="/settings">settings</a>
+    <a class="tab" href="http://localhost:631/admin">CUPS ↗</a>
     <div class="spacer"></div>
     {{template "need" .V}}
     <div class="stat clock" id="clock"></div>
   </nav>
 
   <main id="main">
-{{if eq .Page "printers"}}{{template "printerspage" .V}}{{else if eq .Page "history"}}{{template "historypage" .V}}{{else if eq .Page "scan"}}{{template "scanpage" .V}}{{else}}{{template "overview" .V}}{{end}}
+{{if eq .Page "printers"}}{{template "printerspage" .V}}{{else if eq .Page "history"}}{{template "historypage" .V}}{{else if eq .Page "scan"}}{{template "scanpage" .V}}{{else if eq .Page "settings"}}{{template "settingspage" .V}}{{else}}{{template "overview" .V}}{{end}}
   </main>
 
   {{template "foot" .V}}
@@ -31,7 +32,7 @@
   <h4 id="dlg-title"></h4>
   <p id="dlg-text"></p>
   <div class="opts" id="dlg-choice" hidden></div>
-  <div class="row"><button type="button" class="btn" id="dlg-no">Keep printing</button><button type="button" class="btn" id="dlg-yes"></button></div>
+  <div class="row"><button type="button" class="btn" id="dlg-no">keep printing</button><button type="button" class="btn" id="dlg-yes"></button></div>
 </div>
 <script src="/static/skra.js"></script>
 </body>

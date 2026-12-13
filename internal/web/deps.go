@@ -104,4 +104,8 @@ type Deps struct {
 	Scans    *scan.Store
 
 	Paperless Paperless
+
+	// Presets is the path of presets.json. Empty means there are no presets: the
+	// Scan tab shows no preset row and the presets routes answer 404.
+	Presets string
 }

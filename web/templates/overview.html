@@ -1,13 +1,19 @@
 {{/* The overview: the printers, the print form's choices and the queue come
      from fragments.html. The drop zone around the choices is static. */}}
-{{define "overview"}}{{template "printers" .}}
-
+{{define "overview"}}<div class="today">
+<div class="print">
 <div class="sec"><b>print a file</b><span class="rule"></span></div>
-<div class="drop" id="drop">
-  <div class="hint"><i>&#xF0226;</i><span><b>drop a PDF here</b> or press <b>o</b> to <button type="button" id="choose">choose one</button></span></div>
+<div class="panel" id="drop">
+  <button type="button" id="choose"><span class="lbl">choose a file · o</span><span class="t">Drop a file here to print it</span><span class="d">PDF, JPEG, PNG or plain text, up to 200 MB</span></button>
+  {{if .PresetsOn}}<div class="opts presetrow"><label class="k" for="print-preset">preset</label><span id="print-presets" data-src="/print/presets"><span class="wait">looking for presets</span></span><button type="button" class="btn sm" data-print="preset" title="Keep these options as a preset">save as preset</button><span class="src" id="print-src"></span></div>
+  <div class="scanmsg" id="preset-notes" hidden></div>{{end}}
   {{template "opts" .}}
   <input type="file" id="file" accept="application/pdf,image/jpeg,image/png,text/plain" hidden>
 </div>
+</div>
+{{template "printers" .}}
+</div>
+{{if .PresetsOn}}{{template "presetpanel" "print"}}{{end}}
 
 {{template "queue" .}}
 

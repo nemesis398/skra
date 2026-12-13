@@ -54,7 +54,7 @@ var pdf = []byte("%PDF-1.4\n% a page\n%%EOF\n")
 func TestListsFollowPagesAndSort(t *testing.T) {
 	f := newFake(t)
 	zeta, alpha, beta := f.AddDocumentType("zeta"), f.AddDocumentType("Alpha"), f.AddDocumentType("beta")
-	ikk, amazon, bank := f.AddCorrespondent("IKK classic"), f.AddCorrespondent("amazon"), f.AddCorrespondent("Bank")
+	kasse, amazon, bank := f.AddCorrespondent("Nordlicht Kasse"), f.AddCorrespondent("amazon"), f.AddCorrespondent("Bank")
 	c := newClient(t, f)
 	tests := []struct {
 		name string
@@ -62,7 +62,7 @@ func TestListsFollowPagesAndSort(t *testing.T) {
 		want []Item
 	}{
 		{"document types", c.DocumentTypes, []Item{{alpha, "Alpha"}, {beta, "beta"}, {zeta, "zeta"}}},
-		{"correspondents", c.Correspondents, []Item{{amazon, "amazon"}, {bank, "Bank"}, {ikk, "IKK classic"}}},
+		{"correspondents", c.Correspondents, []Item{{amazon, "amazon"}, {bank, "Bank"}, {kasse, "Nordlicht Kasse"}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,12 +87,12 @@ func TestAccount(t *testing.T) {
 
 func TestCreateCorrespondentReusesATakenName(t *testing.T) {
 	f := newFake(t)
-	id := f.AddCorrespondent("IKK classic")
-	got, err := newClient(t, f).CreateCorrespondent(t.Context(), "  ikk classic ")
+	id := f.AddCorrespondent("Nordlicht Kasse")
+	got, err := newClient(t, f).CreateCorrespondent(t.Context(), "  nordlicht kasse ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != id || got.Name != "IKK classic" {
+	if got.ID != id || got.Name != "Nordlicht Kasse" {
 		t.Fatalf("got %+v, want id %d", got, id)
 	}
 	if n := len(f.Correspondents()); n != 1 {
@@ -113,7 +113,7 @@ func TestCreateCorrespondentAfterARace(t *testing.T) {
 				io.WriteString(w, `{"count":0,"next":null,"previous":null,"results":[]}`)
 				return
 			}
-			io.WriteString(w, `{"count":1,"next":null,"previous":null,"results":[{"id":41,"name":"IKK classic"}]}`)
+			io.WriteString(w, `{"count":1,"next":null,"previous":null,"results":[{"id":41,"name":"Nordlicht Kasse"}]}`)
 		case http.MethodPost:
 			creates.Add(1)
 			w.WriteHeader(http.StatusBadRequest)
@@ -122,7 +122,7 @@ func TestCreateCorrespondentAfterARace(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New(srv.URL, writeToken(t, "", "tok"), srv.Client())
-	got, err := c.CreateCorrespondent(t.Context(), "ikk classic")
+	got, err := c.CreateCorrespondent(t.Context(), "nordlicht kasse")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestCreateCorrespondentRefusesAnEmptyName(t *testing.T) {
 
 func TestUploadSendsTitleTypeAndCorrespondent(t *testing.T) {
 	f := newFake(t)
-	dt, co := f.AddDocumentType("Brief"), f.AddCorrespondent("IKK classic")
+	dt, co := f.AddDocumentType("Brief"), f.AddCorrespondent("Nordlicht Kasse")
 	u := Upload{FileName: "skra-abc-1.pdf", Title: "Beitrag 2027", DocumentType: dt, Correspondent: co}
 	task, err := newClient(t, f).Upload(t.Context(), u, bytes.NewReader(pdf), int64(len(pdf)))
 	if err != nil {

@@ -5,8 +5,10 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -14,6 +16,8 @@ import (
 	"net/textproto"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -288,7 +292,7 @@ func TestQueueButtonsFollowTheJobState(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-confirm="It is printing on the Brother. The sheet in the printer may still come out."`,
-		`data-confirm-label="Cancel job 12"`,
+		`data-confirm-label="cancel job 12"`,
 		`data-confirm-title="Cancel &#34;Invoice.pdf&#34;?"`,
 	} {
 		if !strings.Contains(printing, want) {
@@ -312,7 +316,7 @@ func TestQueueButtonsFollowTheJobState(t *testing.T) {
 
 func TestPageOffersThePrintForm(t *testing.T) {
 	body := pageFor(t, twoJobs())
-	for _, want := range []string{`id="opts"`, `data-printers=`, `Virtual-MFC`, `id="dialog"`, `id="dlg-yes"`, `Keep printing`, `data-act="testpage" data-printer="Virtual-MFC"`} {
+	for _, want := range []string{`id="opts"`, `data-printers=`, `Virtual-MFC`, `id="dialog"`, `id="dlg-yes"`, `keep printing`, `data-act="testpage" data-printer="Virtual-MFC"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -971,5 +975,182 @@ func TestActionsWithCUPSDownSayWhatToDo(t *testing.T) {
 	}
 	if body := get(h, "/printers/log").Body.String(); !strings.Contains(body, want) || strings.Contains(body, "dial unix") {
 		t.Errorf("the log section does not give %q alone", want)
+	}
+}
+
+// --- copies, quality and paper ---
+
+// printer with the three lists a driverless printer sends.
+func withOptions() cups.Printer {
+	p := brother()
+	p.QualitySupported, p.QualityDefault = []int{3, 4, 5}, 4
+	p.MediaSupported = []string{"na_letter_8.5x11in", "iso_a4_210x297mm", "iso_a5_148x210mm", "custom_min_75x127mm"}
+	p.MediaDefault = "iso_a4_210x297mm"
+	return p
+}
+
+// printed sends a one-line text file with the fields and returns the answer.
+func printWith(s *Server, h http.Handler, fields ...[2]string) *httptest.ResponseRecorder {
+	return upload(s, h, append([][2]string{{"printer", "Virtual-MFC"}}, fields...), "a.txt", strings.NewReader("hello\n"), -1)
+}
+
+func TestPrintPassesCopiesQualityPaper(t *testing.T) {
+	var got cups.JobOptions
+	f := &fakeCUPS{printers: []cups.Printer{withOptions()}, def: "Virtual-MFC",
+		print: func(_, _, _ string, o cups.JobOptions, doc io.Reader) (int, error) {
+			got = o
+			io.Copy(io.Discard, doc)
+			return 5, nil
+		}}
+	s, h := actionServer(t, f)
+	rec := printWith(s, h, [2]string{"copies", "2"}, [2]string{"quality", "3"}, [2]string{"paper", "iso_a5_148x210mm"})
+	if rec.Code != 200 {
+		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if want := (cups.JobOptions{Copies: 2, Quality: 3, Media: "iso_a5_148x210mm"}); got != want {
+		t.Errorf("CUPS was given %+v, want %+v", got, want)
+	}
+	// Empty fields are not sent: the queue's own defaults apply.
+	got = cups.JobOptions{Copies: 9}
+	if rec = printWith(s, h, [2]string{"copies", ""}, [2]string{"quality", ""}, [2]string{"paper", ""}); rec.Code != 200 {
+		t.Fatalf("empty fields: status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if want := (cups.JobOptions{}); got != want {
+		t.Errorf("empty fields gave %+v, want %+v", got, want)
+	}
+}
+
+func TestPrintRefusesUnlistedOptions(t *testing.T) {
+	const (
+		paper   = "That paper is not one this printer offers."
+		quality = "That quality is not one this printer offers."
+		copies  = "Copies are 1 to 99."
+	)
+	bare := brother() // lists no quality and no paper
+	tests := []struct {
+		name  string
+		p     cups.Printer
+		field [2]string
+		want  string
+	}{
+		{"paper not listed", withOptions(), [2]string{"paper", "iso_a3_297x420mm"}, paper},
+		{"paper on a printer that lists none", bare, [2]string{"paper", "iso_a4_210x297mm"}, paper},
+		{"paper that is no keyword", withOptions(), [2]string{"paper", "a4 \x00"}, paper},
+		{"quality not listed", withOptions(), [2]string{"quality", "2"}, quality},
+		{"quality that is no number", withOptions(), [2]string{"quality", "high"}, quality},
+		{"quality on a printer that lists none", bare, [2]string{"quality", "4"}, quality},
+		{"no copies", withOptions(), [2]string{"copies", "0"}, copies},
+		{"too many copies", withOptions(), [2]string{"copies", "100"}, copies},
+		{"copies that are no number", withOptions(), [2]string{"copies", "two"}, copies},
+		{"negative copies", withOptions(), [2]string{"copies", "-1"}, copies},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeCUPS{printers: []cups.Printer{tc.p}, def: "Virtual-MFC"}
+			s, h := actionServer(t, f)
+			rec := printWith(s, h, tc.field)
+			if rec.Code != 400 || rec.Body.String() != tc.want {
+				t.Errorf("status %d, body %q, want 400 %q", rec.Code, rec.Body.String(), tc.want)
+			}
+			if n := f.prints(); n != 0 {
+				t.Errorf("%d jobs were sent", n)
+			}
+		})
+	}
+}
+
+func TestPrintWithoutOptionsStaysAsToday(t *testing.T) {
+	var got cups.JobOptions
+	f := &fakeCUPS{printers: []cups.Printer{brother()}, def: "Virtual-MFC",
+		print: func(_, _, _ string, o cups.JobOptions, doc io.Reader) (int, error) {
+			got = o
+			io.Copy(io.Discard, doc)
+			return 5, nil
+		}}
+	s, h := actionServer(t, f)
+	if rec := printWith(s, h, [2]string{"sides", "one-sided"}); rec.Code != 200 {
+		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if want := (cups.JobOptions{Sides: "one-sided"}); got != want {
+		t.Errorf("CUPS was given %+v, want %+v", got, want)
+	}
+}
+
+func TestOptsCarryQualityAndMedia(t *testing.T) {
+	body := pageFor(t, &fakeCUPS{printers: []cups.Printer{withOptions(), brother()}, def: "Virtual-MFC"})
+	m := regexp.MustCompile(`data-printers="([^"]*)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("the page has no data-printers")
+	}
+	var list []optPrinter
+	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &list); err != nil || len(list) != 2 {
+		t.Fatalf("data-printers: %v, %s", err, m[1])
+	}
+	rich, bare := list[0], list[1]
+	if !slices.Equal(rich.Quality, []int{3, 4, 5}) || rich.QualityDefault != 4 {
+		t.Errorf("quality = %v, default %d", rich.Quality, rich.QualityDefault)
+	}
+	// The printer's default is first, the rest keep the order the printer sent.
+	if want := []string{"iso_a4_210x297mm", "na_letter_8.5x11in", "iso_a5_148x210mm", "custom_min_75x127mm"}; !slices.Equal(rich.Media, want) || rich.MediaDefault != "iso_a4_210x297mm" {
+		t.Errorf("media = %v, default %q", rich.Media, rich.MediaDefault)
+	}
+	for k, want := range map[string]string{"3": "draft", "4": "normal", "5": "high", "iso_a4_210x297mm": "A4", "na_letter_8.5x11in": "Letter", "custom_min_75x127mm": "custom_min_75x127mm"} {
+		if rich.Words[k] != want {
+			t.Errorf("words[%q] = %q, want %q", k, rich.Words[k], want)
+		}
+	}
+	// A printer that lists none sends none, so the row leaves the controls out.
+	if len(bare.Quality) != 0 || len(bare.Media) != 0 || len(bare.Words) != 0 {
+		t.Errorf("the bare printer carries %+v", bare)
+	}
+}
+
+// A queue whose default paper is not in its list, or that names none, starts
+// on "printer's default", which sends no paper. It never starts on a paper
+// skrá picked.
+func TestOptsInventNoPaper(t *testing.T) {
+	for _, def := range []string{"", "iso_a3_297x420mm"} {
+		p := withOptions()
+		p.MediaDefault = def
+		var o optPrinter
+		printOptions(&o, p)
+		if want := append([]string{""}, p.MediaSupported...); !slices.Equal(o.Media, want) || o.MediaDefault != "" || o.Words[""] != "printer's default" {
+			t.Errorf("default %q: media = %q, default %q, words %q", def, o.Media, o.MediaDefault, o.Words)
+		}
+	}
+}
+
+func TestWords(t *testing.T) {
+	for _, tc := range []struct{ key, value, want string }{
+		{"paper", "iso_a4_210x297mm", "A4"},
+		{"paper", "na_letter_8.5x11in", "Letter"},
+		{"paper", "iso_a5_148x210mm", "A5"},
+		{"paper", "na_index-4x6_4x6in", "10 × 15 cm"},
+		{"paper", "iso_a6_105x148mm", "A6"},
+		{"paper", "om_small-photo_100x150mm", "om_small-photo_100x150mm"},
+		{"sides", "one-sided", "1-sided"},
+		{"sides", "two-sided-long-edge", "2-sided, long edge"},
+		{"sides", "two-sided-short-edge", "2-sided, short edge"},
+		{"sides", "other", "other"},
+		{"quality", "3", "draft"},
+		{"quality", "4", "normal"},
+		{"quality", "5", "high"},
+		{"quality", "draft", "draft"},
+		{"quality", "7", "7"},
+		{"color", "color", "color"},
+	} {
+		if got := words(tc.key, tc.value); got != tc.want {
+			t.Errorf("words(%q, %q) = %q, want %q", tc.key, tc.value, got, tc.want)
+		}
+	}
+	// The Settings tab takes its words from the same function.
+	for _, tc := range []struct{ key, raw, want string }{
+		{"paper", `"iso_a4_210x297mm"`, "A4"},
+		{"sides", `"two-sided-long-edge"`, "2-sided, long edge"},
+		{"quality", `"high"`, "high"},
+	} {
+		if got := factWords(tc.key, json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("factWords(%q, %s) = %q, want %q", tc.key, tc.raw, got, tc.want)
+		}
 	}
 }

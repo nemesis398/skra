@@ -96,7 +96,7 @@ func TestLiveUnreachableIsAwayNotRed(t *testing.T) {
 	q.set(p.DeviceURI, printer.Live{Reachable: false, At: time.Now()})
 	body := pageWithLive(t, liveServer(&fakeCUPS{printers: []cups.Printer{p}}, q))
 
-	for _, want := range []string{`class="pr away"`, `class="st away"`, "away", "ink as of", "the last time CUPS spoke to it"} {
+	for _, want := range []string{`class="panel pr away"`, `class="st away"`, "away", "ink as of", "the last time CUPS spoke to it"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -126,7 +126,7 @@ func TestLiveReachableBeatsCUPSOffline(t *testing.T) {
 	q := &fakeQuery{}
 	q.set(p.DeviceURI, printer.Live{Reachable: true, Markers: liveInks(), At: time.Now()})
 	body := pageWithLive(t, liveServer(&fakeCUPS{printers: []cups.Printer{p}}, q))
-	if strings.Contains(body, `class="st away"`) || strings.Contains(body, `class="pr away"`) {
+	if strings.Contains(body, `class="st away"`) || strings.Contains(body, `class="panel pr away"`) {
 		t.Error("a printer that answered is not away because CUPS still says offline")
 	}
 	if !strings.Contains(body, "ready") || !strings.Contains(body, "91 %") || strings.Contains(body, "ink as of") {
@@ -266,7 +266,7 @@ func TestLiveOnlyAsksPrintersItCanReach(t *testing.T) {
 			t.Errorf("%s has no live entry", n)
 		}
 	}
-	if got := strings.Count(body, `class="pr away"`); got != len(queried) {
+	if got := strings.Count(body, `class="panel pr away"`); got != len(queried) {
 		t.Errorf("%d cells are away, want %d: only the queried printers can be away without CUPS saying so", got, len(queried))
 	}
 	if got := strings.Count(body, "ink as of"); got != len(queried)+len(skipped) {

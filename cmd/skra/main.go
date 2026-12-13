@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/nemesis398/skra/internal/activation"
@@ -15,6 +16,7 @@ import (
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/paperless"
+	"github.com/nemesis398/skra/internal/presets"
 	"github.com/nemesis398/skra/internal/printer"
 	"github.com/nemesis398/skra/internal/scan"
 	"github.com/nemesis398/skra/internal/store"
@@ -29,7 +31,8 @@ func main() {
 }
 
 func run() error {
-	cfg, err := config.Load(config.DefaultPath())
+	cfgPath := config.DefaultPath()
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -75,6 +78,13 @@ func run() error {
 			return c, nil
 		},
 		Scans: scans,
+	}
+	// The presets sit next to the config. The built-ins are written when the
+	// file is missing; a file that cannot be written is no reason not to run,
+	// as the Scan tab then says the file is not there.
+	deps.Presets = filepath.Join(filepath.Dir(cfgPath), "presets.json")
+	if err := presets.Init(deps.Presets); err != nil {
+		log.Printf("skra: presets: %v", err)
 	}
 	if cfg.Paperless != nil {
 		deps.Paperless = paperless.New(cfg.Paperless.URL, cfg.Paperless.TokenFile, nil)
