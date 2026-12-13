@@ -158,8 +158,7 @@ func shortFacts(rs []presets.Resolved) string {
 }
 
 func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	tree, ok := treeOf(r.URL.Query().Get("t"))
@@ -267,8 +266,7 @@ func valueText(raw json.RawMessage) string {
 }
 
 func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -408,8 +406,7 @@ func overrideText(names []string) string {
 // tree and the path, and the refusals that need no look at the file. It
 // answers by itself when it refuses.
 func (s *Server) settingsWrite(w http.ResponseWriter, r *http.Request) (url.Values, presets.Ref, bool) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return nil, presets.Ref{}, false
 	}
 	f, ok := postedForm(w, r)
@@ -691,8 +688,7 @@ func moveValue(raw json.RawMessage) string {
 }
 
 func (s *Server) settingsMovePreview(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -837,8 +833,7 @@ func (s *Server) settingsDelete(w http.ResponseWriter, r *http.Request) {
 // --- export and import ---
 
 func (s *Server) settingsExport(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -945,8 +940,7 @@ func importName(filename string) string {
 }
 
 func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	f, data, filename, refusal := readImport(w, r)

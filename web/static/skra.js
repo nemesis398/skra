@@ -929,7 +929,11 @@ function tieScanForm() {
 // the save row, in the color the server names: a scanner that is away is
 // never red.
 function scanNote(text, cls, id = "scan-note") {
-  const el = $(id);
+  setNote($(id), text, cls);
+}
+
+// setNote puts a message into one of the scanmsg lines; empty text hides it.
+function setNote(el, text, cls = "") {
   el.textContent = text;
   el.className = cls ? `scanmsg ${cls}` : "scanmsg";
   el.hidden = !text;
@@ -1849,10 +1853,7 @@ let presetReplace = false; // the name is taken and the person has been asked
 const presetOpen = () => Boolean($("preset-panel")) && !$("preset-panel").hidden;
 
 function presetPanelNote(text, cls = "") {
-  const el = $("preset-note");
-  el.textContent = text;
-  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
-  el.hidden = !text;
+  setNote($("preset-note"), text, cls);
 }
 
 function presetSaveLabel() {
@@ -2155,10 +2156,7 @@ function syncEditRow(r) {
 
 function editNote(text, cls = "") {
   const el = $("pedit-note");
-  if (!el) return;
-  el.textContent = text;
-  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
-  el.hidden = !text;
+  if (el) setNote(el, text, cls);
 }
 
 async function openEdit(row) {
@@ -2375,10 +2373,7 @@ const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const rowAt = (tree, path) => [...$(`settings-${tree}`).querySelectorAll(".prow")].find((r) => sameJson(rowPath(r), path));
 const actNote = (text, cls = "") => {
   const el = $("act-note");
-  if (!el) return;
-  el.textContent = text;
-  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
-  el.hidden = !text;
+  if (el) setNote(el, text, cls);
 };
 let actAsked = 0; // the newest question of the move list; an older answer is dropped
 

@@ -56,6 +56,15 @@ func (s *Server) presetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /presets/print/update", s.presetUpdate(presets.Print))
 }
 
+// presetsOff answers 404 and says so when the config has no presets file.
+func (s *Server) presetsOff(w http.ResponseWriter) bool {
+	if s.deps.Presets != "" {
+		return false
+	}
+	reply(w, http.StatusNotFound, presetsOffText)
+	return true
+}
+
 // --- reading the file ---
 
 // readPresets reads the presets file afresh. A file that is not there is an
@@ -199,8 +208,7 @@ func hasSep(path []string) bool {
 }
 
 func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	f, stamp, sentence := s.readPresets()
@@ -225,8 +233,7 @@ func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
 // presetListPrint is the print row's preset select: the flat list, without
 // folders.
 func (s *Server) presetListPrint(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	f, stamp, sentence := s.readPresets()
@@ -321,8 +328,7 @@ var (
 )
 
 func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -686,16 +692,6 @@ func postedForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 	return r.PostForm, true
 }
 
-// presetSave saves the form as a new preset of the tree.
-func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { s.presetSaveTo(tree, w, r) }
-}
-
-// presetUpdate writes the changed fields of the form into the preset.
-func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { s.presetUpdateTo(tree, w, r) }
-}
-
 // presetFormValues is the values of a posted form for the tree. A print row
 // has no folder and no fields that depend on a destination.
 func (s *Server) presetFormValues(ctx context.Context, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
@@ -705,93 +701,93 @@ func (s *Server) presetFormValues(ctx context.Context, tree presets.Tree, f url.
 	return s.presetValues(ctx, f, all)
 }
 
-func (s *Server) presetSaveTo(tree presets.Tree, w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
-		return
-	}
-	f, ok := postedForm(w, r)
-	if !ok {
-		return
-	}
-	name := f.Get("name")
-	if err := presets.CheckName(name); err != nil {
-		reply(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
-	defer cancel()
-	values, refusal := s.presetFormValues(ctx, tree, f, true)
-	if refusal != nil {
-		replyRefusal(w, refusal)
-		return
-	}
-	folder := presets.Ref{Tree: tree, Path: f["p"]}
-	if tree == presets.Print {
-		folder.Path = nil // a print preset has no folder
-	}
-	replace := f.Get("replace") == "true"
-	target := presets.Ref{Tree: tree, Path: append(slices.Clone(folder.Path), name)}
-	_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
-		err := file.Save(folder, name, values, replace)
-		switch {
-		case errors.Is(err, presets.ErrNoEntry):
-			return refuse(http.StatusNotFound, goneFolderText)
-		case errors.Is(err, presets.ErrNameTaken) && !replace && (tree == presets.Scan && isPreset(file, target.Path) || tree == presets.Print && isPrintPreset(file, target.Path)):
-			e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", name))
-			e.Ask = "replace"
-			return e
+// presetSave saves the form as a new preset of the tree.
+func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.presetsOff(w) {
+			return
 		}
-		return err
-	})
-	if refusal != nil {
-		if refusal.Failed {
-			s.record(r, "preset.save", target.String(), "", refusal)
+		f, ok := postedForm(w, r)
+		if !ok {
+			return
 		}
-		replyRefusal(w, refusal)
-		return
+		name := f.Get("name")
+		if err := presets.CheckName(name); err != nil {
+			reply(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
+		defer cancel()
+		values, refusal := s.presetFormValues(ctx, tree, f, true)
+		if refusal != nil {
+			replyRefusal(w, refusal)
+			return
+		}
+		folder := presets.Ref{Tree: tree, Path: f["p"]}
+		if tree == presets.Print {
+			folder.Path = nil // a print preset has no folder
+		}
+		replace := f.Get("replace") == "true"
+		target := presets.Ref{Tree: tree, Path: append(slices.Clone(folder.Path), name)}
+		_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+			err := file.Save(folder, name, values, replace)
+			switch {
+			case errors.Is(err, presets.ErrNoEntry):
+				return refuse(http.StatusNotFound, goneFolderText)
+			case errors.Is(err, presets.ErrNameTaken) && !replace && (tree == presets.Scan && isPreset(file, target.Path) || tree == presets.Print && isPrintPreset(file, target.Path)):
+				e := refuse(http.StatusConflict, fmt.Sprintf("There is already a preset called %q here. Replace it?", name))
+				e.Ask = "replace"
+				return e
+			}
+			return err
+		})
+		if refusal != nil {
+			if refusal.Failed {
+				s.record(r, "preset.save", target.String(), "", refusal)
+			}
+			replyRefusal(w, refusal)
+			return
+		}
+		s.record(r, "preset.save", target.String(), "", nil)
+		reply(w, http.StatusOK, fmt.Sprintf("Saved the preset %q.", name))
 	}
-	s.record(r, "preset.save", target.String(), "", nil)
-	reply(w, http.StatusOK, fmt.Sprintf("Saved the preset %q.", name))
 }
 
-func (s *Server) presetUpdateTo(tree presets.Tree, w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
-		return
-	}
-	f, ok := postedForm(w, r)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
-	defer cancel()
-	values, refusal := s.presetFormValues(ctx, tree, f, false)
-	if refusal != nil {
-		replyRefusal(w, refusal)
-		return
-	}
-	if len(values) == 0 {
-		reply(w, http.StatusBadRequest, nothingToSaveTxt)
-		return
-	}
-	target := presets.Ref{Tree: tree, Path: f["p"]}
-	_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
-		return file.Update(target, values)
-	})
-	if refusal != nil {
-		if refusal.Failed {
-			s.record(r, "preset.update", target.String(), "", refusal)
+// presetUpdate writes the changed fields of the form into the preset.
+func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.presetsOff(w) {
+			return
 		}
-		replyRefusal(w, refusal)
-		return
+		f, ok := postedForm(w, r)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
+		defer cancel()
+		values, refusal := s.presetFormValues(ctx, tree, f, false)
+		if refusal != nil {
+			replyRefusal(w, refusal)
+			return
+		}
+		if len(values) == 0 {
+			reply(w, http.StatusBadRequest, nothingToSaveTxt)
+			return
+		}
+		target := presets.Ref{Tree: tree, Path: f["p"]}
+		_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+			return file.Update(target, values)
+		})
+		if refusal != nil {
+			if refusal.Failed {
+				s.record(r, "preset.update", target.String(), "", refusal)
+			}
+			replyRefusal(w, refusal)
+			return
+		}
+		s.record(r, "preset.update", target.String(), "", nil)
+		reply(w, http.StatusOK, fmt.Sprintf("Updated the preset %q.", targetName(target.Path)))
 	}
-	s.record(r, "preset.update", target.String(), "", nil)
-	name := ""
-	if n := len(target.Path); n > 0 {
-		name = target.Path[n-1]
-	}
-	reply(w, http.StatusOK, fmt.Sprintf("Updated the preset %q.", name))
 }
 
 // --- the print row ---
@@ -826,8 +822,7 @@ func twoSided(sides []string) string {
 // row's own terms: the queue first, and for each other field the queue's
 // default when the queue does not list what the preset asks for.
 func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Presets == "" {
-		reply(w, http.StatusNotFound, presetsOffText)
+	if s.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
