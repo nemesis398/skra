@@ -200,25 +200,43 @@ func (c *Client) findCorrespondent(ctx context.Context, name string) (Item, bool
 	return *match, true, nil
 }
 
-// FindByFileName is the id of the filed document whose original file name is
-// name, ignoring case.
-func (c *Client) FindByFileName(ctx context.Context, name string) (int, bool, error) {
+// Document is a filed document: its id, its title and its pages.
+type Document struct {
+	ID    int
+	Title string
+	Pages int
+}
+
+// FindByFileName is every filed document whose original file name is name,
+// ignoring case, lowest id first. Paperless gives each part of a split stack
+// the upload's file name, so a send of one file can be several documents. A
+// document whose page count Paperless has not set has 0 pages.
+func (c *Client) FindByFileName(ctx context.Context, name string) ([]Document, error) {
 	var p struct {
 		Results []struct {
 			ID           int    `json:"id"`
+			Title        string `json:"title"`
 			OriginalName string `json:"original_file_name"`
+			PageCount    *int   `json:"page_count"`
 		} `json:"results"`
 	}
-	q := url.Values{"original_filename__iexact": {name}, "fields": {"id,title,original_file_name"}}
+	q := url.Values{"original_filename__iexact": {name}, "fields": {"id,title,original_file_name,page_count"}, "page_size": {"1000"}}
 	if err := c.getJSON(ctx, "/api/documents/", q, &p); err != nil {
-		return 0, false, err
+		return nil, err
 	}
+	var docs []Document
 	for _, d := range p.Results {
-		if strings.EqualFold(d.OriginalName, name) {
-			return d.ID, true, nil
+		if !strings.EqualFold(d.OriginalName, name) {
+			continue
 		}
+		doc := Document{ID: d.ID, Title: d.Title}
+		if d.PageCount != nil {
+			doc.Pages = max(0, *d.PageCount)
+		}
+		docs = append(docs, doc)
 	}
-	return 0, false, nil
+	slices.SortFunc(docs, func(a, b Document) int { return cmp.Compare(a.ID, b.ID) })
+	return docs, nil
 }
 
 // Upload posts pdf, which holds size bytes, to post_document and returns

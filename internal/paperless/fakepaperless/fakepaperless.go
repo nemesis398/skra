@@ -15,6 +15,7 @@
 package fakepaperless
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -51,7 +52,8 @@ func tooLong(field string) string {
 	return fmt.Sprintf(`{"%s":["Ensure this field has no more than %d characters."]}`, field, maxChars)
 }
 
-// Doc is a document posted to the fake.
+// Doc is a document posted to the fake. A split upload makes several, each
+// with the upload's file name and title.
 type Doc struct {
 	ID            int
 	Title         string
@@ -59,6 +61,7 @@ type Doc struct {
 	Correspondent int
 	FileName      string // the upload's file name, Paperless's original_file_name
 	Size          int64  // bytes of the file
+	Pages         int    // the pages of the PDF, or of the part of a split upload; 0 is answered as null
 	Task          string // the task id the upload was answered with
 	Filed         bool   // whether a search finds it yet
 }
@@ -77,8 +80,17 @@ type object struct {
 
 type doc struct {
 	Doc
-	at  time.Time
-	now bool // FileNow filed it
+	at    time.Time
+	now   bool          // FileNow filed it
+	after time.Duration // how much later than FileAfter it is filed
+	lost  bool          // it is never filed, as a part that failed in Paperless
+}
+
+// Part is one document of a split upload.
+type Part struct {
+	Pages int           // how many pages Paperless counts in it
+	After time.Duration // filed this much later than FileAfter
+	Never bool          // never filed, until FileNow
 }
 
 // Fake is a Paperless behind an httptest server on an in-memory listener.
@@ -99,6 +111,7 @@ type Fake struct {
 	answer400      string
 	dropAfterBody  bool
 	tooBig         bool
+	split          []Part
 }
 
 // New starts a fake Paperless with a random token, no objects, and documents
@@ -218,6 +231,12 @@ func (f *Fake) FileNow() {
 	})
 }
 
+// SplitNext makes the next upload several documents, as Paperless does at a
+// separator sheet or an ASN sticker: one for each part, in order, all with the
+// upload's file name and title. The parts need not add up to the pages of the
+// upload, as the separator sheets are dropped.
+func (f *Fake) SplitNext(parts ...Part) { f.set(func() { f.split = slices.Clone(parts) }) }
+
 // RefuseToken answers every request with 401.
 func (f *Fake) RefuseToken() { f.set(func() { f.refuseToken = true }) }
 
@@ -239,7 +258,7 @@ func (f *Fake) set(change func()) {
 
 // filed reports whether d is findable; f.mu is held.
 func (f *Fake) filed(d doc) bool {
-	return d.now || !f.neverFile && time.Since(d.at) >= f.fileAfter
+	return d.now || !f.neverFile && !d.lost && time.Since(d.at) >= f.fileAfter+d.after
 }
 
 // version answers 406 unless Accept names application/json version 10, as
@@ -293,7 +312,7 @@ func (f *Fake) listTypes(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	all := slices.Clone(f.types)
 	f.mu.Unlock()
-	page(w, r, filterName(r, all, func(o object) string { return o.Name }))
+	page(w, r, filterName(r, all, func(o object) string { return o.Name }), pageSize)
 }
 
 func (f *Fake) listCorrespondents(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +322,7 @@ func (f *Fake) listCorrespondents(w http.ResponseWriter, r *http.Request) {
 		all = append(all, map[string]any{"id": c.ID, "name": c.Name, "match": "", "matching_algorithm": c.MatchingAlgorithm})
 	}
 	f.mu.Unlock()
-	page(w, r, filterName(r, all, func(o map[string]any) string { return o["name"].(string) }))
+	page(w, r, filterName(r, all, func(o map[string]any) string { return o["name"].(string) }), pageSize)
 }
 
 // filterName applies name__iexact when it is given.
@@ -321,8 +340,9 @@ func filterName[T any](r *http.Request, all []T, name func(T) string) []T {
 	return out
 }
 
-// page answers one page of all as Django REST framework does.
-func page[T any](w http.ResponseWriter, r *http.Request, all []T) {
+// page answers one page of all, size objects long, as Django REST framework
+// does.
+func page[T any](w http.ResponseWriter, r *http.Request, all []T, size int) {
 	n := 1
 	if p := r.URL.Query().Get("page"); p != "" {
 		var err error
@@ -331,12 +351,12 @@ func page[T any](w http.ResponseWriter, r *http.Request, all []T) {
 			return
 		}
 	}
-	start := (n - 1) * pageSize
+	start := (n - 1) * size
 	if start > len(all) || (start == len(all) && n > 1) {
 		answer(w, http.StatusNotFound, map[string]string{"detail": "Invalid page."})
 		return
 	}
-	end := min(start+pageSize, len(all))
+	end := min(start+size, len(all))
 	var next any
 	if end < len(all) {
 		q := r.URL.Query()
@@ -440,6 +460,19 @@ func (f *Fake) postDocument(w http.ResponseWriter, r *http.Request) {
 	d.ID = f.nextID
 	d.Task = fmt.Sprintf("%08x-0000-4000-8000-%012x", d.ID, d.ID)
 	f.docs = append(f.docs, doc{Doc: d, at: time.Now()})
+	if parts := f.split; len(parts) > 0 {
+		f.split = nil
+		f.docs = f.docs[:len(f.docs)-1]
+		for i, p := range parts {
+			part := d
+			if i > 0 {
+				f.nextID++
+				part.ID = f.nextID
+			}
+			part.Pages = p.Pages
+			f.docs = append(f.docs, doc{Doc: part, at: time.Now(), after: p.After, lost: p.Never})
+		}
+	}
 	if f.dropAfterBody {
 		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 			_ = conn.Close()
@@ -469,9 +502,11 @@ func readDocument(r *http.Request) (Doc, map[string]bool, error) {
 		given[part.FormName()] = true
 		if part.FormName() == "document" {
 			d.FileName = part.FileName()
-			if d.Size, err = io.Copy(io.Discard, part); err != nil {
+			var pages pageCounter
+			if d.Size, err = io.Copy(&pages, part); err != nil {
 				return d, given, err
 			}
+			d.Pages = pages.n
 			continue
 		}
 		v, err := value(part)
@@ -493,6 +528,24 @@ func readDocument(r *http.Request) (Doc, map[string]bool, error) {
 	}
 }
 
+// pageMark starts the object of a page in a PDF, as skrá writes it; the object
+// of the page tree has an s after Page.
+var pageMark = []byte("/Type /Page ")
+
+// pageCounter counts the pages of a PDF written to it, without holding it.
+type pageCounter struct {
+	n    int
+	tail []byte
+}
+
+func (c *pageCounter) Write(p []byte) (int, error) {
+	data := append(c.tail, p...)
+	c.n += bytes.Count(data, pageMark)
+	// What is kept cannot hold a whole mark, so none is counted twice.
+	c.tail = slices.Clone(data[max(0, len(data)-len(pageMark)+1):])
+	return len(p), nil
+}
+
 func value(part *multipart.Part) (string, error) {
 	b, err := io.ReadAll(io.LimitReader(part, 1<<12))
 	return string(b), err
@@ -500,15 +553,38 @@ func value(part *multipart.Part) (string, error) {
 
 func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	want := r.URL.Query().Get("original_filename__iexact")
+	size := pageSize
+	if n, err := strconv.Atoi(r.URL.Query().Get("page_size")); err == nil && n > 0 {
+		size = n
+	}
+	// Like Paperless, the answer holds only the fields the query names, and
+	// the newest document comes first.
+	var only []string
+	if fields := r.URL.Query().Get("fields"); fields != "" {
+		only = strings.Split(fields, ",")
+	}
 	f.mu.Lock()
 	var found []map[string]any
 	for _, d := range f.docs {
 		if f.filed(d) && (want == "" || strings.EqualFold(d.FileName, want)) {
-			found = append(found, map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName})
+			var count any // a document whose pages are not counted has null
+			if d.Pages > 0 {
+				count = d.Pages
+			}
+			all := map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName, "page_count": count}
+			if only != nil {
+				for k := range all {
+					if !slices.Contains(only, k) {
+						delete(all, k)
+					}
+				}
+			}
+			found = append(found, all)
 		}
 	}
 	f.mu.Unlock()
-	page(w, r, found)
+	slices.Reverse(found) // the documents are kept oldest first
+	page(w, r, found, size)
 }
 
 // pipeListener is a net.Listener whose connections are net.Pipe pairs, so

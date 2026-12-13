@@ -1024,3 +1024,258 @@ func TestLoadRefusesABadSend(t *testing.T) {
 		t.Errorf("send = %+v, %v; want the first send of the session", rec, ok)
 	}
 }
+
+// TestPartialUnlocks: a send that Paperless split, or filed in part, frees the
+// pages from each state in which it is locked, and the scan keeps what arrived.
+func TestPartialUnlocks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		accept bool
+	}{{"sending", false}, {"accepted", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, dir := newStore(t)
+			s := newSession(t, st)
+			addPages(t, s, 5)
+			if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+				t.Fatal(err)
+			}
+			if tc.accept {
+				if err := s.Accept("task-1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Partial(1, 2); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Rotate(1, 90); err != nil {
+				t.Errorf("Rotate after Partial = %v, want no error", err)
+			}
+			rec, ok := s.Send()
+			if !ok || rec.State != Partial || rec.Docs != 1 || rec.Filed != 2 || rec.Sent != 5 || rec.N != 1 {
+				t.Errorf("send = %+v, %v; want a partial send of 1 document with 2 of 5 pages", rec, ok)
+			}
+			// The state survives a restart, and the next send gets the next number.
+			st2, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := st2.Get(s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec2, _ := got.Send(); rec2.State != Partial || rec2.Docs != 1 || rec2.Filed != 2 || rec2.Sent != 5 {
+				t.Errorf("after the reload send = %+v, want %+v", rec2, rec)
+			}
+			next, err := got.BeginSend("Invoice", 1, 1, sendNow)
+			if err != nil || next.N != 2 || next.Docs != 0 || next.Filed != 0 {
+				t.Errorf("next send = %+v, %v; want number 2 without a count", next, err)
+			}
+		})
+	}
+}
+
+// TestPartialNeedsASendOnItsWay: from any other state Partial refuses and
+// changes nothing, and so does a count that cannot be.
+func TestPartialNeedsASendOnItsWay(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	if err := s.Partial(1, 1); err == nil {
+		t.Error("Partial with no send was taken")
+	}
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Partial(0, 0); err == nil {
+		t.Error("Partial of no document was taken")
+	}
+	if err := s.Partial(1, -1); err == nil {
+		t.Error("Partial of a negative page count was taken")
+	}
+	if rec, _ := s.Send(); rec.State != Sending || rec.Docs != 0 {
+		t.Errorf("send = %+v, want it sending still", rec)
+	}
+	if err := s.CancelSend(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Partial(1, 1); err == nil {
+		t.Error("Partial after a cancelled send was taken")
+	}
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Overdue(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Partial(1, 1); err == nil {
+		t.Error("Partial after an overdue send was taken")
+	}
+	if rec, _ := s.Send(); rec.State != Overdue {
+		t.Errorf("state = %q, want overdue", rec.State)
+	}
+}
+
+// TestFailedPartialChangesNothing: a manifest that cannot be written leaves
+// the send as it was, still locked.
+func TestFailedPartialChangesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the root writes to a directory without write rights")
+	}
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+		t.Fatal(err)
+	}
+	sd := filepath.Join(dir, "scans", s.ID)
+	if err := os.Chmod(sd, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sd, 0o700) })
+	if err := s.Partial(1, 0); err == nil {
+		t.Error("Partial on a scan that cannot be written was taken")
+	}
+	if rec, _ := s.Send(); rec.State != Sending || rec.Docs != 0 || rec.Filed != 0 || rec.Sent != 0 {
+		t.Errorf("send = %+v, want it sending without a count", rec)
+	}
+	if err := s.Rotate(1, 90); !errors.Is(err, ErrSending) {
+		t.Errorf("Rotate after the failed Partial = %v, want ErrSending", err)
+	}
+}
+
+// TestSessionJSONOfBeforeLoads: a session.json written before Partial existed,
+// with an overdue send and no counts, loads as it was; a partial one with a
+// count that cannot be is refused.
+func TestSessionJSONOfBeforeLoads(t *testing.T) {
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 1)
+	mf := filepath.Join(dir, "scans", s.ID, manifestName)
+	send := func(state, counts string) string {
+		return fmt.Sprintf(`{"N": 1, "FileName": %q, "Title": "Invoice", "DocumentType": 3, "Correspondent": 7, "State": %q, "Task": "t", "At": "2026-11-14T09:41:07Z"%s}`,
+			sendName(s.ID, 1), state, counts)
+	}
+	load := func(send string) (Send, error) {
+		if err := os.WriteFile(mf, []byte(manifestJSON(s.ID, send)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st2, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := st2.Get(s.ID)
+		if err != nil {
+			return Send{}, err
+		}
+		rec, _ := got.Send()
+		return rec, nil
+	}
+	if rec, err := load(send("overdue", "")); err != nil || rec.State != Overdue || rec.Docs != 0 || rec.Filed != 0 {
+		t.Errorf("an old overdue send = %+v, %v", rec, err)
+	}
+	if rec, err := load(send("partial", `, "Docs": 3, "Filed": 8, "Sent": 10`)); err != nil || rec.State != Partial || rec.Docs != 3 || rec.Filed != 8 || rec.Sent != 10 {
+		t.Errorf("a partial send = %+v, %v", rec, err)
+	}
+	for _, counts := range []string{``, `, "Docs": 0, "Filed": 0, "Sent": 2`, `, "Docs": 1, "Filed": -1, "Sent": 2`} {
+		if _, err := load(send("partial", counts)); err == nil {
+			t.Errorf("a partial send with %q was taken", counts)
+		}
+	}
+}
+
+// TestPartialChangedByAddAndDrop: a page added to or dropped from a partial
+// scan marks the send changed, which a count could not tell from a drop and
+// an add; a turn does not, and the mark survives a restart and goes with the
+// next send.
+func TestPartialChangedByAddAndDrop(t *testing.T) {
+	partial := func(t *testing.T) (*Store, string, *Session) {
+		st, dir := newStore(t)
+		s := newSession(t, st)
+		addPages(t, s, 5)
+		if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Partial(1, 2); err != nil {
+			t.Fatal(err)
+		}
+		return st, dir, s
+	}
+	changed := func(s *Session) bool { rec, _ := s.Send(); return rec.Changed }
+
+	t.Run("turn", func(t *testing.T) {
+		_, _, s := partial(t)
+		if err := s.Rotate(1, 90); err != nil {
+			t.Fatal(err)
+		}
+		if changed(s) {
+			t.Error("a turn marked the send changed")
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		do   func(*Session) error
+	}{
+		{"drop", func(s *Session) error { return s.Drop(2) }},
+		{"add", func(s *Session) error { _, err := s.AddPage(bytes.NewReader(jpegBytes(t, 8, 8))); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dir, s := partial(t)
+			if err := tc.do(s); err != nil {
+				t.Fatal(err)
+			}
+			if !changed(s) {
+				t.Fatal("the send is not marked changed")
+			}
+			st2, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := st2.Get(s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !changed(got) {
+				t.Error("the mark did not survive a restart")
+			}
+			next, err := got.BeginSend("Invoice", 1, 1, sendNow)
+			if err != nil || next.Changed {
+				t.Errorf("next send = %+v, %v; want no mark", next, err)
+			}
+		})
+	}
+	t.Run("not partial", func(t *testing.T) {
+		st, _ := newStore(t)
+		s := newSession(t, st)
+		addPages(t, s, 2)
+		if err := s.Drop(1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.BeginSend("Invoice", 1, 1, sendNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Overdue(); err != nil {
+			t.Fatal(err)
+		}
+		addPages(t, s, 1)
+		if changed(s) {
+			t.Error("an overdue send was marked changed")
+		}
+	})
+	t.Run("a failed save", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("the root writes to a directory without write rights")
+		}
+		_, dir, s := partial(t)
+		sd := filepath.Join(dir, "scans", s.ID)
+		if err := os.Chmod(sd, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sd, 0o700) })
+		if err := s.Drop(1); err == nil {
+			t.Fatal("Drop on a scan that cannot be written was taken")
+		}
+		if changed(s) {
+			t.Error("a drop that failed marked the send changed")
+		}
+	})
+}

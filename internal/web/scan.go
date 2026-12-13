@@ -54,6 +54,7 @@ const (
 	scanGoneText      = "That scan is no longer here: it was saved or discarded. Reload the page."
 	scanUnreadable    = "skrá cannot read that scan. Reload the page."
 	noPageText        = "There is no such page in this scan. Reload the page."
+	movedPageText     = "The pages moved up since. Look at the page again."
 	noPagesText       = "There are no pages to save."
 	noFolderText      = "Scans have no folder to go to. Set scan_folder in the config."
 	pickFormatText    = "Pick PDF, PNG or JPEG."
@@ -146,6 +147,10 @@ type scanJob struct {
 	busy       bool
 	sendHeld   bool
 	msg, class string
+	// lead is the sentence before the text of a send that ended partial or
+	// overdue because Paperless refused the token; the line of the kept
+	// scans repeats it.
+	lead string
 }
 
 func (s *Server) scanRoutes(mux *http.ServeMux) {
@@ -348,7 +353,15 @@ type scanJobView struct {
 	DPI                     int
 	Running, Gone           bool
 	Pages                   []pageView
+	// Kept is set for a scan whose send ended partial or overdue and that no
+	// scan or save holds: the line every tab gets, which skra.js leaves out
+	// for a tab that shows the scan or has its row.
+	Kept *keptView
 }
+
+// keptView is the line of a kept scan whose send did not end in Paperless: its
+// title, what the send said, and its pages for the buttons.
+type keptView struct{ ID, Title, Text, Pages string }
 
 // pageView is one page of the strip: its number, counted from 1, its turn
 // clockwise in degrees, and its file, which tells the picture's URL apart
@@ -364,12 +377,14 @@ func (s *Server) scanViews() []scanJobView {
 		v       scanJobView
 		sess    *scan.Session
 		started time.Time
+		lead    string
+		held    bool
 	}
 	s.scanMu.Lock()
 	rows := make([]row, 0, len(s.scanJobs))
 	for id, j := range s.scanJobs {
 		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone,
-			Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started})
+			Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
 	}
 	s.scanMu.Unlock()
 	slices.SortFunc(rows, func(a, b row) int { return a.started.Compare(b.started) })
@@ -377,6 +392,9 @@ func (s *Server) scanViews() []scanJobView {
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
 			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File})
+		}
+		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {
+			r.v.Kept = &keptView{ID: r.v.ID, Title: send.Title, Text: unfiledText(send, r.lead), Pages: plural(len(r.v.Pages), "page", "pages")}
 		}
 		out[i] = r.v
 	}
@@ -796,8 +814,8 @@ func (s *Server) scanPage() *scanPageView {
 			switch send.State {
 			case scan.Sending, scan.Accepted:
 				u.Waiting = true
-			case scan.Overdue:
-				u.Note = overdueText(send)
+			case scan.Overdue, scan.Partial:
+				u.Note = unfiledText(send, "")
 			}
 		}
 		v.Unsaved = append(v.Unsaved, u)
@@ -852,7 +870,7 @@ func scanFrom(t, now time.Time) string {
 	if y, m, d := t.Date(); y == now.Year() && m == now.Month() && d == now.Day() {
 		return t.Format("15:04")
 	}
-	return t.Format("Mon 2 Jan 15:04")
+	return t.Format("Mon 2006-01-02 15:04")
 }
 
 // homeShort writes a path under the home directory with ~, as the config
@@ -888,6 +906,13 @@ func (s *Server) jobOf(sess *scan.Session) *scanJob {
 	done := make(chan struct{})
 	close(done)
 	j := &scanJob{session: sess, scanner: sess.Scanner, started: sess.Created, cancel: func() {}, done: done}
+	// A scan kept from before, whose send did not end in Paperless, says so
+	// under its pages again.
+	if send, ok := sess.Send(); ok {
+		if j.msg = unfiledText(send, ""); j.msg != "" {
+			j.class = "need"
+		}
+	}
 	s.scanJobs[sess.ID] = j
 	return j
 }
@@ -1031,6 +1056,12 @@ func (s *Server) editPage(w http.ResponseWriter, r *http.Request, edit func(*sca
 	if !ok {
 		return
 	}
+	// The page names the picture it showed: after a drop another page has the
+	// number, and a second click on the button must not take that one.
+	if file := r.PostFormValue("file"); file != "" && file != sess.PageList()[n-1].File {
+		scanReply(w, http.StatusConflict, movedPageText, "need")
+		return
+	}
 	if err := edit(sess, n); err != nil {
 		if errors.Is(err, scan.ErrGone) {
 			s.forget(sess.ID)
@@ -1062,7 +1093,13 @@ func (s *Server) rotatePage(w http.ResponseWriter, r *http.Request) {
 
 // dropPage removes a page from the scan and deletes its file.
 func (s *Server) dropPage(w http.ResponseWriter, r *http.Request) {
-	s.editPage(w, r, (*scan.Session).Drop, "Dropped page %d.", "Could not drop the page. Try again.")
+	s.editPage(w, r, func(sess *scan.Session, n int) error {
+		if err := sess.Drop(n); err != nil {
+			return err
+		}
+		s.sendChanged(sess)
+		return nil
+	}, "Dropped page %d.", "Could not drop the page. Try again.")
 }
 
 // andMore names the first of count files, and how many follow it.

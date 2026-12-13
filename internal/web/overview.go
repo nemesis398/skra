@@ -648,5 +648,5 @@ func when(t, now time.Time) string {
 	if t.YearDay() == now.YearDay() && t.Year() == now.Year() {
 		return t.Format("15:04")
 	}
-	return t.Format("Mon 02 Jan 15:04")
+	return t.Format("Mon 2006-01-02 15:04")
 }

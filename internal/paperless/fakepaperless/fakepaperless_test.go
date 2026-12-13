@@ -472,13 +472,13 @@ func TestFakeRunsInsideSynctest(t *testing.T) {
 		if _, err := c.Upload(t.Context(), paperless.Upload{FileName: "skra-a-1.pdf"}, strings.NewReader("%PDF-1.4"), 8); err != nil {
 			t.Fatal(err)
 		}
-		if _, found, err := c.FindByFileName(t.Context(), "skra-a-1.pdf"); err != nil || found {
-			t.Fatalf("before an hour: found %v, %v", found, err)
+		if docs, err := c.FindByFileName(t.Context(), "skra-a-1.pdf"); err != nil || len(docs) > 0 {
+			t.Fatalf("before an hour: found %+v, %v", docs, err)
 		}
 		time.Sleep(time.Hour)
-		id, found, err := c.FindByFileName(t.Context(), "skra-a-1.pdf")
-		if err != nil || !found || id != f.Documents()[0].ID {
-			t.Fatalf("after an hour: %d, %v, %v", id, found, err)
+		docs, err := c.FindByFileName(t.Context(), "skra-a-1.pdf")
+		if err != nil || len(docs) != 1 || docs[0].ID != f.Documents()[0].ID {
+			t.Fatalf("after an hour: %+v, %v", docs, err)
 		}
 	})
 }
@@ -527,5 +527,60 @@ func TestPostDocumentWithoutLengthIsRefused(t *testing.T) {
 				t.Fatalf("%d documents", n)
 			}
 		})
+	}
+}
+
+// TestPageCounterCountsAcrossWrites: the pages of a PDF are counted however
+// the bytes come, and the page tree is not a page.
+func TestPageCounterCountsAcrossWrites(t *testing.T) {
+	pdf := "%PDF-1.4\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\n<< /Type /Page /Parent 2 0 R >>\n<< /Type /Page /Parent 2 0 R >>\n"
+	for _, chunk := range []int{1, 5, 13, len(pdf)} {
+		var c pageCounter
+		for i := 0; i < len(pdf); i += chunk {
+			if _, err := c.Write([]byte(pdf[i:min(i+chunk, len(pdf))])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.n != 2 {
+			t.Errorf("chunks of %d: %d pages, want 2", chunk, c.n)
+		}
+	}
+}
+
+// A search answers only the fields it names, and the newest document first,
+// as Paperless does by default.
+func TestSearchAnswersTheNamedFieldsNewestFirst(t *testing.T) {
+	f := New()
+	defer f.Close()
+	f.SplitNext(Part{Pages: 2}, Part{Pages: 3})
+	ctype, body := document(t, "a.pdf", map[string]string{"title": "T"})
+	if status, _ := call(t, f, http.MethodPost, "/api/documents/post_document/", token(f), ctype, body); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	var p struct {
+		Results []map[string]any `json:"results"`
+	}
+	search := func(q string) {
+		t.Helper()
+		_, body := call(t, f, http.MethodGet, "/api/documents/?original_filename__iexact=a.pdf&page_size=10"+q, token(f), "", nil)
+		p.Results = nil
+		if err := json.Unmarshal([]byte(body), &p); err != nil || len(p.Results) != 2 {
+			t.Fatalf("search %q: %v, %s", q, err, body)
+		}
+	}
+	search("&fields=id,page_count")
+	if len(p.Results[0]) != 2 || p.Results[0]["page_count"] == nil || p.Results[0]["title"] != nil {
+		t.Errorf("answer to fields=id,page_count: %v", p.Results[0])
+	}
+	if first, second := p.Results[0]["id"].(float64), p.Results[1]["id"].(float64); first < second {
+		t.Errorf("ids %v then %v, want the newest first", first, second)
+	}
+	search("&fields=id")
+	if len(p.Results[0]) != 1 {
+		t.Errorf("answer to fields=id: %v", p.Results[0])
+	}
+	search("")
+	if len(p.Results[0]) < 4 {
+		t.Errorf("answer without fields: %v", p.Results[0])
 	}
 }

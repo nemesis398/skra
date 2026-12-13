@@ -94,6 +94,11 @@ const (
 	// Overdue is a send that Paperless has not filed in time. The pages
 	// are free again, as the document was not made.
 	Overdue SendState = "overdue"
+	// Partial is a send that Paperless split into documents of fewer pages
+	// than were sent, or of which it filed only some. The pages are free
+	// again, but the scan must not be sent again, as the documents that
+	// came are in Paperless already.
+	Partial SendState = "partial"
 )
 
 // Send is one send of a scan to Paperless: the file that goes there, what it
@@ -107,6 +112,10 @@ type Send struct {
 	State         SendState // how far the send has come
 	Task          string    // the task Paperless gave the document
 	At            time.Time // when the send began
+	Docs          int       `json:",omitempty"` // a partial send: the documents that arrived
+	Filed         int       `json:",omitempty"` // a partial send: the pages of those documents
+	Sent          int       `json:",omitempty"` // a partial send: the pages that were sent
+	Changed       bool      `json:",omitempty"` // a partial send: a page was added or dropped since
 }
 
 // manifest is what session.json holds.
@@ -346,6 +355,10 @@ func checkSend(id string, send *Send) error {
 	}
 	switch send.State {
 	case "", Sending, Accepted, Overdue:
+	case Partial:
+		if send.Docs < 1 || send.Filed < 0 || send.Sent < 1 {
+			return fmt.Errorf("scan: %s: the partial send has %d documents with %d of %d pages", id, send.Docs, send.Filed, send.Sent)
+		}
 	default:
 		return fmt.Errorf("scan: %s: the send is in the state %q", id, send.State)
 	}
@@ -489,6 +502,42 @@ func (s *Session) Overdue() error {
 	return nil
 }
 
+// Partial records that Paperless made docs documents with pages pages of the
+// pages that were sent, fewer than all of them, or filed only some of the
+// documents. The pages are free again, as for an overdue send, and the number
+// of the pages sent is kept for the text. It refuses with the same checks as
+// Overdue, and with a count that cannot be.
+func (s *Session) Partial(docs, pages int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.locked() {
+		return errors.New("scan: there is no send on its way")
+	}
+	if docs < 1 || pages < 0 {
+		return fmt.Errorf("scan: a partial send of %d documents with %d pages", docs, pages)
+	}
+	old := *s.send
+	s.send.State = Partial
+	s.send.Docs, s.send.Filed, s.send.Sent = docs, pages, len(s.Pages)
+	if err := s.save(); err != nil {
+		*s.send = old
+		return err
+	}
+	return nil
+}
+
+// changing marks a partial send as changed, for a page that is added or
+// dropped, and returns what takes the mark back. A turn does not change it,
+// and neither does a page of a scan whose send is in another state. The caller
+// holds s.mu.
+func (s *Session) changing() (undo func()) {
+	if s.send == nil || s.send.State != Partial || s.send.Changed {
+		return func() {}
+	}
+	s.send.Changed = true
+	return func() { s.send.Changed = false }
+}
+
 // CancelSend records that the send was refused before it began, so no
 // document can exist of it. The pages are free again, but the number of the
 // send stays, so the next file of the session has another name.
@@ -554,8 +603,10 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 	}
 	if err == nil {
 		s.Pages = append(s.Pages, page)
+		undo := s.changing()
 		if err = s.save(); err != nil {
 			s.Pages = s.Pages[:len(s.Pages)-1]
+			undo()
 		}
 	}
 	if err != nil {
@@ -647,8 +698,10 @@ func (s *Session) Drop(n int) error {
 	}
 	dropped := s.Pages[i]
 	s.Pages = slices.Delete(slices.Clone(s.Pages), i, i+1)
+	undo := s.changing()
 	if err := s.save(); err != nil {
 		s.Pages = slices.Insert(slices.Clone(s.Pages), i, dropped)
+		undo()
 		return err
 	}
 	// The manifest no longer lists the file, so a failure here leaves only

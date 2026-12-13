@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -197,30 +198,63 @@ type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
+// pdfOf is a PDF of n pages as skrá writes them, as far as a page count goes.
+func pdfOf(n int) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.4\n<< /Type /Pages /Kids [] /Count " + strconv.Itoa(n) + " >>\n")
+	for range n {
+		b.WriteString("<< /Type /Page /Parent 2 0 R >>\n")
+	}
+	return b.Bytes()
+}
+
 func TestFindByFileName(t *testing.T) {
 	f := newFake(t)
 	f.FileAfter(300 * time.Millisecond)
 	c := newClient(t, f)
-	if _, err := c.Upload(t.Context(), Upload{FileName: "skra-abc-1.pdf"}, bytes.NewReader(pdf), int64(len(pdf))); err != nil {
-		t.Fatal(err)
-	}
-	find := func(name string) (int, bool) {
+	upload := func(name string, body []byte) {
 		t.Helper()
-		id, found, err := c.FindByFileName(t.Context(), name)
+		if _, err := c.Upload(t.Context(), Upload{FileName: name, Title: "T"}, bytes.NewReader(body), int64(len(body))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(name string) []Document {
+		t.Helper()
+		docs, err := c.FindByFileName(t.Context(), name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return id, found
+		return docs
 	}
-	if _, found := find("skra-abc-1.pdf"); found {
-		t.Fatal("found before filing")
+	upload("skra-abc-1.pdf", pdf)
+	if docs := find("skra-abc-1.pdf"); len(docs) != 0 {
+		t.Fatalf("found before filing: %+v", docs)
 	}
 	time.Sleep(400 * time.Millisecond)
-	if id, found := find("skra-abc-1.pdf"); !found || id != f.Documents()[0].ID {
-		t.Fatalf("after filing: %d, %v", id, found)
+	// A PDF with no page Paperless can count has a page count of null.
+	if docs := find("skra-abc-1.pdf"); len(docs) != 1 || docs[0].ID != f.Documents()[0].ID || docs[0].Title != "T" || docs[0].Pages != 0 {
+		t.Fatalf("after filing: %+v", docs)
 	}
-	if _, found := find("skra-abc-2.pdf"); found {
-		t.Fatal("found another name")
+	if docs := find("skra-abc-2.pdf"); len(docs) != 0 {
+		t.Fatalf("found another name: %+v", docs)
+	}
+
+	// A split stack: every part has the name, the lowest id comes first, the
+	// case of the name does not matter, and a part not filed yet is missing.
+	f.SplitNext(fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 3}, fakepaperless.Part{Pages: 5}, fakepaperless.Part{Pages: 1, Never: true}, fakepaperless.Part{Pages: 4, After: time.Hour})
+	upload("skra-abc-2.pdf", pdfOf(10))
+	time.Sleep(400 * time.Millisecond)
+	docs := find("SKRA-ABC-2.PDF")
+	all := f.Documents()
+	if len(docs) != 3 || docs[0].ID != all[1].ID || docs[1].ID != all[2].ID || docs[2].ID != all[3].ID ||
+		docs[0].Pages != 2 || docs[1].Pages != 3 || docs[2].Pages != 5 {
+		t.Fatalf("split stack: %+v of %+v", docs, all)
+	}
+	// The page count is the PDF's own when the upload is not split.
+	upload("skra-abc-3.pdf", pdfOf(7))
+	time.Sleep(400 * time.Millisecond)
+	if docs := find("skra-abc-3.pdf"); len(docs) != 1 || docs[0].Pages != 7 {
+		t.Fatalf("one PDF of 7 pages: %+v", docs)
 	}
 }
 
@@ -293,7 +327,7 @@ func kindCases(token string) []kindCase {
 		{"Correspondents", func(ctx context.Context, c *Client) error { _, err := c.Correspondents(ctx); return err }},
 		{"CreateCorrespondent", func(ctx context.Context, c *Client) error { _, err := c.CreateCorrespondent(ctx, "Neu"); return err }},
 		{"Upload", upload(Upload{FileName: "a.pdf"})},
-		{"FindByFileName", func(ctx context.Context, c *Client) error { _, _, err := c.FindByFileName(ctx, "a.pdf"); return err }},
+		{"FindByFileName", func(ctx context.Context, c *Client) error { _, err := c.FindByFileName(ctx, "a.pdf"); return err }},
 	}
 	var cases []kindCase
 	for _, m := range methods {
@@ -505,7 +539,7 @@ func TestEveryMethodSendsTheVersion(t *testing.T) {
 		{"Correspondents", func(ctx context.Context, c *Client) error { _, err := c.Correspondents(ctx); return err }},
 		{"CreateCorrespondent", func(ctx context.Context, c *Client) error { _, err := c.CreateCorrespondent(ctx, "Neu"); return err }},
 		{"Upload", upload(Upload{FileName: "a.pdf", Title: "A"})},
-		{"FindByFileName", func(ctx context.Context, c *Client) error { _, _, err := c.FindByFileName(ctx, "a.pdf"); return err }},
+		{"FindByFileName", func(ctx context.Context, c *Client) error { _, err := c.FindByFileName(ctx, "a.pdf"); return err }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

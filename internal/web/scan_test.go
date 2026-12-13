@@ -1414,3 +1414,53 @@ func TestPaperlessPartFields(t *testing.T) {
 		t.Errorf("the scan page has no #scan-title for the Paperless title")
 	}
 }
+
+// Each page in the strip is a button that opens the viewer, also while the
+// scan runs, and only the Scan tab carries the viewer.
+func TestPageOpensInTheViewer(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 2)
+	rig.s.adopt(sess)
+	frag, err := rig.s.scanFragment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"1", "2"} {
+		want := `<button type="button" class="th" data-scan="view" data-n="` + n + `" title="Show page ` + n + ` larger" aria-label="Show page ` + n + ` larger"><img src="/scan/` + sess.ID + `/page/` + n + `?`
+		if !strings.Contains(frag, want) {
+			t.Errorf("the fragment lacks %s:\n%s", want, frag)
+		}
+	}
+	for path, want := range map[string]int{"/scan": 1, "/": 0, "/printers": 0, "/history": 0} {
+		if n := strings.Count(get(rig.h, path).Body.String(), `id="viewer"`); n != want {
+			t.Errorf("GET %s holds %d viewers, want %d", path, n, want)
+		}
+	}
+}
+
+// An edit that names the picture it was clicked on touches no other page: a
+// second click on drop, before the strip shows the first, is refused.
+func TestEditOfAMovedPageIsRefused(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 3)
+	pages := sess.PageList()
+	edit := func(what string, form url.Values) *httptest.ResponseRecorder {
+		return postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/"+what, form)
+	}
+	first := url.Values{"file": {pages[0].File}}
+	if rec := edit("drop", first); rec.Code != http.StatusOK {
+		t.Fatalf("drop: %d %q", rec.Code, rec.Body.String())
+	}
+	for what, form := range map[string]url.Values{"drop": first, "rotate": {"file": first["file"], "by": {"90"}}} {
+		if rec := edit(what, form); rec.Code != http.StatusConflict || rec.Body.String() != movedPageText {
+			t.Errorf("%s of the moved page: %d %q", what, rec.Code, rec.Body.String())
+		}
+	}
+	left := sess.PageList()
+	if len(left) != 2 || left[0] != pages[1] || left[1] != pages[2] {
+		t.Errorf("pages = %+v, want the second and the third as they were", left)
+	}
+	if rec := edit("rotate", url.Values{"file": {pages[1].File}, "by": {"90"}}); rec.Code != http.StatusOK {
+		t.Errorf("rotate: %d %q", rec.Code, rec.Body.String())
+	}
+}
