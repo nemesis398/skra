@@ -637,8 +637,9 @@ const maxUpload = 200 * 1024 * 1024;
 // While a preset is on its way into the form, nothing may start with the values
 // that are in it: presetBusy is true from the pick until it is in, failed or
 // was dropped, and holds the buttons. A file that comes meanwhile waits for the
-// end of it.
+// end of it, and is not printed when the preset did not load.
 let presetBusy = false;
+let presetFailed = false; // the newest pick ended without its values in the form
 let presetWaiters = [];
 
 async function presetSettled() {
@@ -752,6 +753,10 @@ async function printFile(file) {
   if (presetBusy) {
     say(`"${file.name}" waits for the preset.`, false, true);
     await presetSettled();
+    if (presetFailed) {
+      say(`"${file.name}" was not printed, because the preset did not load. Drop it again to print it as the form stands.`, true);
+      return;
+    }
   }
   if (!opts.printer) {
     say("There is no printer to send it to.", true);
@@ -1684,6 +1689,7 @@ function holdForPreset(on) {
 // dropped with it.
 function dropPreset() {
   presetAsked++;
+  presetFailed = false;
   wantPreset("");
   forgetPreset();
   holdForPreset(false);
@@ -1745,13 +1751,15 @@ async function pickPreset(value, saved = false) {
   }
   const mine = ++presetAsked;
   presetWant = value;
+  presetFailed = false;
   holdForPreset(true);
   try {
     await loadPreset(value, mine, saved);
   } finally {
     // After a newer pick the select and the buttons are that one's.
     if (mine === presetAsked) {
-      if (presetValue !== value) {
+      presetFailed = presetValue !== value;
+      if (presetFailed) {
         // The select goes back to the preset whose values are in the form. A
         // pick that was replaced halfway may have left values that belong to
         // none.
