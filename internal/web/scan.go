@@ -54,6 +54,7 @@ const (
 	scanGoneText      = "That scan is no longer here: it was saved or discarded. Reload the page."
 	scanUnreadable    = "skrá cannot read that scan. Reload the page."
 	noPageText        = "There is no such page in this scan. Reload the page."
+	movedPageText     = "The pages moved up since. Look at the page again."
 	noPagesText       = "There are no pages to save."
 	noFolderText      = "Scans have no folder to go to. Set scan_folder in the config."
 	pickFormatText    = "Pick PDF, PNG or JPEG."
@@ -1053,6 +1054,12 @@ func (s *Server) editPage(w http.ResponseWriter, r *http.Request, edit func(*sca
 	defer release()
 	n, ok := pageNumber(w, r, sess)
 	if !ok {
+		return
+	}
+	// The page names the picture it showed: after a drop another page has the
+	// number, and a second click on the button must not take that one.
+	if file := r.PostFormValue("file"); file != "" && file != sess.PageList()[n-1].File {
+		scanReply(w, http.StatusConflict, movedPageText, "need")
 		return
 	}
 	if err := edit(sess, n); err != nil {

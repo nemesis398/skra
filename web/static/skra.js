@@ -1206,7 +1206,13 @@ function editPage(b) {
   const id = shownJob()?.dataset.session;
   if (!id) return;
   const url = `/scan/${encodeURIComponent(id)}/page/${encodeURIComponent(b.dataset.n)}/${b.dataset.scan}`;
-  send(url, b.dataset.scan === "rotate" ? new URLSearchParams({ by: b.dataset.by }) : undefined, b);
+  // The picture's file goes along, so a click on a page that moved since,
+  // after a drop that the strip does not show yet, edits no other page.
+  const img = viewerAt ? $("viewer-img") : b.closest(".pg")?.querySelector("img");
+  const file = new URL(img?.src || location.href, location.href).searchParams.get("f") ?? "";
+  const fields = new URLSearchParams({ file });
+  if (b.dataset.scan === "rotate") fields.set("by", b.dataset.by);
+  send(url, fields, b);
 }
 
 // --- the page viewer ---
@@ -1217,6 +1223,7 @@ let viewerAt = 0;
 let viewerBig = false;
 
 function openViewer(n) {
+  if (!$("dialog").hidden) return; // a question is open, and waits in front
   viewerAt = n;
   viewerBig = false;
   drawViewer();
@@ -1317,7 +1324,7 @@ if ($("viewer")) {
     else if (e.target === $("viewer-area")) closeViewer();
   });
   document.addEventListener("keydown", (e) => {
-    if (!viewerAt || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!viewerAt || !$("dialog").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") closeViewer();
     else if (e.key === "ArrowLeft") turnViewer(-1);
     else if (e.key === "ArrowRight") turnViewer(1);

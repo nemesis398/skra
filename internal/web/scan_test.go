@@ -1437,3 +1437,30 @@ func TestPageOpensInTheViewer(t *testing.T) {
 		}
 	}
 }
+
+// An edit that names the picture it was clicked on touches no other page: a
+// second click on drop, before the strip shows the first, is refused.
+func TestEditOfAMovedPageIsRefused(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 3)
+	pages := sess.PageList()
+	edit := func(what string, form url.Values) *httptest.ResponseRecorder {
+		return postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/"+what, form)
+	}
+	first := url.Values{"file": {pages[0].File}}
+	if rec := edit("drop", first); rec.Code != http.StatusOK {
+		t.Fatalf("drop: %d %q", rec.Code, rec.Body.String())
+	}
+	for what, form := range map[string]url.Values{"drop": first, "rotate": {"file": first["file"], "by": {"90"}}} {
+		if rec := edit(what, form); rec.Code != http.StatusConflict || rec.Body.String() != movedPageText {
+			t.Errorf("%s of the moved page: %d %q", what, rec.Code, rec.Body.String())
+		}
+	}
+	left := sess.PageList()
+	if len(left) != 2 || left[0] != pages[1] || left[1] != pages[2] {
+		t.Errorf("pages = %+v, want the second and the third as they were", left)
+	}
+	if rec := edit("rotate", url.Values{"file": {pages[1].File}, "by": {"90"}}); rec.Code != http.StatusOK {
+		t.Errorf("rotate: %d %q", rec.Code, rec.Body.String())
+	}
+}
