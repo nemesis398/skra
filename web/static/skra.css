@@ -15,7 +15,7 @@ body { background:var(--crust); color:var(--text); font-family:"JetBrainsMono Ne
 i { font-style:normal; }
 button, input, select { font:inherit; color:inherit; }
 button { background:none; border:0; cursor:pointer; }
-:focus-visible { outline:1px solid var(--accent); }
+:focus-visible { outline:1px solid var(--accent); outline-offset:1px; } /* the gap shows the ring around an accent fill */
 
 /* The browser paints the open list of a select itself, with a highlight of its own color. base-select hands it to the page. */
 select, ::picker(select) { appearance:base-select; }
@@ -36,6 +36,8 @@ main { flex:1; }
 .bar .tab { padding:0 14px; display:flex; align-items:center; color:var(--sub0); text-decoration:none; }
 .bar .tab:hover { background:var(--s0); }
 .bar .tab.on { background:var(--accent); color:var(--crust); font-weight:700; }
+.bar .tab:focus-visible, #choose:focus-visible { outline-offset:-4px; } /* inside, where the window or the panel's own line is */
+.bar .tab.on:focus-visible { outline-color:var(--crust); }
 .bar .spacer { flex:1; }
 .bar .stat { padding:0 14px; display:flex; align-items:center; white-space:nowrap; font-size:1rem; color:var(--o1); }
 .bar .clock { width:24ch; justify-content:flex-end; }
@@ -114,7 +116,7 @@ main { flex:1; }
 .pr .tag { color:var(--accent); }
 .ink { display:grid; grid-template-columns:repeat(4, 1fr); gap:2px; margin:10px 0 0; text-align:center; font-size:.9rem; }
 .ink .c { display:grid; grid-template-columns:1fr 1fr; background:var(--s0); padding:3px 8px 0; color:var(--sub0); }
-.ink .k { color:var(--o1); text-align:left; }
+.ink .k { color:var(--sub0); text-align:left; }
 .ink .v { text-align:right; }
 .ink .meter { grid-column:1 / 3; order:3; height:3px; margin:3px -8px 0; background:var(--s1); }
 .ink .meter span { display:block; height:100%; background:var(--sub0); }
@@ -229,6 +231,7 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .prow .pnote, .prow.bad .pname, .prow.bad .pfacts { color:var(--peach); }
 .prow .tog { color:var(--o1); width:2ch; text-align:left; }
 .prow .tog:hover { color:var(--accent); }
+.prow .tog:focus-visible { outline-offset:-1px; } /* the name cuts off what stands out */
 .prow.d1 { --ind:2ch; } .prow.d2 { --ind:4ch; } .prow.d3 { --ind:6ch; } .prow.d4 { --ind:8ch; }
 .prow.d5 { --ind:10ch; } .prow.d6 { --ind:12ch; } .prow.d7 { --ind:14ch; } .prow.d8 { --ind:16ch; }
 .ptable .pedit, .ptable .pnew { background:var(--base); margin:4px 0 10px; padding:12px; }

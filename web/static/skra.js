@@ -634,6 +634,17 @@ const opts = { printer: "", sides: "", color: "", quality: "", paper: "", copies
 const offer = { quality: false, paper: false };
 const maxUpload = 200 * 1024 * 1024;
 
+// While a preset is on its way into the form, nothing may start with the values
+// that are in it: presetBusy is true from the pick until it is in, failed or
+// was dropped, and holds the buttons. A file that comes meanwhile waits for the
+// end of it.
+let presetBusy = false;
+let presetWaiters = [];
+
+async function presetSettled() {
+  while (presetBusy) await new Promise((done) => presetWaiters.push(done));
+}
+
 function seg(key, choices) {
   const group = document.createElement("div");
   group.className = "seg";
@@ -738,6 +749,10 @@ async function printFile(file) {
     say("Files up to 200 MB can be printed from here.", true);
     return;
   }
+  if (presetBusy) {
+    say(`"${file.name}" waits for the preset.`, false, true);
+    await presetSettled();
+  }
   if (!opts.printer) {
     say("There is no printer to send it to.", true);
     return;
@@ -768,7 +783,7 @@ if ($("file")) {
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "o" && $("file") && !e.ctrlKey && !e.metaKey && !e.altKey && $("dialog").hidden && !presetOpen() &&
-      !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+      !/INPUT|TEXTAREA|SELECT|OPTION/.test(document.activeElement.tagName)) {
     $("file").click();
   }
 });
@@ -841,7 +856,7 @@ async function loadScannersNow() {
     say("Could not reach skrá. Is it still running?", true);
     return;
   }
-  tieScanForm();
+  tieScanForm(true);
   await loadScanForm();
 }
 
@@ -878,12 +893,12 @@ async function loadScanFormNow() {
   showScanButtons();
 }
 
-// The scan button waits for a form and for the running scan; it says "scan
-// more" once the scan has pages.
+// The scan button waits for a form, for the running scan and for a preset on
+// its way into the form; it says "scan more" once the scan has pages.
 function showScanButtons() {
   const start = scanButton("start");
   if (!start) return;
-  start.disabled = scanRunning || scanHeld || !document.querySelector("#scan-form [data-group]");
+  start.disabled = scanRunning || scanHeld || presetBusy || !document.querySelector("#scan-form [data-group]");
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
@@ -902,13 +917,16 @@ function shownJob() {
 // tieScanForm holds the scanner and the resolution to those of the shown
 // scan's pages, which the server keeps for the whole scan, and frees them
 // when the scan has none. A scan continued from before may be on another
-// scanner than the one picked; its form is loaded then.
-function tieScanForm() {
+// scanner than the one picked; its form is loaded then, and the preset that
+// was in the old form is dropped. With newList the scanner list itself is new
+// and its form not loaded yet, so there is nothing to drop.
+function tieScanForm(newList = false) {
   const tied = shownJob();
   const scanner = $("scan-scanner");
   if (scanner) {
     if (tied && scanner.value !== tied.dataset.scanner && [...scanner.options].some((o) => o.value === tied.dataset.scanner)) {
       scanner.value = tied.dataset.scanner;
+      if (!newList) dropPreset();
       loadScanForm();
     }
     scanner.disabled = Boolean(tied);
@@ -1032,13 +1050,14 @@ function forgetScan() {
 }
 
 // showSaveRow shows the save row while the shown scan has pages; save and
-// discard wait while it scans or while one of them is on its way.
+// discard wait while it scans or while one of them is on its way, and all but
+// discard wait for a preset on its way into the form.
 function showSaveRow() {
   const row = $("scan-save");
   if (!row) return;
   const job = shownJob();
   row.hidden = !job;
-  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld;
+  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || (presetBusy && b.dataset.scan !== "discard");
   showSaveLabel();
   const key = job ? `${job.dataset.session} ${job.dataset.pages}` : "";
   if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
@@ -1136,8 +1155,8 @@ async function fetchPaperless() {
 }
 
 // pickDest shows the Folder or the Paperless half of the save row. A choice
-// by hand is remembered; a preset's is not, and its caller has the Paperless
-// part loaded already.
+// by hand is remembered; a preset's is not, and its caller loads the
+// Paperless part.
 function pickDest(dest, byHand = true) {
   scanDest = dest;
   if (byHand) remember("skra.scan.dest", dest);
@@ -1279,8 +1298,10 @@ function dropOffer(id) {
 }
 
 // continueScan shows a scan kept from before, to scan more into, turn, drop
-// and save.
+// and save. It brings its own scanner and resolution, so a preset that was
+// picked for the next scan goes.
 function continueScan(b) {
+  dropPreset();
   scanSession = b.dataset.session;
   scanRunning = false;
   dropOffer(scanSession);
@@ -1475,7 +1496,7 @@ const presetDefault = {
   resolution: () => groupWas("#scan-form", "resolution"),
   size: () => groupWas("#scan-form", "size"),
   format: () => groupWas("#scan-save", "format"),
-  destination: () => (remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
+  destination: () => (!$("scan-dest") ? null : remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
   folder: () => {
     const f = $("scan-folder");
     const was = remembered("skra.scan.folder");
@@ -1560,6 +1581,7 @@ const scanPresets = {
   query: () => ({ session: scanSession, scanner: $("scan-scanner")?.value ?? "" }),
   ready: () => Boolean($("scan-preset-folders")),
   saveButton: () => scanButton("preset"),
+  hold: showScanButtons,
   showSources: showScanSources,
   fill: fillScan,
   after: () => {
@@ -1580,6 +1602,10 @@ const printPresets = {
   query: () => ({ printer: opts.printer }),
   ready: () => Boolean($("print-preset")),
   saveButton: () => document.querySelector('[data-print="preset"]'),
+  hold: () => {
+    const b = printPresets.saveButton();
+    if (b) b.disabled = presetBusy;
+  },
   showSources: showPrintSources,
   fill: fillPrint,
   after: () => {},
@@ -1628,20 +1654,44 @@ function presetNotes(texts, cls = "") {
   el.hidden = texts.length === 0;
 }
 
-// forgetPreset is "no preset": the source words and notes go, the values stay.
-function forgetPreset() {
+// forgetPreset says that the form holds no preset any more: the source words
+// go, and the notes unless keepNotes is set. The values stay.
+function forgetPreset(keepNotes = false) {
   presetValue = "";
   presetPath = [];
   presetBase = {};
   presetSrc = {};
   refreshSources();
-  presetNotes([]);
+  if (!keepNotes) presetNotes([]);
+}
+
+// wantPreset sets the select, also for a list that is still to come.
+function wantPreset(value) {
+  presetWant = value;
+  const select = $(presetCtx.select);
+  if (select) select.value = value;
+}
+
+// holdForPreset starts or ends the time in which nothing may run.
+function holdForPreset(on) {
+  presetBusy = on;
+  presetCtx.hold();
+  if (!on) for (const done of presetWaiters.splice(0)) done();
+}
+
+// dropPreset goes back to "no preset": the person picked that, or the start
+// form is loaded again by something else than a pick. A pick on its way is
+// dropped with it.
+function dropPreset() {
+  presetAsked++;
+  wantPreset("");
+  forgetPreset();
+  holdForPreset(false);
 }
 
 // refillPreset puts back what the pick gave for the fields that a save
 // empties, so the next document of a pile goes out as the preset says.
 function refillPreset() {
-  if (!presetValue) return;
   for (const k of ["title", "document_type", "correspondent"]) if (presetSrc[k]) presetWrite[k](presetBase[k] ?? "");
   refreshSources();
 }
@@ -1682,27 +1732,41 @@ async function loadPresets() {
   if (!select) return;
   presetStamp = select.dataset.stamp ?? "";
   if (presetWant && [...select.options].some((o) => o.value === presetWant)) select.value = presetWant;
-  else if (presetWant) {
-    presetWant = "";
-    presetAsked++;
-    forgetPreset();
+  else if (presetWant) dropPreset();
+}
+
+// pickPreset fills the form from the preset. Until that is done, has failed or
+// a newer pick takes over, nothing runs with the form's values. saved says the
+// preset was just saved from this form, so the title in it stays.
+async function pickPreset(value, saved = false) {
+  if (!value) {
+    dropPreset();
+    return;
+  }
+  const mine = ++presetAsked;
+  presetWant = value;
+  holdForPreset(true);
+  try {
+    await loadPreset(value, mine, saved);
+  } finally {
+    // After a newer pick the select and the buttons are that one's.
+    if (mine === presetAsked) {
+      if (presetValue !== value) {
+        // The select goes back to the preset whose values are in the form. A
+        // pick that was replaced halfway may have left values that belong to
+        // none.
+        if (!presetValue) forgetPreset(true);
+        wantPreset(presetValue);
+      }
+      holdForPreset(false);
+    }
   }
 }
 
-async function pickPreset(value) {
+// loadPreset asks for the preset and fills it in. presetValue names the preset
+// only when all of it is in the form; a pick that failed has said so.
+async function loadPreset(value, mine, saved) {
   const c = presetCtx;
-  const mine = ++presetAsked;
-  presetWant = value;
-  if (!value) {
-    forgetPreset();
-    return;
-  }
-  // back puts the select to the pick whose values are in the form.
-  const back = () => {
-    if (mine !== presetAsked) return;
-    presetWant = presetValue;
-    if ($(c.select)) $(c.select).value = presetValue;
-  };
   const path = value.split(presetSep);
   const name = path[path.length - 1];
   const q = new URLSearchParams(c.query());
@@ -1714,39 +1778,36 @@ async function pickPreset(value) {
     if (mine !== presetAsked) return;
     if (!res.ok) {
       presetNotes([text.trim() || `skrá answered ${res.status}.`], res.headers.get("X-Skra-Class") ?? "bad");
-      back();
       return;
     }
     ans = JSON.parse(text);
   } catch (err) {
-    if (mine !== presetAsked) return;
-    say("Could not reach skrá. Is it still running?", true);
-    back();
+    if (mine === presetAsked) say("Could not reach skrá. Is it still running?", true);
     return;
   }
   const notes = [...(ans.notes ?? [])];
-
-  // The page fills itself: false when a newer pick came meanwhile, null when
-  // it could not and has said so.
-  const src = await c.fill({ mine, fields: ans.fields ?? {}, notes, name });
-  if (src === false) return;
-  if (src === null) {
-    back();
-    return;
-  }
+  if (!(await c.fill({ mine, fields: ans.fields ?? {}, notes, name, saved }))) return;
   presetValue = value;
   presetPath = path;
   presetStamp = ans.stamp || presetStamp;
+  refreshSources();
+  presetNotes(notes);
+}
+
+// filledPreset takes what a fill has put into the form as the preset's values,
+// with the source words src, and shows both.
+function filledPreset(src, notes) {
   presetSrc = src;
   presetBase = readPresetForm();
   refreshSources();
   presetNotes(notes);
-  c.after();
+  presetCtx.after();
 }
 
 // fillScan fills the start form and the save row, switching to the scanner the
-// preset names first.
-async function fillScan({ mine, fields, notes, name }) {
+// preset names first. It says whether the preset is in the form; it is not when
+// a newer pick came meanwhile, or when there is no form, which it says itself.
+async function fillScan({ mine, fields, notes, name, saved }) {
   // The form of the scanner the preset names, or of the one that is picked.
   let ready = await formReady();
   if (mine !== presetAsked) return false;
@@ -1754,63 +1815,78 @@ async function fillScan({ mine, fields, notes, name }) {
   const want = shownJob() ? null : fields.scanner?.value;
   if (want && select && select.value !== want && [...select.options].some((o) => o.value === want)) {
     const before = select.value;
+    forgetPreset(); // the new form has its defaults, and nothing of an earlier pick
     select.value = want;
     loadScanForm();
     ready = await formReady();
     if (mine !== presetAsked) return false;
     if (!ready) {
-      // The form comes back with its defaults, so no earlier pick is in it.
       select.value = before;
       loadScanForm();
-      forgetPreset();
     }
   }
   if (!ready) {
     presetNotes(["The scanner gave no form, so the preset was not filled in. Pick it again when the scanner answers."], "need");
-    return null;
+    return false;
   }
 
-  // The Paperless part, when the preset sends there, before anything is filled.
-  let dest = scanDest;
-  if ($("scan-dest") && fields.destination) dest = fields.destination.value ?? presetDefault.destination();
-  if ($("scan-dest") && dest === "paperless") {
-    await loadPaperless();
-    if (mine !== presetAsked) return false;
-    if (!paperlessLists()) notes.push("The Paperless lists did not load, so type and correspondent stay empty.");
-  }
-  // With the lists there, type and correspondent are filled for a folder too:
-  // what an earlier pick left in them must not go along with a later send.
-  const lists = paperlessLists();
-
-  // Everything is there; fill without waiting for anything.
+  // Fill without waiting for anything. From here on the form is no longer what
+  // an earlier pick gave.
+  forgetPreset();
   const tied = Boolean(shownJob());
   const src = {};
   const words = (f) => (f.own ? "own" : `from ${f.from}`);
+  const listKeys = ["document_type", "correspondent"];
   if (want && select?.value === want) src.scanner = words(fields.scanner);
   for (const key of presetKeys) {
     const f = fields[key];
-    if (!f || key === "scanner" || (tied && key === "resolution")) continue;
-    if ((key === "document_type" || key === "correspondent") && !lists) {
-      presetWrite[key]("");
+    if (!f || key === "scanner" || listKeys.includes(key) || (tied && key === "resolution")) continue;
+    if (f.value !== null && presetWrite[key](f.value)) {
+      src[key] = words(f);
       continue;
     }
-    const v = f.value ?? presetDefault[key]?.();
+    // The preset leaves the field to the form, or the page cannot show what it
+    // asks for. Either way no value of an earlier pick stays.
+    const v = presetDefault[key]?.();
     if (v === null || v === undefined) continue;
-    if (key === "document_type" && v && !typeOption(v)) {
-      presetWrite.document_type("");
-      notes.push(`${name} names the type "${v}", which Paperless does not have.`);
-      continue;
-    }
-    if (presetWrite[key](v) && f.value !== null) src[key] = words(f);
+    presetWrite[key](v);
+    if (f.value !== null) notes.push(`${name} asks for a ${key} that the form cannot show. The default is used.`);
   }
   // A title typed by hand stays; one that an earlier pick filled in is that
   // pick's, and would put this document under a wrong name.
   if (fields.title) presetTitle = fields.title.value ?? "";
-  else {
+  else if (!saved) {
     if (presetTitle && $("scan-title").value === presetTitle) $("scan-title").value = "";
     presetTitle = "";
   }
-  return src;
+
+  // Type and correspondent need the lists. With the lists there they are
+  // filled for a folder too: what an earlier pick left in them must not go
+  // along with a later send.
+  const fillLists = () => {
+    const lists = paperlessLists();
+    for (const key of listKeys) {
+      const f = fields[key];
+      if (!f) continue;
+      const v = (lists && f.value) || "";
+      if (key === "document_type" && v && !typeOption(v)) {
+        presetWrite[key]("");
+        notes.push(`${name} names the type "${v}", which Paperless does not have.`);
+      } else if (presetWrite[key](v) && lists && f.value !== null) src[key] = words(f);
+    }
+  };
+  const wait = scanDest === "paperless" && Boolean($("scan-dest")) && !paperlessLists();
+  if (!wait) fillLists();
+  filledPreset(src, notes);
+  if (!wait) return true;
+
+  // The lists can take a while, so everything else is in the form by now.
+  await loadPaperless();
+  if (mine !== presetAsked) return false;
+  if (!paperlessLists()) notes.push("The Paperless lists did not load, so type and correspondent stay empty.");
+  fillLists();
+  for (const key of listKeys) presetBase[key] = presetRead[key]();
+  return true;
 }
 
 // fillPrint switches the print row to the queue the preset names, then sets
@@ -1843,7 +1919,8 @@ async function fillPrint({ fields, notes, name }) {
     if (String(opts[key]) === v) src[key] = "own";
     else notes.push(`${name} asks for ${key} ${v}, which the row cannot show. The default stays.`);
   }
-  return src;
+  filledPreset(src, notes);
+  return true;
 }
 
 // --- the save as preset panel ---
@@ -1851,6 +1928,14 @@ let presetBack = null; // where the focus goes when the panel closes
 let presetReplace = false; // the name is taken and the person has been asked
 
 const presetOpen = () => Boolean($("preset-panel")) && !$("preset-panel").hidden;
+
+// showPresetPanel opens or closes the panel. The form behind it takes no click
+// and no key meanwhile, so no pick can change what the panel saves.
+function showPresetPanel(on) {
+  const panel = $("preset-panel");
+  panel.hidden = !on;
+  for (const el of panel.parentElement.children) if (el !== panel) el.inert = on;
+}
 
 function presetPanelNote(text, cls = "") {
   setNote($("preset-note"), text, cls);
@@ -1889,12 +1974,12 @@ function openPresetPanel() {
   panel.querySelector('[data-preset="save"]').disabled = !c.ready();
   presetPanelNote(c.ready() ? "" : $(c.slot)?.textContent.trim() || "The presets could not be read.", "need");
   presetBack = document.activeElement;
-  panel.hidden = false;
+  showPresetPanel(true);
   $("preset-name").focus();
 }
 
 function closePresetPanel() {
-  $("preset-panel").hidden = true;
+  showPresetPanel(false);
   const target = presetBack?.isConnected ? presetBack : presetCtx.saveButton();
   target?.focus?.();
   presetBack = null;
@@ -1940,17 +2025,29 @@ async function presetPanelAction(b) {
   }
   const buttons = [...$("preset-panel").querySelectorAll("button[data-preset]")];
   for (const x of buttons) x.disabled = true;
+  const asked = presetAsked;
   try {
     const res = await post(url, form);
     const text = (await res.text()).trim();
     if (res.ok) {
-      if (what === "update") {
-        for (const k of changedKeys()) presetSrc[k] = "own";
-        presetBase = readPresetForm();
-        refreshSources();
-      }
       closePresetPanel();
       say(text || "Saved.");
+      // The panel closes on Escape also while the answer is on its way; a pick
+      // made since then stands.
+      if (asked === presetAsked) {
+        if (what === "update") {
+          for (const k of changedKeys()) presetSrc[k] = "own";
+          presetBase = readPresetForm();
+          refreshSources();
+        } else {
+          // The form is the new preset now. Picking it gives each field the
+          // right source word; the select follows with the new list. The
+          // button that had the focus is off until then.
+          pickPreset([...form.getAll("p"), form.get("name")].join(presetSep), true).then(() => {
+            if (document.activeElement === document.body) presetCtx.saveButton()?.focus();
+          });
+        }
+      }
       loadPresets();
       return;
     }
@@ -2015,8 +2112,10 @@ document.addEventListener("click", (e) => {
   if (act === "start") startScan(b);
   else if (act === "more") startScan(scanButton("start"));
   else if (act === "stop" && scanSession) send(`/scan/${encodeURIComponent(scanSession)}/stop`, undefined, b);
-  else if (act === "find") loadScanners();
-  else if (act === "view") openViewer(Number(b.dataset.n));
+  else if (act === "find") {
+    dropPreset(); // the form comes back with its defaults
+    loadScanners();
+  } else if (act === "view") openViewer(Number(b.dataset.n));
   else if (act === "rotate" || act === "drop") editPage(b);
   else if (act === "save") saveScan(b);
   else if (act === "discard") discardScan(b);
@@ -2032,7 +2131,10 @@ document.addEventListener("change", (e) => {
     return;
   }
   if (e.target.closest("#preset-panel")) presetPanelEdited();
-  if (e.target.id === "scan-scanner") loadScanForm();
+  if (e.target.id === "scan-scanner") {
+    dropPreset();
+    loadScanForm();
+  }
   if (e.target.id === "scan-folder") {
     remember("skra.scan.folder", e.target.value);
     showScanPath();
@@ -2517,14 +2619,14 @@ function showAct(kind) {
     const preview = mk("div");
     preview.id = "act-preview";
     body.append(labelled("into", first), preview);
-    go.textContent = "move";
-    go.disabled = true;
+    go.textContent = "move"; // without a folder, actGo asks for one
   } else if (kind === "duplicate") {
     first = nameField([...`${row.dataset.name} copy`].slice(0, 100).join(""));
     const to = mk("select", "f");
     to.id = "act-to";
     to.append(...folderOptions(table));
     to.value = row.dataset.in;
+    to.onchange = () => actNote("");
     const where = labelled("into", to);
     where.hidden = table.dataset.tree === "print";
     body.append(labelled("name of the copy", first), where);
@@ -2591,6 +2693,11 @@ async function actGo() {
   const tree = panel.dataset.tree;
   const path = rowPath(row);
   const kind = panel.dataset.kind;
+  if ((kind === "move" || kind === "duplicate") && !$("act-to").value) {
+    actNote("Pick a folder first.", "need");
+    $("act-to").focus();
+    return;
+  }
   const form = new URLSearchParams({ t: tree, stamp: row.closest(".ptable").dataset.stamp });
   for (const p of path) form.append("p", p);
   let after;
@@ -2648,7 +2755,8 @@ async function actPost(url, form, after) {
       if ($("act-name") && typed.name !== undefined) $("act-name").value = typed.name;
       if ($("act-to") && typed.to) {
         $("act-to").value = typed.to;
-        if (kind === "move") await previewMove();
+        // A folder that is gone by now leaves the select without one.
+        if (kind === "move" && $("act-to").value) await previewMove();
       }
       actNote(text, cls);
       return;
