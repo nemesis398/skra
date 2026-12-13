@@ -468,14 +468,7 @@ func (s *Server) sendPartial(sess *scan.Session, send scan.Send, docs []paperles
 	if err := sess.Partial(now.Docs, now.Filed); err != nil {
 		log.Printf("skra: marking the send of scan %s partial: %v", sess.ID, err)
 	}
-	msg := partialText(now)
-	s.scanMu.Lock()
-	if j := s.scanJobs[sess.ID]; j != nil {
-		j.msg, j.class = msg, "need"
-	}
-	s.scanMu.Unlock()
-	s.recordWait("Paperless", sendDetail(send.Title, now.Sent, sess.ID), errors.New(msg))
-	s.hub.Refresh()
+	s.sendUnfiled(sess, partialText(now), sendDetail(send.Title, now.Sent, sess.ID))
 }
 
 // partialText says what a partial send made: the documents, the pages that
@@ -494,12 +487,18 @@ func (s *Server) sendOverdue(sess *scan.Session, send scan.Send, why error) {
 	if !errors.Is(why, errOverdue) {
 		msg = sendErrText(why)
 	}
+	s.sendUnfiled(sess, msg, sendDetail(send.Title, len(sess.PageList()), sess.ID))
+}
+
+// sendUnfiled shows msg under a scan whose wait ended without all its pages
+// filed, and records it.
+func (s *Server) sendUnfiled(sess *scan.Session, msg, detail string) {
 	s.scanMu.Lock()
 	if j := s.scanJobs[sess.ID]; j != nil {
 		j.msg, j.class = msg, "need"
 	}
 	s.scanMu.Unlock()
-	s.recordWait("Paperless", sendDetail(send.Title, len(sess.PageList()), sess.ID), errors.New(msg))
+	s.recordWait("Paperless", detail, errors.New(msg))
 	s.hub.Refresh()
 }
 
