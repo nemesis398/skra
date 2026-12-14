@@ -21,7 +21,7 @@ first request, and it exits after five idle minutes.
 - Adds printers with or without a driver, and changes their settings.
 - Scans from the feeder or the glass into one PDF, or a PNG or JPEG per page.
 - Sends a scan straight to Paperless-ngx.
-- Keeps presets, named sets of scan or print options, so a habit takes one pick.
+- Keeps presets: pick one, and all the scan or print options are set.
 - Reads the CUPS log and lists the finished jobs, each with a reprint button.
 - Records every action with the user who did it, in a SQLite file under the
   state directory.
@@ -38,8 +38,10 @@ printer and a fake scanner, which is where the pictures here come from. See
 | --- | --- |
 | ![The printers tab with a queue's settings open](docs/printers.webp) | ![The scan tab: six pages from the fake scanner, filled from a preset and ready to send to Paperless](docs/scan.webp) |
 | The printers tab, with the settings of a queue open. | The scan tab: six pages, filled from a preset and ready to send to Paperless. |
-| ![The settings tab: a scan preset open, with what it sets itself and what it takes over from its folder](docs/settings.webp) | |
-| The settings tab, with a scan preset open. | |
+
+![The settings tab: a scan preset open, with what it sets itself and what it takes over from its folder](docs/settings.webp)
+
+The settings tab, with a scan preset open.
 
 ## 📦 Install
 
@@ -69,6 +71,7 @@ and delete the three files.
 
 ## 📚 More
 
+- [What skrá does](docs/features.md), in full.
 - [Scan and presets](docs/scan.md): the Scan tab, Paperless, and the preset trees.
 - [CUPS rights](docs/cups-rights.md): what skrá may do, and how it guards its port.
 - [Configuration](docs/configuration.md): every key of `config.json`.
