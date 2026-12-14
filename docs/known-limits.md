@@ -1,0 +1,53 @@
+# Known limits
+
+## ⚠️ Known limits
+
+- **Ink levels are the printer's own, when it answers.** When it does not,
+  skra shows CUPS's copy, which CUPS reads only while it prints, and says when
+  that was.
+- **History is what CUPS keeps.** skra lists the completed jobs CUPS still
+  remembers, up to 200. It keeps no archive of its own.
+- **The CUPS log needs journal access.** Reading it runs `journalctl`, which
+  your user may not be allowed to do, and the section then says so.
+- **The log level needs your password.** CUPS never takes a configuration
+  write over its socket from a user other than root on peer credentials
+  alone (`scheduler/auth.c` in CUPS 2.4), so the switch asks for the login
+  password each time. Only a member of CUPS's `SystemGroup` gets through, and
+  after several wrong passwords the system may lock the account for a while.
+  CUPS starts using the new level when it reloads, which waits for a job that
+  is printing; the switch says so when that happens.
+- **An edited address loses its user name and password.** CUPS never
+  reports the user name and password in a printer's address, so the
+  settings panel shows the address without them. A save that leaves the
+  address alone keeps them. Any change to the address saves it without
+  them, and that includes writing the scheme in another case, such as
+  `IPP://`. Type them back in with the change.
+- **Declarative systems.** On NixOS or another system that declares queues in
+  its configuration, those queues come back after a rebuild. List them in
+  `declared_queues` so skra shows them read-only.
+- **Paperless gets a title, a type and a correspondent.** Tags, an archive
+  serial number, custom fields and the owner are left to Paperless's own
+  rules. A household paper that should belong to the household goes through
+  a folder that Paperless consumes, not through the send. OCR in skrá is not
+  part of this version.
+- **A preset file that was broken by hand is not written over.** When
+  `presets.json` is not valid JSON, or one key stands twice in one object,
+  skrá shows what is wrong, and gives no presets and writes none until you
+  fix it. After an edit by someone else, a save says the presets changed and
+  asks for a reload.
+- **Print presets are flat and the row has one 2-sided choice.** There are no
+  folders for prints. The print row offers 2-sided on the long edge, so a
+  preset that asks for the short edge gets that choice, with a note.
+- **A preset never starts a job.** It fills the form. The scanner and the
+  resolution stay as they are while a scan holds pages, because scan more adds
+  pages from the same scanner at the same resolution.
+- **The scan folder needs hard links.** A save writes each file under a
+  hidden name and then links it to its own, so it never overwrites a file.
+  FAT and exFAT, and some network mounts, cannot link, and a save there
+  fails. Point `scan_folder` at a folder on a Linux file system.
+- **Saving a picture takes memory.** A page saved as PNG, or turned and
+  saved as JPEG, is decoded and encoded again: about 110 MB at 600 dpi on
+  A4, and twice that on A3. A PDF and an unturned JPEG are copied as the
+  scanner sent them and take next to nothing. After a save, the memory goes
+  back to the system. The unit caps the service at 256 MB
+  (`MemoryMax=256M`).
