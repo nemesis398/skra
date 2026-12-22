@@ -6,8 +6,8 @@ After=skra.socket
 [Service]
 Type=simple
 ExecStart=%h/.local/bin/skra
-# Idle it stays under 50 MB. Saving a page as PNG, or turned as JPEG, holds
-# the decoded page and a copy: about 110 MB at 600 dpi on A4, twice that on A3.
+# Idle it stays under 50 MB. The helper programs that read a page count too:
+# an A3 page in color at 600 dpi took 665 MB at its peak.
 MemoryMax=1G
 Restart=on-failure
 NoNewPrivileges=true

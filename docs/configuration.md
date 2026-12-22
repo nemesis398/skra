@@ -38,7 +38,7 @@ hides or explains what needs a program that is missing.
 
 | Program | From | For |
 | --- | --- | --- |
-| `tesseract` | Tesseract, with the languages German and English (`deu`, `eng`) | turning pages upright, title suggestions, finding numbers, searchable PDFs |
+| `tesseract` | Tesseract, with the data `deu`, `eng` and, for the direction of a page, `osd` | turning pages upright, title suggestions, finding numbers, searchable PDFs |
 | `ZXingReader` | the examples of zxing-cpp (`-DZXING_EXAMPLES=ON`) | ASN stickers and separator sheets |
 | `pdftoppm`, `pdfinfo` | Poppler | the preview before printing, and adding pages from a PDF |
 
