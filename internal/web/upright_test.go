@@ -398,7 +398,11 @@ func TestUprightTurnsAKeptBlankPage(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("keep it: %d %q", rec.Code, rec.Body.String())
 		}
-		turnAll(t, rig, sess, "Turned 1 of 2 pages.")
+		// The page taken back is looked at, with no other step.
+		rig.s.waits.Wait()
+		if pages := sess.PageList(); pages[1].Rotate != 90 {
+			t.Fatalf("the page taken back is not turned: %+v", pages[1])
+		}
 	})
 }
 

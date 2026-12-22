@@ -79,6 +79,7 @@ func (s *Server) skipPage(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "scan.skip", sess.Scanner.Name, detail, nil)
 	d.sendChanged(sess)
 	d.refresh()
+	d.lookAt(sess) // a page taken back may still wait for its turn
 	done := "Left out page %d."
 	if !skip {
 		done = "Kept page %d."

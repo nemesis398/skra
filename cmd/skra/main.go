@@ -60,6 +60,10 @@ func run() error {
 		return err
 	}
 	log.Printf("listening on %s (socket-activated: %t)", ln.Addr(), activated)
+	// Only now, as a second skrá on the same state ends at the listener.
+	if err := ownTemp(cfg.StateDir); err != nil {
+		return err
+	}
 
 	deps := web.Deps{
 		CUPS:  cups.New(cfg.CUPSSocket, cfg.User),
@@ -92,6 +96,20 @@ func run() error {
 		deps.Paperless = paperless.New(cfg.Paperless.URL, cfg.Paperless.TokenFile, nil)
 	}
 	return web.New(cfg, deps, token).Serve(ln, idleFor(activated, cfg))
+}
+
+// ownTemp makes an empty directory below the state directory the one for
+// temporary files, of skrá and of the helper programs. They may hold pictures of
+// pages, and what a killed process leaves there goes at the next start.
+func ownTemp(stateDir string) error {
+	dir := filepath.Join(stateDir, "tmp")
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("temporary files: %w", err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return fmt.Errorf("temporary files: %w", err)
+	}
+	return os.Setenv("TMPDIR", dir)
 }
 
 // idleFor is how long the service waits with no request before it exits, 0
