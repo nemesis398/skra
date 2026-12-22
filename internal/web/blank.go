@@ -42,7 +42,9 @@ func lookBlank(ctx context.Context, _ *desk, sess *scan.Session, p scan.Page) er
 }
 
 // skipPage leaves a page out or takes it back, by skip=true or skip=false,
-// and names the picture it was clicked on with file.
+// and names the picture it was clicked on with file. To keep a separator sheet
+// that is not left out is to make it an ordinary page; one that was left out
+// is taken back as the separator it was.
 func (s *Server) skipPage(w http.ResponseWriter, r *http.Request) {
 	var skip bool
 	switch r.PostFormValue("skip") {
@@ -67,6 +69,7 @@ func (s *Server) skipPage(w http.ResponseWriter, r *http.Request) {
 	what := fmt.Sprintf("page %d", n)
 	detail := fmt.Sprintf("page %d · scan %s", n, sess.ID)
 	err := sess.Update(n, r.PostFormValue("file"), func(p *scan.Page) error {
+		p.KeepSeparator = !skip && (p.KeepSeparator || p.Separator && !p.Skip)
 		p.Skip = skip
 		p.BlankLook = false // a person's choice is final; it is never looked at again
 		return nil

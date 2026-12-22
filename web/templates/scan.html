@@ -102,11 +102,11 @@
      Each page is its picture, turned by a class, with its number under it,
      and a click on it opens the viewer; turn and drop show while no scan
      runs. */}}
-{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pdf="{{if .PDF}}true{{end}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-docs="{{.Docs}}" data-split="{{if .SplitPoints}}true{{end}}" data-marks="{{if .HandMarks}}true{{end}}" data-complete="{{.Complete}}" data-busy="{{.Busy}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pdf="{{if .PDF}}true{{end}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-send="{{.Send}}" data-docs="{{.Docs}}" data-split="{{if .SplitPoints}}true{{end}}" data-marks="{{if .HandMarks}}true{{end}}" data-complete="{{.Complete}}" data-busy="{{.Busy}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 {{range .Needs}}<div class="scanmsg need">{{.Text}}{{if .URL}} <a href="{{.URL}}">open</a>{{end}}</div>
 {{end}}<div class="strip">
-{{- range .Pages}}<div class="pg" draggable="true"{{if .Skip}} data-left-out="true"{{end}}{{if .Starts}} data-starts="true"{{end}}>
+{{- range .Pages}}<div class="pg" draggable="true"{{if or .Skip .Separator}} data-left-out="true"{{end}}{{if .Starts}} data-starts="true"{{end}}>
 {{- /* the picture opens the large view */ -}}
 <button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" data-view="{{.View}}" alt="page {{.N}}"></button>
 {{- ""}}<div class="pgbar">
@@ -115,8 +115,8 @@
 {{- if $idle}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="90" title="Turn page {{.N}} to the right" aria-label="Turn page {{.N}} to the right"><i>&#xF0467;</i></button>
 {{- ""}}<button type="button" data-scan="drop" data-n="{{.N}}" title="Drop page {{.N}}" aria-label="Drop page {{.N}}"><i>&#xF0156;</i></button>{{end -}}
 </div>
-{{- if .Skip}}<div class="pgskip">{{if .Blank}}blank, left out{{else}}left out{{end}}</div>{{end -}}
-{{- if $idle}}<div class="pgact">{{if .CanStart}}<button type="button" class="btn sm{{if .Starts}} on{{end}}" data-scan="mark" data-n="{{.N}}" data-start="{{if .Starts}}false{{else}}true{{end}}" aria-pressed="{{.Starts}}" title="Page {{.N}} starts a new document">new document</button>{{end}}<button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
+{{- if .Skip}}<div class="pgskip">{{if .Blank}}blank, left out{{else}}left out{{end}}</div>{{else if .Separator}}<div class="pgskip" title="Page {{.N}} is a separator sheet. The scan is split there, and Paperless does the same and drops the sheet.">separator, not saved</div>{{end -}}
+{{- if $idle}}<div class="pgact">{{if .CanStart}}<button type="button" class="btn sm{{if .Starts}} on{{end}}" data-scan="mark" data-n="{{.N}}" data-start="{{if .Starts}}false{{else}}true{{end}}" aria-pressed="{{.Starts}}" title="Page {{.N}} starts a new document">new document</button>{{end}}{{if .Separator}}<button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="false">keep it</button>{{end}}<button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
 {{- if .ASN}}<div class="pgasn">ASN {{.ASN}}</div>{{end -}}
 {{- if eq .Sheet "found"}}<div class="pgsize">automatic size</div>{{end -}}
 </div>{{end}}

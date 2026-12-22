@@ -134,6 +134,8 @@ for byte.
 - **Leave out.** A page marked `leave out` stays in sight and is not saved. skrá
   marks blank pages this way, and `keep it` brings one back. The row `blank
   pages` in the scan form turns that on and off; it starts on for both sides.
+  When a page is found blank only after you pressed save or send, skrá names it
+  and asks first.
 
 ## 📚 Several documents in one scan
 
@@ -143,6 +145,13 @@ installed. A save to a folder then writes one file for each document, named by a
 pattern of `{title}`, `{date}`, `{n}` and `{asn}`. `as one file` ignores the
 marks. Paperless does its own splitting at stickers and separator sheets, and
 does not see the marks you set by hand.
+
+A separator sheet is marked `separator, not saved`: no file has it, `as one
+file` included, and the answer of the save counts the sheets left out. A scan of
+nothing but separator sheets is saved as it is. `keep it` makes the sheet an
+ordinary page that splits nothing, and `leave out` removes it without a split. A
+send takes the sheets along, because Paperless splits at them and then drops
+them. It does so with a sheet you kept too, so skrá asks before it sends one.
 
 Before a send, skrá shows the ASN it read on each page. It says when a page has a
 code it cannot read, and when Paperless has a document with that number already.

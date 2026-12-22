@@ -226,18 +226,28 @@ func sendDetail(title string, n int, id string) string {
 }
 
 // sendQuestions is everything a person should know before sess goes to
-// Paperless, which sure=yes answers: what its codes say, and that pages have
-// blacked out areas, as what is under them is lost to the archive.
+// Paperless, which asks puts to them: what its codes say, that Paperless drops
+// a separator sheet even when it is kept here, and that pages have blacked out
+// areas, as what is under them is lost to the archive.
 func (s *Server) sendQuestions(d *desk, sess *scan.Session) []string {
 	var qs []string
 	for _, n := range d.codeNeeds(sess) {
 		qs = append(qs, n.Text)
 	}
-	var black []int
+	var black, kept []int
 	for i, p := range sess.PageList() {
+		if !p.Skip && p.Separator && p.KeepSeparator {
+			kept = append(kept, i+1)
+		}
 		if !p.Skip && len(p.Boxes) > 0 {
 			black = append(black, i+1)
 		}
+	}
+	switch {
+	case len(kept) == 1:
+		qs = append(qs, "You kept "+pageList(kept)+", but it has the code of a separator sheet. Paperless splits there and drops such a page.")
+	case len(kept) > 1:
+		qs = append(qs, "You kept "+pageList(kept)+", but they have the code of a separator sheet. Paperless splits there and drops such pages.")
 	}
 	if len(black) > 0 {
 		has := " has"
@@ -275,6 +285,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, badIDText, "need")
 		return
 	}
+	before := sess.OutPages()
 	if !d.waitLook(r.Context(), sess) {
 		return
 	}
@@ -284,12 +295,8 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := sendDetail(title, n, sess.ID)
-	if r.PostFormValue("sure") != "yes" {
-		if qs := s.sendQuestions(d, sess); len(qs) > 0 {
-			w.Header().Set("X-Skra-Question", "1")
-			scanReply(w, http.StatusConflict, strings.Join(qs, " ")+" Send it anyway?", "need")
-			return
-		}
+	if asks(w, r, append(d.lostQuestions(sess, before, true), s.sendQuestions(d, sess)...), "Send it anyway?") {
+		return
 	}
 	if name := cutRunes(strings.TrimSpace(r.PostFormValue("correspondent_new")), paperlessMaxRunes); name != "" && corr == 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), paperlessTimeout)

@@ -5,6 +5,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -170,6 +171,10 @@ type scanJob struct {
 	// lookDone is closed when it ends.
 	looking  bool
 	lookDone chan struct{}
+	// unsaid are the files of pages that went out of the scan while a save or
+	// a send waited for the looks. Whoever pressed the button has not seen
+	// that, so the next ones ask about them until a yes.
+	unsaid []string
 	// lead is the sentence before the text of a send that ended partial or
 	// overdue because Paperless refused the token; the line of the kept
 	// scans repeats it.
@@ -177,10 +182,12 @@ type scanJob struct {
 }
 
 // takeLook takes over the look worker of the job before, which goes on with
-// the pages of the same scan. It is called with scanMu held.
+// the pages of the same scan, and what is still to be said of them. It is
+// called with scanMu held.
 func (j *scanJob) takeLook(old *scanJob) {
 	if old != nil {
 		j.looking, j.lookDone = old.looking, old.lookDone
+		j.unsaid = old.unsaid
 	}
 }
 
@@ -436,7 +443,8 @@ type scanJobView struct {
 	PDF                     bool // the scan began with a PDF file, so no scanner can add pages
 	Complete                bool // the last scan took all its pages
 	Pages                   []pageView
-	Out                     int  // pages that go out, without those left out
+	Out                     int  // pages a save writes, without those left out and the separator sheets
+	Send                    int  // pages a send takes along, which has the separator sheets too
 	Docs                    int  // documents the pages make
 	SplitPoints             bool // a sticker after page 1 or a separator between pages
 	HandMarks               bool // a person set a document start by hand
@@ -463,6 +471,7 @@ type pageView struct {
 	ASN         int
 	Sheet       string
 	Skip, Blank bool
+	Separator   bool // a separator sheet, which a save leaves out
 	// Starts says a document starts with the page, and CanStart that a person
 	// may change that: the page goes out and is not the first of them.
 	Starts, CanStart bool
@@ -496,13 +505,12 @@ func (d *desk) scanViews() []scanJobView {
 		r.v.Docs = len(docs)
 		for i, p := range pages {
 			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), View: p.ViewKey(), ASN: p.ASN, Sheet: p.Sheet, Skip: p.Skip, Blank: p.Blank,
-				Starts:   len(docs) > 1 && starts[p.File],
-				CanStart: len(docs) > 0 && !p.Skip && !p.Separator && p.File != docs[0][0].File})
-			if !p.Skip {
-				r.v.Out++
-			}
+				Separator: len(docs) > 0 && p.Splits(),
+				Starts:    len(docs) > 1 && starts[p.File],
+				CanStart:  len(docs) > 0 && !p.Skip && !p.Splits() && p.File != docs[0][0].File})
 		}
 		outPages := r.sess.OutPages()
+		r.v.Out, r.v.Send = len(r.sess.SavedPages()), len(outPages)
 		for j, p := range outPages {
 			if p.ASN > 0 && j > 0 {
 				r.v.SplitPoints = true
@@ -1555,13 +1563,108 @@ func (s *Server) nameFolder(w http.ResponseWriter, d *desk, raw string) (pickedF
 	return folder, dir, open, true
 }
 
+// lostPages are the numbers of the pages whose files are in files and that
+// neither a save nor a send takes along because they were found blank, and of
+// those that only a save leaves out, as they were read as separator sheets.
+func lostPages(sess *scan.Session, files []string) (blank, separators []int) {
+	saved := make(map[string]bool)
+	for _, p := range sess.SavedPages() {
+		saved[p.File] = true
+	}
+	for i, p := range sess.PageList() {
+		switch {
+		case !slices.Contains(files, p.File) || saved[p.File]:
+		case p.Skip && p.Blank:
+			blank = append(blank, i+1)
+		case p.Splits():
+			separators = append(separators, i+1)
+		}
+	}
+	return blank, separators
+}
+
+// lostQuestions says which pages went out of the scan while a save or a send
+// waited for the looks, before being the pages that were to go out when it
+// came. The scan remembers them, so that the question stands until a yes. A
+// send takes separator sheets along, so it says nothing of them.
+func (d *desk) lostQuestions(sess *scan.Session, before []scan.Page, send bool) []string {
+	files := make([]string, 0, len(before))
+	for _, p := range before {
+		files = append(files, p.File)
+	}
+	blank, separators := lostPages(sess, files)
+	d.scanMu.Lock()
+	if j := d.scanJobs[sess.ID]; j != nil {
+		pages := sess.PageList()
+		for _, n := range slices.Concat(blank, separators) {
+			if n <= len(pages) && !slices.Contains(j.unsaid, pages[n-1].File) {
+				j.unsaid = append(j.unsaid, pages[n-1].File)
+			}
+		}
+		files = slices.Clone(j.unsaid)
+	}
+	d.scanMu.Unlock()
+	blank, separators = lostPages(sess, files)
+	var qs []string
+	ask := func(ns []int, what string) {
+		if len(ns) == 0 {
+			return
+		}
+		was := " was "
+		if len(ns) > 1 {
+			was = " were "
+		}
+		qs = append(qs, "P"+pageList(ns)[1:]+was+what+" and would be left out.")
+	}
+	ask(blank, "found blank")
+	if !send {
+		sheets := "read as a separator sheet"
+		if len(separators) > 1 {
+			sheets = "read as separator sheets"
+		}
+		ask(separators, sheets)
+	}
+	return qs
+}
+
+// asks answers a save or a send with its questions, unless there are none or
+// the request confirms them. The header holds a key of what was asked, and a
+// yes counts only with that key: when another question came up in between, the
+// person has not seen it, so it is asked.
+func asks(w http.ResponseWriter, r *http.Request, qs []string, tail string) bool {
+	if len(qs) == 0 {
+		return false
+	}
+	text := strings.Join(qs, " ") + " " + tail
+	sum := sha256.Sum256([]byte(text))
+	key := fmt.Sprintf("%x", sum[:8])
+	if r.PostFormValue("sure") == "yes" && r.PostFormValue("sure_key") == key {
+		return false
+	}
+	w.Header().Set("X-Skra-Question", key)
+	scanReply(w, http.StatusConflict, text, "need")
+	return true
+}
+
+// sheetsText is what the answer of a save says about the separator sheets it
+// left out.
+func sheetsText(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " 1 separator sheet was left out."
+	}
+	return fmt.Sprintf(" %d separator sheets were left out.", n)
+}
+
 // saveDocs are the documents a save of sess writes, and the names of their
-// files when there are several, as the fields one and split_name ask. A scan
-// of nothing but separator sheets is saved as it is.
+// files when there are several, as the fields one and split_name ask. The
+// separator sheets are in none, but a scan of nothing else is saved as it is.
 func saveDocs(sess *scan.Session, f url.Values, now time.Time) (docs [][]scan.Page, names []string, err error) {
 	docs = sess.Documents()
 	if len(docs) == 0 || f.Get("one") == "true" {
-		return [][]scan.Page{sess.OutPages()}, nil, nil
+		return [][]scan.Page{sess.SavedPages()}, nil, nil
 	}
 	if len(docs) > 1 {
 		names, err = scan.SplitNames(f.Get("split_name"), f.Get("title"), saveExts[f.Get("format")], docs, now)
@@ -1606,7 +1709,8 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 }
 
 // saveScan writes the scan into the folder the person picked under its title,
-// and then forgets it. A failed save keeps the scan, so it can be saved again.
+// and then forgets it. A failed save keeps the scan, so it can be saved again,
+// and so does one that has a question first.
 func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	d := s.desk(r)
 	sess, release, ok := d.claim(w, r.PathValue("id"))
@@ -1629,14 +1733,19 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		folderRefused(w, err)
 		return
 	}
+	before := sess.SavedPages()
 	if !d.waitLook(r.Context(), sess) {
 		return
 	}
-	n := len(sess.OutPages())
+	n := len(sess.SavedPages())
 	if n == 0 {
 		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
 		return
 	}
+	if asks(w, r, d.lostQuestions(sess, before, false), "Save it anyway?") {
+		return
+	}
+	sheets := len(sess.OutPages()) - n
 	kind := strings.ToUpper(format)
 	if searchable {
 		kind += " searchable"
@@ -1687,7 +1796,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "scan.save", andMore(paths[0], len(paths)), detail, nil)
 	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
-		" in "+folderParam(folder.path)+"."+unreadText(unread), "")
+		" in "+folderParam(folder.path)+"."+sheetsText(sheets)+unreadText(unread), "")
 }
 
 // printScan prints the pages of a scan that go out as one PDF on a queue,

@@ -661,11 +661,12 @@ function showNewMark() {
   if (mark) mark.hidden = !("correspondent_new" in correspondentFields());
 }
 
-// showSaveLabel names the save button for where the scan goes.
+// showSaveLabel names the save button for where the scan goes. A send takes
+// the separator sheets along, which a save leaves out.
 function showSaveLabel() {
   const b = scanButton("save");
   if (!b) return;
-  const n = Number(shownJob()?.dataset.out ?? 0);
+  const n = Number(shownJob()?.dataset.send ?? 0);
   b.lastChild.textContent = scanDest === "paperless" ? `send ${n} ${n === 1 ? "page" : "pages"}` : "save";
 }
 
@@ -945,8 +946,9 @@ async function suggestTitle(b) {
 
 // saveScan saves the shown scan into the folder, or sends it to Paperless.
 // A 200 or a 202 forgets it: a send answered 202 is in Paperless's hands and
-// the server waits for it. A send that has questions answers 409; after a
-// yes it goes out again with sure=yes.
+// the server waits for it. A save or send with questions answers 409, the key
+// of them in X-Skra-Question; after a yes it goes out again with sure=yes and
+// that key. What came up in between has another key and is asked in turn.
 async function saveScan(b) {
   const id = scanSession;
   if (!id) return;
@@ -975,10 +977,11 @@ async function saveScan(b) {
     let res = await post(url, form);
     let text = (await res.text()).trim();
     let cls = res.headers.get("X-Skra-Class") ?? "bad";
-    if (paperless && res.status === 409 && res.headers.get("X-Skra-Question") === "1") {
-      const ok = await confirmBox("Send this scan?", text, "send anyway", "keep it", '#scan-save [data-scan="save"]');
+    for (let key; res.status === 409 && (key = res.headers.get("X-Skra-Question")); ) {
+      const ok = await confirmBox(paperless ? "Send this scan?" : "Save this scan?", text, paperless ? "send anyway" : "save anyway", "cancel", '#scan-save [data-scan="save"]');
       if (!ok) return;
       form.set("sure", "yes");
+      form.set("sure_key", key);
       res = await post(url, form);
       text = (await res.text()).trim();
       cls = res.headers.get("X-Skra-Class") ?? "bad";

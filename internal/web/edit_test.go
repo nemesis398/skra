@@ -479,7 +479,7 @@ func TestBlackStaysOnItsText(t *testing.T) {
 }
 
 // TestSendWithBlackAsks: a send of a scan with a black box asks first, and
-// goes through when sure=yes comes with it.
+// goes through when sure=yes comes with the key of that question.
 func TestSendWithBlackAsks(t *testing.T) {
 	f := newFake(t)
 	f.NeverFile()
@@ -512,7 +512,7 @@ func TestSendWithBlackAsks(t *testing.T) {
 	if want := "Pages 1 and 2 have blacked out areas. What is under them will be missing in Paperless. Send it anyway?"; rec.Body.String() != want {
 		t.Errorf("send with two such pages: %q, want %q", rec.Body.String(), want)
 	}
-	rec = rig.send(sess.ID, url.Values{"title": {"Brief"}, "sure": {"yes"}})
+	rec = rig.send(sess.ID, url.Values{"title": {"Brief"}, "sure": {"yes"}, "sure_key": {rec.Header().Get("X-Skra-Question")}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("send with sure: status %d: %s", rec.Code, rec.Body.String())
 	}
