@@ -944,7 +944,7 @@ func TestRotateAndDrop(t *testing.T) {
 	if rec := edit("2/rotate", url.Values{"by": {"90"}}); rec.Code != 200 {
 		t.Fatalf("rotate: status %d, %q", rec.Code, rec.Body.String())
 	}
-	if f := frag(); !strings.Contains(f, `<img class="turn90" src="/scan/`+id+`/page/2?`) || strings.Count(f, "turn") != 1 {
+	if f := frag(); !strings.Contains(f, `<img class="turn90" src="/scan/`+id+`/page/2?`) || strings.Count(f, `class="turn`) != 1 {
 		t.Errorf("page 2 is not shown turned:\n%s", f)
 	}
 	edit("2/rotate", url.Values{"by": {"-90"}})
