@@ -300,10 +300,18 @@ async function printFile(file) {
   say(`Sending "${file.name}".`);
   // The pages were picked for this file. Left standing, they would print only
   // a part of the next one.
-  if (await send("/print", form) && opts.pages) {
-    opts.pages = "";
+  // A preset that names pages keeps them, and so does a range typed for the
+  // next file while this one was on its way.
+  const sent = opts.pages;
+  if (await send("/print", form) && sent && opts.pages === sent) {
+    opts.pages = (presetValue && presetBase.pages) || "";
     renderOpts();
   }
+}
+
+// currentPrinter is the queue the row shows, with what it offers.
+function currentPrinter() {
+  return parseList($("opts")?.dataset.printers).find((p) => p.name === opts.printer);
 }
 
 // printFields are the print row's choices as the server reads them. A tray, a

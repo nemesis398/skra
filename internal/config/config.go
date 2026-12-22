@@ -39,6 +39,11 @@ type Config struct {
 	// first is the default. Load never leaves it empty: without the key it is
 	// one folder "Scans" at ScanFolder.
 	ScanFolders []Folder `json:"scan_folders"`
+	// FolderRoots are the folders a scan may be saved anywhere under, each a
+	// name and a path. The picker lists the folders below them. Without the
+	// key it is one root "Home" at the home folder; an empty list turns the
+	// picker off.
+	FolderRoots []Folder `json:"folder_roots"`
 	// Paperless is the Paperless-ngx scans are sent to. Nil when the key is
 	// absent.
 	Paperless *Paperless `json:"paperless"`
@@ -98,16 +103,22 @@ type Paperless struct {
 }
 
 func defaults() Config {
-	scans := filepath.Join(os.Getenv("HOME"), "Nextcloud", "Documents", "Scans")
+	home := os.Getenv("HOME")
+	scans := filepath.Join(home, "Nextcloud", "Documents", "Scans")
+	root := home
+	if root != "" {
+		root = filepath.Clean(root)
+	}
 	return Config{
 		Listen:      "127.0.0.1:7631",
 		CUPSSocket:  "/run/cups/cups.sock",
 		User:        os.Getenv("USER"),
-		StateDir:    filepath.Join(os.Getenv("HOME"), ".local", "state", "skra"),
+		StateDir:    filepath.Join(home, ".local", "state", "skra"),
 		IdleExit:    "5m",
 		idle:        5 * time.Minute,
 		ScanFolder:  scans,
 		ScanFolders: []Folder{{Name: defaultFolderName, Path: scans}},
+		FolderRoots: []Folder{{Name: "Home", Path: root}},
 	}
 }
 
@@ -127,7 +138,9 @@ func DefaultPath() string {
 // scanner without a name or without a plain http or https URL, a scan_folder
 // that is empty or neither absolute nor under ~/, or a scan_folders list that
 // is empty, holds such a path, a folder without a name or one name twice, or
-// comes with scan_folder, is an error.
+// comes with scan_folder, is an error. folder_roots follows scan_folders'
+// rules, except that an empty list is allowed and turns the picker off, and
+// null is refused.
 func Load(path string) (Config, error) {
 	cfg := defaults()
 	data, err := os.ReadFile(path)
@@ -143,6 +156,9 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if err := scanFolders(&cfg, data); err != nil {
+		return Config{}, err
+	}
+	if err := folderRoots(&cfg, data); err != nil {
 		return Config{}, err
 	}
 	if cfg.Paperless != nil {
@@ -205,6 +221,43 @@ func scanFolders(cfg *Config, data []byte) error {
 		cfg.ScanFolders[i].Path = dir
 	}
 	cfg.ScanFolder = cfg.ScanFolders[0].Path
+	return nil
+}
+
+// folderRoots checks folder_roots, whose paths follow scan_folders' rules and
+// whose names are unique and not empty. A list may be empty, which turns the
+// picker off; null is refused. The keys are matched ignoring case, as
+// encoding/json matches them.
+func folderRoots(cfg *Config, data []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	has := false
+	for k := range keys {
+		has = has || strings.EqualFold(k, "folder_roots")
+	}
+	if !has {
+		return nil // the default root stands
+	}
+	if cfg.FolderRoots == nil {
+		return errors.New(`folder_roots: null; list folders as {"name":"Home","path":"~/"} or [] to turn the picker off`)
+	}
+	seen := make(map[string]bool, len(cfg.FolderRoots))
+	for i, f := range cfg.FolderRoots {
+		if strings.TrimSpace(f.Name) == "" {
+			return fmt.Errorf("folder_roots[%d]: no name", i)
+		}
+		if seen[f.Name] {
+			return fmt.Errorf("folder_roots[%d]: the name %q comes twice", i, f.Name)
+		}
+		seen[f.Name] = true
+		dir, err := scanFolder(f.Path)
+		if err != nil {
+			return fmt.Errorf("folder_roots[%d] (%s): %w", i, f.Name, err)
+		}
+		cfg.FolderRoots[i].Path = dir
+	}
 	return nil
 }
 

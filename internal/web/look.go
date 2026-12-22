@@ -63,9 +63,10 @@ type pageLook struct {
 
 // pageLooks is the list of work every page gets, one page of a scan at a
 // time. Later steps hang their own work here. The edge is found first, so
-// that the codes are read from the finished picture.
+// that the rest looks at the finished picture and not at the lid around it.
 var pageLooks = []pageLook{
 	{needsEdge, lookEdge},
+	{needsBlankLook, lookBlank},
 	{needsCodes, lookCodes},
 	{needsASNLookup, lookASN},
 }

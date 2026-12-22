@@ -16,12 +16,12 @@ import (
 func TestAutoPageKeepsItsSheetToFind(t *testing.T) {
 	st, dir := newStore(t)
 	s := newSession(t, st)
-	p, err := s.AddAutoPage(bytes.NewReader(jpegBytes(t, 8, 6)))
+	p, err := s.AddPageFor(bytes.NewReader(jpegBytes(t, 8, 6)), Wants{Edge: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p.Sheet != "want" {
-		t.Errorf("AddAutoPage left Sheet = %q, want want", p.Sheet)
+		t.Errorf("a page that wants its edge has Sheet = %q, want want", p.Sheet)
 	}
 	if p.Edited() || p.EditKey() != "" {
 		t.Errorf("an automatic page is edited=%v key=%q", p.Edited(), p.EditKey())

@@ -49,7 +49,7 @@ type Server struct {
 	// optsMu guards opts, the PPD choices last read for each queue. They are
 	// asked again after a while, or at once when the queue changes.
 	optsMu sync.Mutex
-	opts   map[string]queueOptionsEntry
+	opts   map[string]*queueOptionsEntry
 
 	// who says who a request comes from: always the configured user, as there
 	// is no sign-in.
@@ -106,7 +106,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		desks:     map[string]*desk{},
 		making:    map[string]*deskMaking{},
 		scanCaps:  map[string]escl.Caps{},
-		opts:      map[string]queueOptionsEntry{},
+		opts:      map[string]*queueOptionsEntry{},
 		now:       time.Now,
 		born:      time.Now(),
 	}
@@ -116,7 +116,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 	s.who = func(*http.Request) Person { return self }
 	if deps.Desk == nil {
 		s.desks[self.Name] = newDesk(s, self, DeskDeps{Scans: deps.Scans, Presets: deps.Presets,
-			Paperless: deps.Paperless, Folders: configFolders(cfg)})
+			Paperless: deps.Paperless, Folders: configFolders(cfg), Roots: configRoots(cfg)})
 	}
 	return s
 }

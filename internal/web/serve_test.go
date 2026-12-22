@@ -292,3 +292,44 @@ func TestLoopbackPort(t *testing.T) {
 		}
 	}
 }
+
+// TestScriptsCallWhatExists looks for a call of a function that no script
+// defines. Such a call stops the page only when it is reached, and no other
+// test runs the scripts.
+func TestScriptsCallWhatExists(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "web", "static", "*.js"))
+	if err != nil || len(files) == 0 {
+		t.Fatal("no scripts found", err)
+	}
+	known := map[string]bool{}
+	for _, name := range strings.Fields(`if for while switch catch return function
+		Boolean Date Event EventSource FormData Map MutationObserver Number Option Promise Set String URL URLSearchParams
+		addEventListener clearInterval clearTimeout decodeURIComponent encodeURIComponent fetch getComputedStyle parseFloat
+		setInterval setTimeout resolve`) {
+		known[name] = true
+	}
+	comment := regexp.MustCompile(`(?ms)/\*.*?\*/|(?:^|\s)//[^\n]*$`)
+	declared := regexp.MustCompile(`\b(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)`)
+	call := regexp.MustCompile(`[A-Za-z_$][\w$]*\s*\(`)
+	src := map[string]string{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src[f] = comment.ReplaceAllString(string(b), "")
+		for _, m := range declared.FindAllStringSubmatch(src[f], -1) {
+			known[m[1]] = true
+		}
+	}
+	for f, text := range src {
+		for _, at := range call.FindAllStringIndex(text, -1) {
+			if at[0] > 0 && text[at[0]-1] == '.' {
+				continue // a method
+			}
+			if name := strings.TrimSpace(strings.TrimSuffix(text[at[0]:at[1]], "(")); !known[name] {
+				t.Errorf("%s calls %s, which no script defines", filepath.Base(f), name)
+			}
+		}
+	}
+}

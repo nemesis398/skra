@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/nemesis398/skra/internal/config"
@@ -1415,4 +1416,67 @@ func TestWords(t *testing.T) {
 			t.Errorf("factWords(%q, %s) = %q, want %q", tc.key, tc.raw, got, tc.want)
 		}
 	}
+}
+
+// TestAFailedReadKeepsTheChoices: choices that vanished for a moment would
+// reset what people have picked, so a read that fails keeps the last answer.
+func TestAFailedReadKeepsTheChoices(t *testing.T) {
+	p, qo := printQueueWithOptions()
+	f := &fakeCUPS{printers: []cups.Printer{p}, def: p.Name, options: map[string]cups.QueueOptions{p.Name: qo}}
+	s, h := actionServer(t, f)
+	f.set(func(f *fakeCUPS) { f.optionsErr = errors.New("away") })
+	s.now = func() time.Time { return time.Now().Add(queueOptionsTTL + time.Minute) }
+	if body := get(h, "/").Body.String(); !strings.Contains(body, "Glossy Photo") {
+		t.Error("the page lost the paper types while CUPS was away")
+	}
+	if got := s.queueOptions(t.Context(), p.Name); len(got.Trays) != 2 {
+		t.Errorf("trays = %+v, want the last ones known", got.Trays)
+	}
+}
+
+// TestAHangingCUPSHoldsNoPage: with several queues whose choices do not come,
+// a page waits a moment once, the event stream not at all, and a request that
+// gives up takes nothing from the others.
+func TestAHangingCUPSHoldsNoPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, qo := printQueueWithOptions()
+		f := &fakeCUPS{def: p.Name}
+		for i := range 4 {
+			q := p
+			q.Name = fmt.Sprintf("Queue-%d", i)
+			f.printers = append(f.printers, q)
+		}
+		f.optionsFn = func(ctx context.Context, _ string) (cups.QueueOptions, error) {
+			select {
+			case <-time.After(3 * time.Second):
+				return qo, nil
+			case <-ctx.Done():
+				return cups.QueueOptions{}, ctx.Err()
+			}
+		}
+		s := serverFor(f)
+		start := time.Now()
+		if rec := get(s.Handler(), "/"); rec.Code != 200 {
+			t.Fatal(rec.Code)
+		}
+		if took := time.Since(start); took > queueOptionsFirst {
+			t.Errorf("the page took %v", took)
+		}
+		start = time.Now()
+		s.view(s.poll(t.Context(), false))
+		if took := time.Since(start); took != 0 {
+			t.Errorf("drawing for the stream waited %v", took)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		s.queueOptions(ctx, "Queue-0")
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		if got := s.queueOptions(t.Context(), "Queue-0"); len(got.Trays) != 2 {
+			t.Errorf("trays = %+v, want them after the read ended", got.Trays)
+		}
+		if n := f.optionCalls["Queue-0"]; n != 1 {
+			t.Errorf("the choices were read %d times, want once", n)
+		}
+	})
 }

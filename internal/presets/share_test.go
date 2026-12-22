@@ -19,7 +19,7 @@ func TestExportFillsAndNulls(t *testing.T) {
 	var got map[string]json.RawMessage
 	ok(t, json.Unmarshal(data, &got))
 	want := map[string]string{
-		"source": `"feeder-duplex"`, "resolution": `300`, "destination": `"paperless"`, "document_type": `"Letter"`,
+		"source": `"feeder-duplex"`, "blank": `null`, "resolution": `300`, "destination": `"paperless"`, "document_type": `"Letter"`,
 		"correspondent": `"Nordlicht Kasse"`, "title": `null`, "scanner": `null`, "color": `null`, "size": `null`,
 		"format": `null`, "folder": `null`, "future": `{"a":[1,2]}`,
 	}
@@ -38,7 +38,7 @@ func TestExportFillsAndNulls(t *testing.T) {
 			t.Errorf("the field %s is missing", fd.Key)
 		}
 	}
-	if !bytes.HasPrefix(data, []byte("{\n  \"color\": null,")) || !bytes.HasSuffix(data, []byte("}\n")) {
+	if !bytes.HasPrefix(data, []byte("{\n  \"blank\": null,")) || !bytes.HasSuffix(data, []byte("}\n")) {
 		t.Errorf("not indented and sorted: %s", data)
 	}
 

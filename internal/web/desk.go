@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nemesis398/skra/internal/config"
+	"github.com/nemesis398/skra/internal/folders"
 	"github.com/nemesis398/skra/internal/scan"
 )
 
@@ -27,12 +28,14 @@ type Person struct {
 
 // DeskDeps is what Deps.Desk gives for one person. Scans, Presets and
 // Paperless may be missing, as in Deps; Folders are the folders the person may
-// save to, the first being the default.
+// save to, the first being the default, and Roots are the folders the picker
+// may list below.
 type DeskDeps struct {
 	Scans     *scan.Store
 	Presets   string
 	Paperless Paperless
 	Folders   []config.Folder
+	Roots     []folders.Root
 }
 
 // desk is what belongs to one person: the scans, the presets and the Paperless
@@ -47,6 +50,7 @@ type desk struct {
 	presets   string // path of presets.json
 	paperless Paperless
 	folders   []config.Folder
+	roots     []folders.Root
 	s         *Server
 
 	// scanMu guards the last job of each session.
@@ -83,6 +87,7 @@ func newDesk(s *Server, p Person, dd DeskDeps) *desk {
 		presets:   dd.Presets,
 		paperless: dd.Paperless,
 		folders:   dd.Folders,
+		roots:     dd.Roots,
 		s:         s,
 		scanJobs:  map[string]*scanJob{},
 		waiting:   map[string]bool{},
@@ -103,6 +108,22 @@ func configFolders(cfg config.Config) []config.Folder {
 	}
 	return nil
 }
+
+// configRoots are the folder roots from the config, the folders the picker
+// lists below.
+func configRoots(cfg config.Config) []folders.Root {
+	if len(cfg.FolderRoots) == 0 {
+		return nil
+	}
+	roots := make([]folders.Root, len(cfg.FolderRoots))
+	for i, f := range cfg.FolderRoots {
+		roots[i] = folders.Root{Name: f.Name, Path: f.Path}
+	}
+	return roots
+}
+
+// tree is the folder tree of this desk's roots.
+func (d *desk) tree() folders.Tree { return folders.Tree{Roots: d.roots} }
 
 // deskMaking is a desk on its way: done closes when it is there, or when err
 // says why it is not.

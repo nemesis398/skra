@@ -12,7 +12,7 @@
 // that needs another scanner switches to it and waits for its form first, and
 // fills only when the form is there; a newer pick drops an older one.
 const presetSep = "\x1f";
-const presetKeys = ["scanner", "source", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
+const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
 let presetValue = ""; // the pick whose values are in the form; "" for none
 let presetPath = [];
 let presetStamp = "";
@@ -35,6 +35,7 @@ const paperlessLists = () => Boolean($("paperless-type")) && Boolean($("paperles
 const presetRead = {
   scanner: () => $("scan-scanner")?.value ?? null,
   source: () => groupOn("#scan-form", "source"),
+  blank: () => groupOn("#scan-form", "blank"),
   color: () => groupOn("#scan-form", "color"),
   resolution: () => groupOn("#scan-form", "resolution"),
   size: () => groupOn("#scan-form", "size"),
@@ -53,6 +54,7 @@ const presetRead = {
 // default, or the last choice made by hand for the destination and the folder.
 const presetDefault = {
   source: () => groupWas("#scan-form", "source"),
+  blank: () => (groupOn("#scan-form", "source") === "Duplex" ? "leave-out" : "keep"),
   color: () => groupWas("#scan-form", "color"),
   resolution: () => groupWas("#scan-form", "resolution"),
   size: () => groupWas("#scan-form", "size"),
@@ -60,8 +62,9 @@ const presetDefault = {
   destination: () => (!$("scan-dest") ? null : remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
   folder: () => {
     const f = $("scan-folder");
+    const opts = [...(f?.options ?? [])].filter((o) => !o.dataset.more);
     const was = remembered("skra.scan.folder");
-    return f && was && [...f.options].some((o) => o.value === was) ? was : f?.options[0]?.value ?? null;
+    return f && was && opts.some((o) => o.value === was) ? was : opts[0]?.value ?? null;
   },
   document_type: () => "",
   correspondent: () => "",
@@ -82,6 +85,7 @@ const typeOption = (name) => [...($("paperless-type")?.options ?? [])].find((o) 
 // How each field is written into the page; false when the page cannot take it.
 const presetWrite = {
   source: (v) => setGroup("#scan-form", "source", v),
+  blank: (v) => setGroup("#scan-form", "blank", v),
   color: (v) => setGroup("#scan-form", "color", v),
   resolution: (v) => setGroup("#scan-form", "resolution", v),
   size: (v) => setGroup("#scan-form", "size", v),
@@ -93,7 +97,15 @@ const presetWrite = {
   },
   folder: (v) => {
     const f = $("scan-folder");
-    if (!f || ![...f.options].some((o) => o.value === v)) return false;
+    if (!f) return false;
+    for (const o of [...f.options]) if (o.dataset.preset) o.remove();
+    if (![...f.options].some((o) => o.value === v)) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      opt.dataset.preset = "1";
+      f.insertBefore(opt, f.querySelector('option[data-more]') ?? null);
+    }
     f.value = v;
     return true;
   },
@@ -128,7 +140,9 @@ const printRead = {
   paper: () => (offer.paper ? opts.paper : null),
   tray: () => (offer.tray ? opts.tray : null),
   type: () => (offer.type ? opts.type : null),
-  borderless: () => (offer.borderless ? String(opts.borderless) : null),
+  // On a paper that cannot print it, a preset's borderless reads as off, so
+  // that an update takes it out of the preset too.
+  borderless: () => (offer.borderless || presetBase.borderless === "true" ? String(opts.borderless) : null),
   pages: () => opts.pages.trim(),
   per_sheet: () => String(opts.per_sheet),
   scaling: () => opts.scaling,
@@ -488,6 +502,7 @@ async function fillPrint({ fields, notes, name }) {
     else opts[key] = f.value ?? ""; // renderOpts takes the queue's default for ""
   }
   if (["tray", "type", "pages", "per_sheet", "scaling"].some((k) => fields[k]?.value != null)) opts.more = true;
+  wasBorderless = false; // what the preset says counts as picked just now
   renderOpts();
   for (const [key, v] of Object.entries(asked)) {
     if (v === null) continue;
@@ -671,6 +686,9 @@ document.addEventListener("click", (e) => {
       x.classList.toggle("on", x === pick);
       x.setAttribute("aria-pressed", String(x === pick));
     }
+    if (pick.parentElement.dataset.group === "source") {
+      setGroup("#scan-form", "blank", pick.dataset.pick === "Duplex" ? "leave-out" : "keep");
+    }
     if (pick.closest("#scan-dest")) pickDest(pick.dataset.pick);
     else if (pick.closest("#scan-save")) showScanPath();
     refreshSources();
@@ -691,7 +709,7 @@ document.addEventListener("click", (e) => {
     dropPreset(); // the form comes back with its defaults
     loadScanners();
   } else if (act === "view") openViewer(Number(b.dataset.n));
-  else if (act === "rotate" || act === "drop" || act === "mirror") editPage(b);
+  else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip") editPage(b);
   else if (act === "save") saveScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
@@ -711,6 +729,13 @@ document.addEventListener("change", (e) => {
     loadScanForm();
   }
   if (e.target.id === "scan-folder") {
+    if (e.target.selectedOptions[0]?.dataset.more) {
+      const back = lastScanFolder || [...e.target.options].find((o) => !o.dataset.more)?.value || "";
+      e.target.value = back;
+      openFolderPanel(back);
+      return;
+    }
+    lastScanFolder = e.target.value;
     remember("skra.scan.folder", e.target.value);
     showScanPath();
   }

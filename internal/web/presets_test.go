@@ -51,6 +51,8 @@ const presetTree = `{
 // empty), and the two scan folders Scans and Haushalt.
 func presetRig(t *testing.T, tree string) (rig *scanRig, path string) {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	rig = newScanRig(t, 3, nil)
 	path = filepath.Join(t.TempDir(), "presets.json")
 	if tree != "" {
@@ -59,7 +61,10 @@ func presetRig(t *testing.T, tree string) (rig *scanRig, path string) {
 		}
 	}
 	own(rig.s).presets = path
-	rig.s.cfg.ScanFolders = []config.Folder{{Name: "Scans", Path: t.TempDir()}, {Name: "Haushalt", Path: t.TempDir()}}
+	rig.s.cfg.ScanFolders = []config.Folder{
+		{Name: "Scans", Path: filepath.Join(home, "Scans")},
+		{Name: "Haushalt", Path: filepath.Join(home, "Haushalt")},
+	}
 	own(rig.s).folders = configFolders(rig.s.cfg)
 	return rig, path
 }
@@ -345,8 +350,8 @@ func TestResolvePresetNotes(t *testing.T) {
 	}
 
 	a = pickPreset(t, rig, q("Remote"))
-	for _, want := range []string{"Paperless is not set up in skrá's config.", `Remote names the folder "Nowhere", which is not in skrá's config.`} {
-		if !contains(a.Notes, want) {
+	for _, want := range []string{"Paperless is not set up in skrá's config.", `Remote names the folder "Nowhere", which skrá cannot use:`} {
+		if !containsPrefix(a.Notes, want) {
 			t.Errorf("notes = %q, want %q", a.Notes, want)
 		}
 	}
@@ -380,9 +385,19 @@ func TestResolvePresetNotes(t *testing.T) {
 	if got := a.value("scanner"); got != rig.url {
 		t.Errorf("scanner = %q, want %q", got, rig.url)
 	}
-	if got := a.value("folder"); got != "Haushalt" {
+	if got := a.value("folder"); got != "~/Haushalt" {
 		t.Errorf("folder = %q", got)
 	}
+}
+
+// containsPrefix reports whether a note starts with s.
+func containsPrefix(list []string, s string) bool {
+	for _, x := range list {
+		if strings.HasPrefix(x, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // What the scanner does not offer goes to the form's default, so that nothing
@@ -449,7 +464,7 @@ func saveRow(rig *scanRig, path string, extra url.Values) url.Values {
 		"p": {"Versicherungen"}, "name": {"Neu"}, "stamp": {""},
 		"scanner": {rig.url}, "source": {"Feeder"}, "duplex": {"true"}, "color": {"Grayscale8"},
 		"resolution": {"300"}, "size": {"A4"}, "destination": {"paperless"},
-		"folder": {"Scans"}, "format": {"pdf"}, "document_type": {"Letter"}, "correspondent": {"Neu GmbH"},
+		"folder": {"~/Scans"}, "format": {"pdf"}, "document_type": {"Letter"}, "correspondent": {"Neu GmbH"},
 		"title": {"Rechnung"},
 	}
 	for k, v := range extra {
@@ -507,10 +522,10 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 		// The folder gives the source, the resolution, the destination and the
 		// type; the folder half of the row is not stored for Paperless, and
 		// the title only with keep_title.
-		if want := []string{"color", "correspondent", "scanner", "size"}; strings.Join(keysOf(got), " ") != strings.Join(want, " ") {
+		if want := []string{"blank", "color", "correspondent", "scanner", "size"}; strings.Join(keysOf(got), " ") != strings.Join(want, " ") {
 			t.Errorf("stored keys = %v, want %v\n%s", keysOf(got), want, readFile(t, path))
 		}
-		if string(got["color"]) != `"gray"` || string(got["correspondent"]) != `"Neu GmbH"` || string(got["scanner"]) != `"`+fakeScannerName+`"` || string(got["size"]) != `"A4"` {
+		if string(got["blank"]) != `"leave-out"` || string(got["color"]) != `"gray"` || string(got["correspondent"]) != `"Neu GmbH"` || string(got["scanner"]) != `"`+fakeScannerName+`"` || string(got["size"]) != `"A4"` {
 			t.Errorf("stored values = %v", got)
 		}
 		ev := lastEvent(t, rig.s)
@@ -533,18 +548,18 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 		rig, path := presetRig(t, presetTree)
 		withPaperless(rig)
 		form := saveRow(rig, path, url.Values{"p": {}, "name": {"Büro 📎"}, "stamp": {fileStamp(t, path)}, "destination": {"folder"},
-			"folder": {"Haushalt"}, "format": {"png"}, "document_type": {"Letter"}})
+			"folder": {"~/Haushalt"}, "format": {"png"}, "document_type": {"Letter"}})
 		if rec := postTo(rig.s, rig.h, "/presets/scan/save", form); rec.Code != 200 {
 			t.Fatalf("save: %d: %s", rec.Code, rec.Body.String())
 		}
 		got := ownValues(t, path, "Büro 📎")
 		// Nothing above gives anything at the top, so every field is stored,
 		// the form's defaults too; the type and correspondent are not.
-		want := []string{"color", "destination", "folder", "format", "resolution", "scanner", "size", "source"}
+		want := []string{"blank", "color", "destination", "folder", "format", "resolution", "scanner", "size", "source"}
 		if strings.Join(keysOf(got), " ") != strings.Join(want, " ") {
 			t.Errorf("stored keys = %v, want %v", keysOf(got), want)
 		}
-		if string(got["source"]) != `"feeder-duplex"` || string(got["resolution"]) != `300` || string(got["folder"]) != `"Haushalt"` || string(got["format"]) != `"png"` {
+		if string(got["blank"]) != `"leave-out"` || string(got["source"]) != `"feeder-duplex"` || string(got["resolution"]) != `300` || string(got["folder"]) != `"Haushalt"` || string(got["format"]) != `"png"` {
 			t.Errorf("stored values = %v", got)
 		}
 		if ev := lastEvent(t, rig.s); ev.Target != "scan ▸ Büro 📎" {
@@ -1220,5 +1235,45 @@ func TestPrintTreeHasNoFolders(t *testing.T) {
 	body := get(h, "/settings/presets?t=print").Body.String()
 	if strings.Contains(body, `data-folder="true"`) || strings.Contains(body, "+ folder") {
 		t.Errorf("the print part offers folders:\n%s", body)
+	}
+}
+
+// TestUpdateOfBorderlessLooksAtThePreset: an update posts only what changed,
+// so the paper and the sides borderless depends on are the preset's own.
+func TestUpdateOfBorderlessLooksAtThePreset(t *testing.T) {
+	main := withOptions()
+	var with, without string // a paper with a borderless size and one without
+	_, qo := printQueueWithOptions()
+	for _, m := range main.MediaSupported {
+		if qo.BorderlessFor(m) != "" {
+			with = m
+		} else {
+			without = m
+		}
+	}
+	s, h, path := printRig(t, `{"version": 1, "print": {"presets": {
+		"Photo": {"paper": "`+with+`", "sides": "one-sided"},
+		"Small": {"paper": "`+without+`", "sides": "one-sided"},
+		"Both": {"paper": "`+with+`", "sides": "two-sided-long-edge"},
+		"Edge": {"paper": "`+with+`", "sides": "one-sided", "borderless": true}
+	}}}`)
+	for _, tc := range []struct {
+		name string
+		form url.Values
+		code int
+	}{
+		{"Photo", url.Values{"borderless": {"true"}}, 200},
+		{"Small", url.Values{"borderless": {"true"}}, 400},
+		{"Both", url.Values{"borderless": {"true"}}, 400},
+		{"Edge", url.Values{"paper": {without}}, 400},
+		{"Edge", url.Values{"copies": {"2"}}, 200},
+		{"Edge", url.Values{"paper": {without}, "borderless": {"false"}}, 200},
+	} {
+		tc.form.Set("p", tc.name)
+		tc.form.Set("stamp", fileStamp(t, path))
+		tc.form.Set("queue", main.Name)
+		if rec := postTo(s, h, "/presets/print/update", tc.form); rec.Code != tc.code {
+			t.Errorf("%s %v: %d %s, want %d", tc.name, tc.form, rec.Code, rec.Body.String(), tc.code)
+		}
 	}
 }

@@ -93,6 +93,8 @@ type Page struct {
 	Crop             *Rect   `json:",omitempty"` // what is kept of the straightened picture
 	Boxes            []Quad  `json:",omitempty"` // black areas, in fractions of the picture as scanned
 	Skip             bool    `json:",omitempty"` // left out of what is saved, sent or copied
+	Blank            bool    `json:",omitempty"` // looked at and found blank, which may have left it out
+	BlankLook        bool    `json:",omitempty"` // still to be looked at for being blank
 
 	ASN        int  `json:",omitempty"` // archive serial number of a code on the page
 	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
@@ -489,9 +491,14 @@ func (s *Session) Update(n int, file string, fn func(*Page) error) error {
 	if p.EditKey() != old.EditKey() {
 		p.ASN, p.CodeBroken, p.Separator, p.CodesRead = 0, false, false, false
 	}
+	undo := func() {}
+	if p.Skip != old.Skip {
+		undo = s.changing()
+	}
 	s.Pages[i] = p
 	if err := s.save(); err != nil {
 		s.Pages[i] = old
+		undo()
 		return err
 	}
 	return nil
@@ -709,10 +716,10 @@ func (s *Session) Partial(docs, pages int) error {
 	return nil
 }
 
-// changing marks a partial send as changed, for a page that is added or
-// dropped, and returns what takes the mark back. A turn does not change it,
-// and neither does a page of a scan whose send is in another state. The caller
-// holds s.mu.
+// changing marks a partial send as changed, for a page that is added, dropped
+// or left out or taken back, and returns what takes the mark back. A turn does
+// not change it, and neither does a page of a scan whose send is in another
+// state. The caller holds s.mu.
 func (s *Session) changing() (undo func()) {
 	if s.send == nil || s.send.State != Partial || s.send.Changed {
 		return func() {}
@@ -747,16 +754,16 @@ func (s *Session) CancelSend() error {
 // cap leaves no file behind. The session is not locked while r is read, so a
 // slow scanner does not hold up Rotate or Drop.
 func (s *Session) AddPage(r io.Reader) (Page, error) {
-	return s.addPage(r, "")
+	return s.AddPageFor(r, Wants{})
 }
 
-// AddAutoPage is AddPage for a page whose scan asked for the automatic size,
-// so that its edge is found once the page has arrived.
-func (s *Session) AddAutoPage(r io.Reader) (Page, error) {
-	return s.addPage(r, "want")
-}
+// Wants says what a page still waits for once it has arrived, as its scan
+// asked: Edge to be cropped to the edge of its sheet, Blank to be left out
+// when it is blank.
+type Wants struct{ Edge, Blank bool }
 
-func (s *Session) addPage(r io.Reader, sheet string) (Page, error) {
+// AddPageFor is AddPage for a page that still waits for what want names.
+func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
 	s.mu.Lock()
 	if s.gone {
 		s.mu.Unlock()
@@ -782,7 +789,10 @@ func (s *Session) addPage(r io.Reader, sheet string) (Page, error) {
 	name := fmt.Sprintf("%03d.jpg", num)
 	path := filepath.Join(s.dir, name)
 	page, err := s.writePage(r, path, name)
-	page.Sheet = sheet
+	page.BlankLook = want.Blank
+	if want.Edge {
+		page.Sheet = "want"
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

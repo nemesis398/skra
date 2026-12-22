@@ -233,7 +233,7 @@ func TestDesksAreApart(t *testing.T) {
 				t.Errorf("%s: the preset of %s for %s: %d", path, who.other, who.name, rec.Code)
 			}
 		}
-		q := url.Values{"title": {"a"}, "format": {"pdf"}, "folder": {"Folder of " + who.other}}
+		q := url.Values{"title": {"a"}, "format": {"pdf"}, "path": {"Folder of " + who.other}}
 		if rec := get(who.h, "/scan/"+who.id+"/name?"+q.Encode()); rec.Code != 400 {
 			t.Errorf("the folder of %s for %s: %d", who.other, who.name, rec.Code)
 		}
