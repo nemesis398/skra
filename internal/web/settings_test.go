@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/presets"
 )
 
@@ -1018,7 +1019,7 @@ func TestShortFactsPutValuesFirst(t *testing.T) {
 		{[]presets.Resolved{null("title"), kasse}, "Nordlicht Kasse · title: default"},
 		{[]presets.Resolved{null("source"), null("color"), null("document_type"), kasse}, "Nordlicht Kasse · 3 fields: default"},
 	} {
-		if got := shortFacts(c.rs); got != c.want {
+		if got := shortFacts(c.rs, cups.QueueOptions{}); got != c.want {
 			t.Errorf("shortFacts = %q, want %q", got, c.want)
 		}
 	}

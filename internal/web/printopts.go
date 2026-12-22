@@ -192,14 +192,18 @@ func printJobOptions(f url.Values, p cups.Printer, qo cups.QueueOptions) (cups.J
 	default:
 		return o, "Pick borderless yes or no."
 	}
-	if borderless && strings.HasPrefix(o.Sides, "two-sided") {
-		return o, borderlessSidesText
+	paper := cmp.Or(o.Media, p.MediaDefault)
+	if borderless || edgePaper(qo, paper) {
+		if twoSided(o.Sides) {
+			return o, borderlessSidesText
+		}
+		// Without a word on the sides the queue's default counts, which may be
+		// two-sided.
+		if o.Sides == "" && slices.ContainsFunc(p.SidesSupported, twoSided) {
+			o.Sides = "one-sided"
+		}
 	}
 	if borderless {
-		paper := o.Media
-		if paper == "" {
-			paper = p.MediaDefault
-		}
 		size := qo.BorderlessFor(paper)
 		if size == "" {
 			return o, borderlessText
@@ -208,6 +212,24 @@ func printJobOptions(f url.Values, p cups.Printer, qo cups.QueueOptions) (cups.J
 	}
 	o.Hold, _ = strconv.ParseBool(f.Get("hold"))
 	return o, ""
+}
+
+func twoSided(sides string) bool { return strings.HasPrefix(sides, "two-sided") }
+
+// edgePaper says that a paper is borderless itself: a size a person added
+// without white edges.
+func edgePaper(qo cups.QueueOptions, media string) bool {
+	own, ok := qo.OwnFor(media)
+	return ok && own.Margin == 0
+}
+
+// paperWords is the readable name of a paper of a queue: the one a person gave
+// it when it is an own size of the queue, and else what words makes of it.
+func paperWords(qo cups.QueueOptions, media string) string {
+	if own, ok := qo.OwnFor(media); ok && own.Name != "" {
+		return own.Name
+	}
+	return words("paper", media)
 }
 
 // hasChoice reports whether the queue offers a choice with that value.
