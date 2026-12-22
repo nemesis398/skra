@@ -1222,3 +1222,43 @@ func TestPrintTreeHasNoFolders(t *testing.T) {
 		t.Errorf("the print part offers folders:\n%s", body)
 	}
 }
+
+// TestUpdateOfBorderlessLooksAtThePreset: an update posts only what changed,
+// so the paper and the sides borderless depends on are the preset's own.
+func TestUpdateOfBorderlessLooksAtThePreset(t *testing.T) {
+	main := withOptions()
+	var with, without string // a paper with a borderless size and one without
+	_, qo := printQueueWithOptions()
+	for _, m := range main.MediaSupported {
+		if qo.BorderlessFor(m) != "" {
+			with = m
+		} else {
+			without = m
+		}
+	}
+	s, h, path := printRig(t, `{"version": 1, "print": {"presets": {
+		"Photo": {"paper": "`+with+`", "sides": "one-sided"},
+		"Small": {"paper": "`+without+`", "sides": "one-sided"},
+		"Both": {"paper": "`+with+`", "sides": "two-sided-long-edge"},
+		"Edge": {"paper": "`+with+`", "sides": "one-sided", "borderless": true}
+	}}}`)
+	for _, tc := range []struct {
+		name string
+		form url.Values
+		code int
+	}{
+		{"Photo", url.Values{"borderless": {"true"}}, 200},
+		{"Small", url.Values{"borderless": {"true"}}, 400},
+		{"Both", url.Values{"borderless": {"true"}}, 400},
+		{"Edge", url.Values{"paper": {without}}, 400},
+		{"Edge", url.Values{"copies": {"2"}}, 200},
+		{"Edge", url.Values{"paper": {without}, "borderless": {"false"}}, 200},
+	} {
+		tc.form.Set("p", tc.name)
+		tc.form.Set("stamp", fileStamp(t, path))
+		tc.form.Set("queue", main.Name)
+		if rec := postTo(s, h, "/presets/print/update", tc.form); rec.Code != tc.code {
+			t.Errorf("%s %v: %d %s, want %d", tc.name, tc.form, rec.Code, rec.Body.String(), tc.code)
+		}
+	}
+}
