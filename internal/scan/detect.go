@@ -3,26 +3,53 @@
 package scan
 
 import (
+	"cmp"
 	"image"
 	"image/color"
 	"math"
+	"slices"
 )
 
 const (
 	// detectMaxSide is the longer side of the copy the detector works on.
 	detectMaxSide = 1000
-	// detectGlassLongMM is the long side of an A4 glass, used to turn the
-	// 0.5 mm margin into fractions without knowing the scan's resolution.
+	// detectGlassLongMM is the long side of an A4 glass, which a scan is taken
+	// for when its resolution is not known.
 	detectGlassLongMM = 297.0
 	// detectMarginMM is how much of the glass a crop keeps around the sheet.
 	detectMarginMM = 0.5
 	// detectMinArea is the smallest part of the glass a sheet may cover.
 	detectMinArea = 0.01
-	// detectSpeckMM is the largest speck that may lie outside the crop.
+	// detectSpeckMM is the largest speck that may lie outside the crop in the
+	// smoothed picture, where even dust is this wide.
 	detectSpeckMM = 3.5
+	// detectDustMM is the largest speck that may lie outside the crop in the
+	// picture before smoothing. A digit of small print is larger than this.
+	detectDustMM = 1.5
+	// Dust lies about. Specks of which detectRow lie within detectNearMM of the
+	// next are a dotted line or tiny print.
+	detectRow, detectNearMM = 4, 4.0
+	// detectMark is the smallest difference from the lid that counts as a mark
+	// outside the crop. It is above the soft shadow beside a sheet.
+	detectMark = 8.0
+	// detectRinging is the part of a strong mark that a JPEG scatters over the
+	// jpegBlock pixels around it.
+	detectRinging, jpegBlock = 0.3, 8
 	// detectRimStepMM is the length of the pieces in which the rim of a sheet
 	// is looked at.
 	detectRimStepMM = 2.0
+	// detectPeak is the part of the strongest change of color along a side
+	// that a change further out needs to be taken for the edge.
+	detectPeak = 0.5
+	// detectWhiteLid is the shade from which a lid passes for white paper, so
+	// that a rim of it around the sheet is not seen.
+	detectWhiteLid = 230.0
+	// detectStep is the smallest change of shade that is taken for the edge of
+	// a sheet on the scan itself. A soft shadow changes more slowly.
+	detectStep = 12.0
+	// detectStepOutMM and detectStepInMM say how far to each side of the edge
+	// on the working copy the edge is looked for on the scan itself.
+	detectStepOutMM, detectStepInMM = 1.5, 3.0
 	// detectMaxTilt is the steepest angle Render can straighten.
 	detectMaxTilt = 15.0
 	// detectChromaWeight turns Cb/Cr differences into luma-like units.
@@ -38,9 +65,12 @@ type workPlanes struct {
 	cb, cr []float32
 }
 
-// FindSheet looks for one sheet or picture on a scan. sure is false when
-// its edges cannot be told from what lies behind it.
-func FindSheet(img image.Image) (straighten float64, crop Rect, sure bool) {
+// FindSheet looks for one sheet or picture on a scan of dpi dots per inch. The
+// crop goes along its edges where the lid would be seen beside them, and keeps a
+// margin where the lid is white.
+// sure is false when its edges cannot be told from what lies behind it, or
+// when something that may belong to the page lies beside it.
+func FindSheet(img image.Image, dpi int) (straighten float64, crop Rect, sure bool) {
 	whole := Rect{X: 0, Y: 0, W: 1, H: 1}
 	if img == nil {
 		return 0, whole, false
@@ -54,7 +84,7 @@ func FindSheet(img image.Image) (straighten float64, crop Rect, sure bool) {
 		return 0, whole, false
 	}
 
-	fine, signed := w.smoothedSigned(bgY, bgCb, bgCr)
+	raw, fine, signed := w.smoothedSigned(bgY, bgCb, bgCr)
 	diff := signed.magnitude()
 
 	threshold := float32(2.2)
@@ -103,72 +133,278 @@ func FindSheet(img image.Image) (straighten float64, crop Rect, sure bool) {
 		return 0, whole, false
 	}
 
-	// Rotate the outline into the straightened picture and take its box.
-	b := img.Bounds()
-	srcW, srcH := b.Dx(), b.Dy()
-	rad := (-phi) * math.Pi / 180
-	cos, sin := math.Cos(rad), math.Sin(rad)
-	transform := func(p fpt) Point {
-		fx := (p.x + 0.5) / float64(w.w)
-		fy := (p.y + 0.5) / float64(w.h)
-		dx := (fx - 0.5) * float64(srcW)
-		dy := (fy - 0.5) * float64(srcH)
-		return Point{
-			X: 0.5 + (cos*dx-sin*dy)/float64(srcW),
-			Y: 0.5 + (sin*dx+cos*dy)/float64(srcH),
-		}
-	}
-	minX, maxX := math.Inf(1), math.Inf(-1)
-	minY, maxY := math.Inf(1), math.Inf(-1)
-	qs := make([]Point, len(allBoundary))
-	for i, p := range allBoundary {
-		q := transform(p)
-		qs[i] = q
-		// Turning the page must not push its content off the canvas.
-		if q.X < -1.0/float64(w.w) || q.X > 1+1.0/float64(w.w) ||
-			q.Y < -1.0/float64(w.h) || q.Y > 1+1.0/float64(w.h) {
-			return 0, whole, false
-		}
-		minX, maxX = math.Min(minX, q.X), math.Max(maxX, q.X)
-		minY, maxY = math.Min(minY, q.Y), math.Max(maxY, q.Y)
-	}
-	// The blurred mask reaches a pixel or two past a strong edge. Move each
-	// side of the box to the steepest rise of the signed difference, where the
-	// sheet itself begins, so shadow and blur do not widen the crop.
-	minX += edgeShift(signed, allBoundary, qs, minX, 1, 0, cos, sin) / float64(w.w)
-	maxX -= edgeShift(signed, allBoundary, qs, maxX, 2, 0, cos, sin) / float64(w.w)
-	minY += edgeShift(signed, allBoundary, qs, minY, 3, 1, cos, sin) / float64(w.h)
-	maxY -= edgeShift(signed, allBoundary, qs, maxY, 4, 1, cos, sin) / float64(w.h)
-	if maxX < minX || maxY < minY {
-		return 0, whole, false
+	mmPerWorkPx := detectGlassLongMM / float64(max(w.w, w.h))
+	if dpi > 0 {
+		mmPerWorkPx = 25.4 / float64(dpi) * w.scale
 	}
 
-	// 0.5 mm around the sheet, at least half a working pixel so a thin margin
-	// survives rounding at small sizes.
-	mmPerWorkPx := detectGlassLongMM / float64(max(w.w, w.h))
-	marginPx := math.Max(detectMarginMM/mmPerWorkPx, 0.5)
-	marginX := marginPx / float64(w.w)
-	marginY := marginPx / float64(w.h)
-	x0 := math.Max(0, minX-marginX)
-	y0 := math.Max(0, minY-marginY)
-	x1 := math.Min(1, maxX+marginX)
-	y1 := math.Min(1, maxY+marginY)
-	if !(x1-x0 >= 0.01 && y1-y0 >= 0.01) {
+	b := img.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	x0, y0, x1, y1, ok := sheetBox(signed, allBoundary, phi, srcW, srcH, mmPerWorkPx)
+	if !ok {
 		return 0, whole, false
 	}
-	crop = Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-	place := func(x, y int) Point { return transform(fpt{float64(x), float64(y)}) }
-	if leavesOut(mask, comp, w.w, w.h, crop, place, mmPerWorkPx) ||
+	// Half a millimeter around the sheet, at least half a working pixel so a
+	// thin margin survives rounding at small sizes.
+	marginPx := math.Max(detectMarginMM/mmPerWorkPx, 0.5)
+	margins := [4]float64{marginPx, marginPx, marginPx, marginPx} // left, right, top, bottom
+	// On the working copy an edge is blurred, so a little of the sheet shows
+	// beyond a crop that goes along it. That is nothing left out.
+	reach := margins
+	if bgY < detectWhiteLid {
+		// A rim of this lid would be seen, so the crop goes along the edge
+		// itself, which the scan shows more exactly than the working copy.
+		var clear [4]bool
+		phi, x0, y0, x1, y1, clear = exactBox(img, phi, x0, y0, x1, y1, mmPerWorkPx/w.scale)
+		for i := range clear {
+			if clear[i] {
+				margins[i], reach[i] = 0, marginPx+1
+			}
+		}
+	}
+	grow := func(by [4]float64) Rect {
+		left, right := math.Max(0, x0-by[0]/float64(w.w)), math.Min(1, x1+by[1]/float64(w.w))
+		top, bottom := math.Max(0, y0-by[2]/float64(w.h)), math.Min(1, y1+by[3]/float64(w.h))
+		return Rect{X: left, Y: top, W: right - left, H: bottom - top}
+	}
+	crop = grow(margins)
+	if !(crop.W >= 0.01 && crop.H >= 0.01) {
+		return 0, whole, false
+	}
+	rim := grow(reach)
+	turn := straightened(phi, w.w, w.h, srcW, srcH)
+	place := func(x, y int) Point { return turn(fpt{float64(x), float64(y)}) }
+	if leavesOut(mask, comp, w.w, w.h, rim, place, mmPerWorkPx) ||
+		leavesMarks(raw.magnitude(), comp, w.w, w.h, rim, place, mmPerWorkPx, w.scale) ||
 		!isPaper(fine.magnitude(), threshold, w.w, w.h, crop, place, mmPerWorkPx) {
 		return 0, whole, false
 	}
 	return -phi, crop, true
 }
 
-// leavesOut reports whether something larger than a speck lies outside the
-// crop. What was found is then only a part of the sheet, such as a picture on
-// a page as white as the lid, and the rest would be cut away.
-func leavesOut(mask, comp []bool, w, h int, crop Rect, place func(x, y int) Point, mmPerPx float64) bool {
+// straightened returns where a working pixel lies, as a fraction of the picture,
+// once a tilt of phi degrees is taken out of it.
+func straightened(phi float64, w, h, srcW, srcH int) func(fpt) Point {
+	rad := (-phi) * math.Pi / 180
+	cos, sin := math.Cos(rad), math.Sin(rad)
+	return func(p fpt) Point {
+		dx := ((p.x+0.5)/float64(w) - 0.5) * float64(srcW)
+		dy := ((p.y+0.5)/float64(h) - 0.5) * float64(srcH)
+		return Point{
+			X: 0.5 + (cos*dx-sin*dy)/float64(srcW),
+			Y: 0.5 + (sin*dx+cos*dy)/float64(srcH),
+		}
+	}
+}
+
+// sheetBox returns the box around the outline of a sheet in the straightened
+// picture. ok is false when turning the page would push the sheet off it.
+func sheetBox(s *signedPlanes, outline []fpt, phi float64, srcW, srcH int, mmPerPx float64) (x0, y0, x1, y1 float64, ok bool) {
+	rad := (-phi) * math.Pi / 180
+	cos, sin := math.Cos(rad), math.Sin(rad)
+	turn := straightened(phi, s.w, s.h, srcW, srcH)
+	qs := make([]Point, len(outline))
+	for i, p := range outline {
+		q := turn(p)
+		qs[i] = q
+		if q.X < -1.0/float64(s.w) || q.X > 1+1.0/float64(s.w) ||
+			q.Y < -1.0/float64(s.h) || q.Y > 1+1.0/float64(s.h) {
+			return 0, 0, 0, 0, false
+		}
+	}
+	// The blurred mask reaches a pixel or two past a strong edge. Move each
+	// side of the box to the steepest rise of the signed difference, where the
+	// sheet itself begins, so shadow and blur do not widen the crop.
+	speck := detectSpeckMM / mmPerPx
+	fw, fh := float64(s.w), float64(s.h)
+	x0 = -outermost(qs, func(q Point) (float64, float64) { return -q.X * fw, q.Y * fh }, speck) / fw
+	x1 = outermost(qs, func(q Point) (float64, float64) { return q.X * fw, q.Y * fh }, speck) / fw
+	y0 = -outermost(qs, func(q Point) (float64, float64) { return -q.Y * fh, q.X * fw }, speck) / fh
+	y1 = outermost(qs, func(q Point) (float64, float64) { return q.Y * fh, q.X * fw }, speck) / fh
+	x0 += edgeShift(s, outline, qs, x0, 1, 0, cos, sin) / fw
+	x1 -= edgeShift(s, outline, qs, x1, 2, 0, cos, sin) / fw
+	y0 += edgeShift(s, outline, qs, y0, 3, 1, cos, sin) / fh
+	y1 -= edgeShift(s, outline, qs, y1, 4, 1, cos, sin) / fh
+	return x0, y0, x1, y1, x0 <= x1 && y0 <= y1
+}
+
+// outermost returns how far out the outline reaches on one side. at gives the
+// place of a point outward and along the side, in pixels. A bump no wider than
+// speck is dust that touches the sheet and does not count.
+func outermost(qs []Point, at func(Point) (out, along float64), speck float64) float64 {
+	type place struct{ out, along float64 }
+	places := make([]place, len(qs))
+	for i, q := range qs {
+		places[i].out, places[i].along = at(q)
+	}
+	slices.SortFunc(places, func(a, b place) int { return cmp.Compare(b.out, a.out) })
+	lo, hi := math.Inf(1), math.Inf(-1)
+	first := 0
+	for _, p := range places {
+		if lo, hi = math.Min(lo, p.along), math.Max(hi, p.along); hi-lo > speck {
+			// Two specks far apart reach this width too, so what counts is the
+			// part of the side that lies within a pixel and a half.
+			for places[first].out > p.out+1.5 {
+				first++
+			}
+			return places[first].out
+		}
+	}
+	return places[0].out
+}
+
+// exactBox moves the sides of a box in the straightened picture to the edges of
+// the sheet on the scan itself, and corrects the tilt phi after them. clear says
+// for left, right, top and bottom whether the edge was found there; where it was
+// not, the side stays. The box is in fractions of the picture.
+func exactBox(img image.Image, phi, x0, y0, x1, y1, mmPerPx float64) (tilt, nx0, ny0, nx1, ny1 float64, clear [4]bool) {
+	b := img.Bounds()
+	fw, fh := float64(b.Dx()), float64(b.Dy())
+	shade := shadeOf(img)
+	box := [4]float64{(x0 - 0.5) * fw, (x1 - 0.5) * fw, (y0 - 0.5) * fh, (y1 - 0.5) * fh}
+	size := [4]float64{fw / 2, fw / 2, fh / 2, fh / 2}
+	tilt = phi
+	// The second round measures along the corrected tilt.
+	for range 2 {
+		rad := tilt * math.Pi / 180
+		c, s := math.Cos(rad), math.Sin(rad)
+		var turn, weight float64
+		next := box
+		for i := range box {
+			// A side at the border of the glass is no edge of the sheet.
+			clear[i] = false
+			if math.Abs(box[i]) > size[i]-2 {
+				continue
+			}
+			sign := float64(2*(i%2) - 1) // outward
+			lo, hi := box[2], box[3]
+			at := func(along, across float64) (x, y float64) { return c*across - s*along, s*across + c*along }
+			if i >= 2 {
+				lo, hi = box[0], box[1]
+				at = func(along, across float64) (x, y float64) { return c*along - s*across, s*along + c*across }
+			}
+			slope, middle, ok := exactSide(func(along, out float64) (float64, bool) {
+				x, y := at(along, box[i]+sign*out)
+				return shade(int(math.Floor(x+fw/2)), int(math.Floor(y+fh/2)))
+			}, lo, hi, mmPerPx)
+			if !ok {
+				continue
+			}
+			clear[i] = true
+			next[i] = box[i] + sign*middle
+			// Outward and along turn the other way round on two of the sides.
+			deg := math.Atan(slope) * 180 / math.Pi * sign
+			if i < 2 {
+				deg = -deg
+			}
+			turn += deg * (hi - lo)
+			weight += hi - lo
+		}
+		if weight > 0 {
+			tilt += turn / weight
+		}
+		box = next
+	}
+	return tilt, box[0]/fw + 0.5, box[2]/fh + 0.5, box[1]/fw + 0.5, box[3]/fh + 0.5, clear
+}
+
+// shadeOf returns a reader of the luma of img, which says false off the picture.
+func shadeOf(img image.Image) func(x, y int) (float64, bool) {
+	b := img.Bounds()
+	read := func(x, y int) uint8 { return color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y }
+	switch s := img.(type) {
+	case *image.Gray:
+		read = func(x, y int) uint8 { return s.Pix[s.PixOffset(x, y)] }
+	case *image.YCbCr:
+		read = func(x, y int) uint8 { return s.Y[s.YOffset(x, y)] }
+	}
+	return func(x, y int) (float64, bool) {
+		if x < 0 || y < 0 || x >= b.Dx() || y >= b.Dy() {
+			return 0, false
+		}
+		return float64(read(b.Min.X+x, b.Min.Y+y)), true
+	}
+}
+
+// exactSide looks for the edge of a sheet along one side from lo to hi. shade
+// reads the scan at a place along the side and so many pixels out from where the
+// edge is expected. It returns the line the edge follows: its slope outward and
+// how far out it is in the middle of the side.
+func exactSide(shade func(along, out float64) (float64, bool), lo, hi, mmPerPx float64) (slope, middle float64, ok bool) {
+	// The ends are left to the other two sides and to round corners.
+	inset := 0.05*(hi-lo) + 2/mmPerPx
+	lo, hi = lo+inset, hi-inset
+	piece := math.Max(1/mmPerPx, 3)
+	n := int((hi - lo) / piece)
+	if n < 8 {
+		return 0, 0, false
+	}
+	reads := min(int(piece), 8)
+	from, to := int(math.Ceil(detectStepOutMM/mmPerPx)), int(math.Ceil(detectStepInMM/mmPerPx))
+	var xs, ys []float64
+	profile := make([]float64, 0, from+to+1)
+	for k := range n {
+		// The mean shade of the piece at every pixel from outside to inside.
+		profile = profile[:0]
+		start := from
+		for out := from; out >= -to; out-- {
+			sum, inside := 0.0, true
+			for r := range reads {
+				v, on := shade(lo+piece*(float64(k)+(float64(r)+0.5)/float64(reads)), float64(out))
+				sum, inside = sum+v, inside && on
+			}
+			if !inside {
+				if len(profile) > 0 {
+					break
+				}
+				start = out - 1
+				continue
+			}
+			profile = append(profile, sum/float64(reads))
+		}
+		if j, found := firstStep(profile); found {
+			xs = append(xs, lo+piece*(float64(k)+0.5)-(lo+hi)/2)
+			ys = append(ys, float64(start)-j)
+		}
+	}
+	if len(xs) < max(5, n*6/10) {
+		return 0, 0, false
+	}
+	slope, middle, span, ok := robustLine(xs, ys)
+	near := 0
+	for i := range xs {
+		if math.Abs(ys[i]-slope*xs[i]-middle) <= math.Max(0.2/mmPerPx, 1) {
+			near++
+		}
+	}
+	// An edge that is found all over the place is none.
+	return slope, middle, ok && span > (hi-lo)/2 && near >= n/2
+}
+
+// firstStep returns where the shade of profile first changes at once, as an
+// index between its values.
+func firstStep(profile []float64) (at float64, ok bool) {
+	change := func(i int) float64 { return math.Abs(profile[i+1] - profile[i-1]) }
+	for i := 1; i < len(profile)-1; i++ {
+		if change(i) < detectStep {
+			continue
+		}
+		// The middle of the change is that of its two or three steps.
+		for i+2 < len(profile) && change(i+1) > change(i) {
+			i++
+		}
+		var sum, weight float64
+		for j := max(1, i-1); j <= min(len(profile)-2, i+1); j++ {
+			sum, weight = sum+float64(j)*change(j), weight+change(j)
+		}
+		return sum / weight, true
+	}
+	return 0, false
+}
+
+// outside marks the pixels of mask that lie outside the crop and are no part
+// of the sheet comp, such as its shadow.
+func outside(mask, comp []bool, w, h int, crop Rect, place func(x, y int) Point) []bool {
 	rest := make([]bool, len(mask))
 	for y := range h {
 		for x := range w {
@@ -180,30 +416,152 @@ func leavesOut(mask, comp []bool, w, h int, crop Rect, place func(x, y int) Poin
 			rest[i] = p.X < crop.X || p.X > crop.X+crop.W || p.Y < crop.Y || p.Y > crop.Y+crop.H
 		}
 	}
-	speck := detectSpeckMM / mmPerPx
+	return rest
+}
+
+// eachSpeck calls yield with the box around every connected area of mask, until
+// it returns false. It clears mask.
+func eachSpeck(mask []bool, w, h int, yield func(image.Rectangle) bool) {
 	stack := make([]int, 0, 64)
-	for i := range rest {
-		if !rest[i] {
+	for i := range mask {
+		if !mask[i] {
 			continue
 		}
-		rest[i] = false
+		mask[i] = false
 		stack = append(stack[:0], i)
 		box := image.Rect(i%w, i/w, i%w+1, i/w+1)
 		for len(stack) > 0 {
 			x, y := stack[len(stack)-1]%w, stack[len(stack)-1]/w
 			stack = stack[:len(stack)-1]
 			box = box.Union(image.Rect(x, y, x+1, y+1))
-			if float64(max(box.Dx(), box.Dy())) > speck {
-				return true
-			}
 			for ny := max(0, y-1); ny <= min(h-1, y+1); ny++ {
 				for nx := max(0, x-1); nx <= min(w-1, x+1); nx++ {
-					if j := ny*w + nx; rest[j] {
-						rest[j] = false
+					if j := ny*w + nx; mask[j] {
+						mask[j] = false
 						stack = append(stack, j)
 					}
 				}
 			}
+		}
+		if !yield(box) {
+			return
+		}
+	}
+}
+
+// leavesOut reports whether something larger than a speck lies outside the
+// crop. What was found is then only a part of the sheet, such as a picture on
+// a page as white as the lid, and the rest would be cut away. mask is of the
+// smoothed picture, in which a wide and very faint area shows.
+func leavesOut(mask, comp []bool, w, h int, crop Rect, place func(x, y int) Point, mmPerPx float64) bool {
+	found := false
+	eachSpeck(outside(mask, comp, w, h, crop, place), w, h, func(box image.Rectangle) bool {
+		found = float64(max(box.Dx(), box.Dy()))*mmPerPx > detectSpeckMM
+		return !found
+	})
+	return found
+}
+
+// leavesMarks reports whether small print lies outside the crop: a mark larger
+// than dust, or specks in a row. Smoothing takes thin strokes away, so diff is
+// the difference from the lid before it.
+// scale is the number of source pixels in a working pixel.
+func leavesMarks(diff []float32, comp []bool, w, h int, crop Rect, place func(x, y int) Point, mmPerPx, scale float64) bool {
+	// Nine times the median of the noise is six times its standard deviation.
+	level := float32(max(detectMark, 9*cornerMedian(diff, w, h)))
+	mask := make([]bool, len(diff))
+	// What touches the sheet is mostly its shadow, but may be print as well.
+	touching := make([]bool, len(diff))
+	rim := max(detectMarginMM/mmPerPx, 1.5)
+	near := Rect{X: crop.X - rim/float64(w), Y: crop.Y - rim/float64(h), W: crop.W + 2*rim/float64(w), H: crop.H + 2*rim/float64(h)}
+	strongest := maxAround(diff, w, h, int(math.Ceil(jpegBlock/scale)))
+	for i, v := range diff {
+		mask[i] = v > max(level, detectRinging*strongest[i])
+		touching[i] = mask[i] && comp[i] && v > 4*level
+	}
+	clearStreaks(mask, diff, comp, w, h, level/2)
+
+	var specks []image.Rectangle
+	found := false
+	rest := outside(mask, comp, w, h, crop, place)
+	for i, v := range outside(touching, make([]bool, len(diff)), w, h, near, place) {
+		rest[i] = rest[i] || v
+	}
+	eachSpeck(rest, w, h, func(box image.Rectangle) bool {
+		specks = append(specks, box)
+		// So many specks are print that fell apart, as in Blank.
+		found = float64(max(box.Dx(), box.Dy()))*mmPerPx > detectDustMM || len(specks) > blankSpecks
+		return !found
+	})
+	return found || inRow(specks, detectNearMM/mmPerPx)
+}
+
+// maxAround returns the largest value in the square of radius r around each.
+func maxAround(in []float32, w, h, r int) []float32 {
+	tmp, out := make([]float32, len(in)), make([]float32, len(in))
+	for y := range h {
+		row := in[y*w : y*w+w]
+		for x := range w {
+			tmp[y*w+x] = slices.Max(row[max(0, x-r):min(w, x+r+1)])
+		}
+	}
+	for y := range h {
+		line := out[y*w : y*w+w]
+		for ny := max(0, y-r); ny <= min(h-1, y+r); ny++ {
+			for x, v := range tmp[ny*w : ny*w+w] {
+				line[x] = max(line[x], v)
+			}
+		}
+	}
+	return out
+}
+
+// clearStreaks takes the lines out of mask that dirt on the glass of a feeder
+// draws from the first row of a scan to the last. Print never reaches both. The
+// rows of the sheet comp are not asked, as all of them differ from the lid.
+func clearStreaks(mask []bool, diff []float32, comp []bool, w, h int, level float32) {
+	for x := range w {
+		marked, all := 0, 0
+		for i := x; i < len(diff); i += w {
+			if comp[i] {
+				continue
+			}
+			all++
+			if diff[i] > level {
+				marked++
+			}
+		}
+		if float64(all) < 0.1*float64(h) || float64(marked) < 0.98*float64(all) {
+			continue
+		}
+		// The columns beside it hold a rest of its shade.
+		for y := range h {
+			for nx := max(0, x-1); nx <= min(w-1, x+1); nx++ {
+				mask[y*w+nx] = false
+			}
+		}
+	}
+}
+
+// inRow reports whether detectRow of the specks hang together in steps of at
+// most near pixels.
+func inRow(specks []image.Rectangle, near float64) bool {
+	left := slices.Clone(specks)
+	for len(left) > 0 {
+		row := []image.Rectangle{left[0]}
+		left = left[1:]
+		for i := 0; i < len(row); i++ {
+			left = slices.DeleteFunc(left, func(s image.Rectangle) bool {
+				d := s.Min.Add(s.Max).Sub(row[i].Min.Add(row[i].Max)) // twice the way between the centers
+				if math.Hypot(float64(d.X), float64(d.Y)) > 2*near {
+					return false
+				}
+				row = append(row, s)
+				return true
+			})
+		}
+		if len(row) >= detectRow {
+			return true
 		}
 	}
 	return false
@@ -453,35 +811,27 @@ type signedPlanes struct {
 // smoothedSigned returns the signed difference from the lid color, smoothed
 // so noise cancels before its size is taken and a faint shadow or a very
 // light sheet stands out. fine has only its specks taken out, so that a gap
-// between two lines of small print is still there.
-func (w *workPlanes) smoothedSigned(bgY, bgCb, bgCr float32) (fine, out *signedPlanes) {
+// between two lines of small print is still there, and raw is not smoothed.
+func (w *workPlanes) smoothedSigned(bgY, bgCb, bgCr float32) (raw, fine, out *signedPlanes) {
 	radius := 2
 	if w.scale >= 2 {
 		radius = 1
 	}
-	smooth := func(in []float32, sub float32) (fine, out []float32) {
-		for i := range in {
-			in[i] -= sub
+	raw, fine, out = &signedPlanes{w: w.w, h: w.h}, &signedPlanes{w: w.w, h: w.h}, &signedPlanes{w: w.w, h: w.h}
+	smooth := func(in []float32, sub, weight float32) (raw, fine, out []float32) {
+		raw = make([]float32, len(in))
+		for i, v := range in {
+			raw[i] = (v - sub) * weight
 		}
-		fine = median3(in, w.w, w.h)
-		return fine, boxBlur(fine, w.w, w.h, radius)
+		fine = median3(raw, w.w, w.h)
+		return raw, fine, boxBlur(fine, w.w, w.h, radius)
 	}
-	dy := make([]float32, len(w.y))
-	copy(dy, w.y)
-	fine, out = &signedPlanes{w: w.w, h: w.h}, &signedPlanes{w: w.w, h: w.h}
-	fine.y, out.y = smooth(dy, bgY)
-	if w.cb == nil {
-		return fine, out
+	raw.y, fine.y, out.y = smooth(w.y, bgY, 1)
+	if w.cb != nil {
+		raw.cb, fine.cb, out.cb = smooth(w.cb, bgCb, detectChromaWeight)
+		raw.cr, fine.cr, out.cr = smooth(w.cr, bgCr, detectChromaWeight)
 	}
-	dcb := make([]float32, len(w.cb))
-	dcr := make([]float32, len(w.cr))
-	for i := range dcb {
-		dcb[i] = (w.cb[i] - bgCb) * detectChromaWeight
-		dcr[i] = (w.cr[i] - bgCr) * detectChromaWeight
-	}
-	fine.cb, out.cb = smooth(dcb, 0)
-	fine.cr, out.cr = smooth(dcr, 0)
-	return fine, out
+	return raw, fine, out
 }
 
 // magnitude is how far every working pixel lies from the lid color.
@@ -570,21 +920,27 @@ func edgeShift(s *signedPlanes, pts []fpt, qs []Point, extreme float64, side, ax
 		if math.Abs(coord-extreme) > tol {
 			continue
 		}
-		bestT, bestStrength := 0.0, 0.0
-		for t := -5.0; t <= 2.0; t += 0.25 {
-			e := s.edgeStrength(p.x+nx*t, p.y+ny*t, nx, ny)
-			if e > bestStrength {
-				bestStrength, bestT = e, t
+		// The strength at every quarter pixel, from outside to inside.
+		const from, step = 2.0, 0.25
+		var strength [29]float64
+		strongest := 0.0
+		for k := range strength {
+			t := from - step*float64(k)
+			strength[k] = s.edgeStrength(p.x+nx*t, p.y+ny*t, nx, ny)
+			strongest = max(strongest, strength[k])
+		}
+		if strongest < 0.25 {
+			continue
+		}
+		// The outermost strong peak is the edge. A line printed just inside it
+		// has two sides, and the inner one can be the strongest of all. A peak
+		// on the search boundary is not a real edge inside the mask.
+		for k := 1; k < len(strength)-1; k++ {
+			if e := strength[k]; e >= detectPeak*strongest && e > strength[k-1] && e >= strength[k+1] {
+				peaks = append(peaks, step*float64(k)-from)
+				break
 			}
 		}
-		if bestStrength < 0.25 {
-			continue
-		}
-		// A peak on the search boundary is not a real edge inside the mask.
-		if bestT <= -5.0 || bestT >= 2.0 {
-			continue
-		}
-		peaks = append(peaks, -bestT)
 	}
 	if len(peaks) < 3 {
 		return 0
@@ -672,6 +1028,22 @@ func cornerRoughness(diff []float32, w, h int) float64 {
 		return 0
 	}
 	return sum / float64(n)
+}
+
+// cornerMedian is the median of diff in the corner patches, which a speck of
+// dust there does not change.
+func cornerMedian(diff []float32, w, h int) float64 {
+	p := cornerPatch(w, h)
+	var v []float32
+	for y := range h {
+		if y >= p && y < h-p {
+			continue
+		}
+		v = append(v, diff[y*w:y*w+p]...)
+		v = append(v, diff[y*w+w-p:y*w+w]...)
+	}
+	slices.Sort(v)
+	return float64(v[len(v)/2])
 }
 
 // largestComponent returns the largest four-connected area of mask.

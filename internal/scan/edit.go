@@ -256,9 +256,9 @@ func copyPlane(pix []byte, stride, w, h int) []byte {
 	return out
 }
 
-// sampleClamped samples a packed plane bilinearly at an edge coordinate,
-// extending its outermost pixels.
-func sampleClamped(pix []byte, w, h int, u, v float64) uint8 {
+// sampleClamped samples a w by h plane, of which pix holds the packed part in
+// area, bilinearly at an edge coordinate, extending its outermost pixels.
+func sampleClamped(pix []byte, area image.Rectangle, w, h int, u, v float64) uint8 {
 	x, y := u-0.5, v-0.5
 	x0, y0 := int(math.Floor(x)), int(math.Floor(y))
 	tx, ty := x-float64(x0), y-float64(y0)
@@ -282,14 +282,17 @@ func sampleClamped(pix []byte, w, h int, u, v float64) uint8 {
 	}
 	x0, x1 := clampX(x0), clampX(x0+1)
 	y0, y1 := clampY(y0), clampY(y0+1)
-	top := float64(pix[y0*w+x0])*(1-tx) + float64(pix[y0*w+x1])*tx
-	bot := float64(pix[y1*w+x0])*(1-tx) + float64(pix[y1*w+x1])*tx
+	at := func(x, y int) float64 {
+		return float64(pix[(y-area.Min.Y)*area.Dx()+x-area.Min.X])
+	}
+	top := at(x0, y0)*(1-tx) + at(x1, y0)*tx
+	bot := at(x0, y1)*(1-tx) + at(x1, y1)*tx
 	return uint8(math.Round(top*(1-ty) + bot*ty))
 }
 
-// sampleWhite samples a packed plane bilinearly at an edge coordinate, with
-// bg as the color outside it.
-func sampleWhite(pix []byte, w, h int, u, v float64, bg uint8) uint8 {
+// sampleWhite samples a plane bilinearly at an edge coordinate, with bg as the
+// color outside it.
+func sampleWhite(pix []byte, stride, w, h int, u, v float64, bg uint8) uint8 {
 	x, y := u-0.5, v-0.5
 	x0, y0 := int(math.Floor(x)), int(math.Floor(y))
 	tx, ty := x-float64(x0), y-float64(y0)
@@ -297,59 +300,64 @@ func sampleWhite(pix []byte, w, h int, u, v float64, bg uint8) uint8 {
 		if x < 0 || x >= w || y < 0 || y >= h {
 			return float64(bg)
 		}
-		return float64(pix[y*w+x])
+		return float64(pix[y*stride+x])
 	}
 	top := get(x0, y0)*(1-tx) + get(x0+1, y0)*tx
 	bot := get(x0, y0+1)*(1-tx) + get(x0+1, y0+1)*tx
 	return uint8(math.Round(top*(1-ty) + bot*ty))
 }
 
-// straightenPlane turns a packed plane clockwise by deg around the center of
-// a fullW by fullH picture, on a same-size canvas with bg behind. The plane
-// may be smaller than the picture, as a chroma plane is, and its samples
-// then cover the whole picture.
-func straightenPlane(pix []byte, pw, ph, fullW, fullH int, deg float64, bg uint8) []byte {
-	if deg == 0 {
-		return pix
-	}
-	out := make([]byte, pw*ph)
+// straightenPlane turns a plane clockwise by deg around the center of a fullW
+// by fullH picture, on a same-size canvas with bg behind, and returns the part
+// of it that lies in area, packed. The plane may be smaller than the picture,
+// as a chroma plane is, and its samples then cover the whole picture.
+func straightenPlane(pix []byte, stride, pw, ph, fullW, fullH int, deg float64, bg uint8, area image.Rectangle) []byte {
+	out := make([]byte, 0, area.Dx()*area.Dy())
 	rad := deg * math.Pi / 180
 	c, s := math.Cos(rad), math.Sin(rad)
 	cx, cy := float64(fullW)/2, float64(fullH)/2
 	fw, fh := float64(fullW), float64(fullH)
-	for y := range ph {
+	for y := area.Min.Y; y < area.Max.Y; y++ {
 		dy := (float64(y)+0.5)/float64(ph)*fh - cy
-		for x := range pw {
+		for x := area.Min.X; x < area.Max.X; x++ {
 			dx := (float64(x)+0.5)/float64(pw)*fw - cx
 			// Inverse of the clockwise turn in screen coordinates.
 			ux := cx + c*dx + s*dy
 			uy := cy - s*dx + c*dy
-			out[y*pw+x] = sampleWhite(pix, pw, ph,
-				ux/fw*float64(pw), uy/fh*float64(ph), bg)
+			out = append(out, sampleWhite(pix, stride, pw, ph,
+				ux/fw*float64(pw), uy/fh*float64(ph), bg))
 		}
 	}
 	return out
 }
 
-// cutPlane cuts dw by dh pixels out of a packed plane, starting at the pixel
-// nearest to the corner of crop, so that no pixel is mixed with its neighbors
-// and text stays as sharp as it was scanned.
-func cutPlane(pix []byte, pw, ph int, crop Rect, dw, dh int) []byte {
+// cutArea is the dw by dh pixels that crop keeps of a pw by ph plane, starting
+// at the pixel nearest to its corner, so that no pixel is mixed with its
+// neighbors and text stays as sharp as it was scanned.
+func cutArea(pw, ph int, crop Rect, dw, dh int) image.Rectangle {
 	x0 := max(0, min(int(math.Round(crop.X*float64(pw))), pw-dw))
 	y0 := max(0, min(int(math.Round(crop.Y*float64(ph))), ph-dh))
-	return copyPlane(pix[y0*pw+x0:], pw, dw, dh)
+	return image.Rect(x0, y0, x0+dw, y0+dh)
 }
 
-// scalePlane cuts crop out of a packed plane and scales it to dw by dh. It is
-// for the chroma planes, whose samples seldom fall on the edge of a crop.
-func scalePlane(pix []byte, pw, ph int, crop Rect, dw, dh int) []byte {
+// scaleArea is the part of a pw by ph plane that scalePlane reads for crop.
+func scaleArea(pw, ph int, crop Rect) image.Rectangle {
+	x0, y0 := int(math.Floor(crop.X*float64(pw))), int(math.Floor(crop.Y*float64(ph)))
+	x1, y1 := int(math.Ceil((crop.X+crop.W)*float64(pw))), int(math.Ceil((crop.Y+crop.H)*float64(ph)))
+	return image.Rect(x0-1, y0-1, x1+1, y1+1).Intersect(image.Rect(0, 0, pw, ph))
+}
+
+// scalePlane cuts crop out of a pw by ph plane, of which pix holds the packed
+// part in area, and scales it to dw by dh. It is for the chroma planes, whose
+// samples seldom fall on the edge of a crop.
+func scalePlane(pix []byte, area image.Rectangle, pw, ph int, crop Rect, dw, dh int) []byte {
 	out := make([]byte, dw*dh)
 	for y := range dh {
 		qy := crop.Y + (float64(y)+0.5)/float64(dh)*crop.H
 		v := qy * float64(ph)
 		for x := range dw {
 			qx := crop.X + (float64(x)+0.5)/float64(dw)*crop.W
-			out[y*dw+x] = sampleClamped(pix, pw, ph, qx*float64(pw), v)
+			out[y*dw+x] = sampleClamped(pix, area, pw, ph, qx*float64(pw), v)
 		}
 	}
 	return out
@@ -431,27 +439,57 @@ func cropSize(p Page, srcW, srcH int) (int, int) {
 	return dw, dh
 }
 
+// sourcePlane is one plane of a picture before its edits, with what its samples
+// are under a black box and outside the picture.
+type sourcePlane struct {
+	pix          []byte
+	stride, w, h int
+	black, bg    byte
+}
+
+// render paints the boxes of p into the plane of a fullW by fullH picture,
+// turns it by Straighten and returns what lies in area, packed. A box is in
+// fractions of a gridW by gridH area. Only a plane with boxes is copied whole,
+// as src must stay as it is.
+func (s sourcePlane) render(p Page, fullW, fullH int, gridW, gridH float64, area image.Rectangle) []byte {
+	pix, stride := s.pix, s.stride
+	if len(p.Boxes) > 0 {
+		pix, stride = copyPlane(pix, stride, s.w, s.h), s.w
+		for _, q := range p.Boxes {
+			fillQuadPlane(pix, stride, s.w, s.h, q, gridW, gridH, s.black)
+		}
+		if p.Straighten == 0 && area == image.Rect(0, 0, s.w, s.h) {
+			return pix
+		}
+	}
+	if p.Straighten != 0 {
+		return straightenPlane(pix, stride, s.w, s.h, fullW, fullH, p.Straighten, s.bg, area)
+	}
+	return copyPlane(pix[area.Min.Y*stride+area.Min.X:], stride, area.Dx(), area.Dy())
+}
+
+// renderFull renders a plane with one sample for each pixel: it cuts out dw by
+// dh pixels and mirrors them.
+func (s sourcePlane) renderFull(p Page, dw, dh int) []byte {
+	pix := s.render(p, s.w, s.h, float64(s.w), float64(s.h), cutArea(s.w, s.h, p.cropRect(), dw, dh))
+	mirrorPlane(pix, dw, dh, p.MirrorX, p.MirrorY)
+	return pix
+}
+
 // Render applies every edit of p but the quarter turn to src: it paints the
 // boxes black, turns the picture by Straighten around its center on a white
 // canvas, cuts out Crop and mirrors the result. A gray page stays gray and a
 // subsampled color page keeps its subsampling.
+//
+// A page at 600 dpi takes a lot of memory, so the planes are rendered one after
+// the other and nothing outside the crop is kept.
 func Render(src image.Image, p Page) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	switch s := src.(type) {
 	case *image.Gray:
-		pix := copyPlane(s.Pix, s.Stride, w, h)
-		for _, q := range p.Boxes {
-			fillQuadPlane(pix, w, w, h, q, float64(w), float64(h), 0)
-		}
-		if p.Straighten != 0 {
-			pix = straightenPlane(pix, w, h, w, h, p.Straighten, 255)
-		}
 		dw, dh := cropSize(p, w, h)
-		if p.Crop != nil {
-			pix = cutPlane(pix, w, h, *p.Crop, dw, dh)
-		}
-		mirrorPlane(pix, dw, dh, p.MirrorX, p.MirrorY)
+		pix := sourcePlane{s.Pix, s.Stride, w, h, 0, 255}.renderFull(p, dw, dh)
 		return &image.Gray{Pix: pix, Stride: dw, Rect: image.Rect(0, 0, dw, dh)}
 	case *image.YCbCr:
 		return renderYCbCr(b, s, p)
@@ -464,49 +502,40 @@ func Render(src image.Image, p Page) image.Image {
 // renderYCbCr renders a YCbCr page plane by plane and keeps its subsampling.
 func renderYCbCr(b image.Rectangle, src *image.YCbCr, p Page) *image.YCbCr {
 	w, h := b.Dx(), b.Dy()
+	cb, cr, cStride := src.Cb, src.Cr, src.CStride
 	fx, fy, ok := subsampling(src.SubsampleRatio)
 	ratio := src.SubsampleRatio
 	if !ok {
+		// One chroma sample for each pixel, as the rest has no word for it.
 		fx, fy = 1, 1
 		ratio = image.YCbCrSubsampleRatio444
-	}
-	cw, ch := (w+fx-1)/fx, (h+fy-1)/fy
-	yPix := copyPlane(src.Y, src.YStride, w, h)
-	cbPix := make([]byte, cw*ch)
-	crPix := make([]byte, cw*ch)
-	for cy := range ch {
-		for cx := range cw {
-			off := src.COffset(b.Min.X+cx*fx, b.Min.Y+cy*fy)
-			cbPix[cy*cw+cx] = src.Cb[off]
-			crPix[cy*cw+cx] = src.Cr[off]
+		cb, cr, cStride = make([]byte, w*h), make([]byte, w*h), w
+		for y := range h {
+			for x := range w {
+				off := src.COffset(b.Min.X+x, b.Min.Y+y)
+				cb[y*w+x], cr[y*w+x] = src.Cb[off], src.Cr[off]
+			}
 		}
 	}
-	gridW, gridH := float64(w)/float64(fx), float64(h)/float64(fy)
-	for _, q := range p.Boxes {
-		fillQuadPlane(yPix, w, w, h, q, float64(w), float64(h), 0)
-		fillQuadPlane(cbPix, cw, cw, ch, q, gridW, gridH, 128)
-		fillQuadPlane(crPix, cw, cw, ch, q, gridW, gridH, 128)
-	}
-	if p.Straighten != 0 {
-		yPix = straightenPlane(yPix, w, h, w, h, p.Straighten, 255)
-		cbPix = straightenPlane(cbPix, cw, ch, w, h, p.Straighten, 128)
-		crPix = straightenPlane(crPix, cw, ch, w, h, p.Straighten, 128)
-	}
+	cw, ch := (w+fx-1)/fx, (h+fy-1)/fy
 	dw, dh := cropSize(p, w, h)
-	dcw, dch := cw, ch
-	if p.Crop != nil {
-		dcw, dch = (dw+fx-1)/fx, (dh+fy-1)/fy
-		yPix = cutPlane(yPix, w, h, *p.Crop, dw, dh)
-		cbPix = scalePlane(cbPix, cw, ch, *p.Crop, dcw, dch)
-		crPix = scalePlane(crPix, cw, ch, *p.Crop, dcw, dch)
+	dcw, dch := (dw+fx-1)/fx, (dh+fy-1)/fy
+	chroma := func(pix []byte) []byte {
+		area := image.Rect(0, 0, cw, ch)
+		if p.Crop != nil {
+			area = scaleArea(cw, ch, *p.Crop)
+		}
+		pix = sourcePlane{pix, cStride, cw, ch, 128, 128}.render(p, w, h, float64(w)/float64(fx), float64(h)/float64(fy), area)
+		if p.Crop != nil {
+			pix = scalePlane(pix, area, cw, ch, *p.Crop, dcw, dch)
+		}
+		mirrorPlane(pix, dcw, dch, p.MirrorX, p.MirrorY)
+		return pix
 	}
-	mirrorPlane(yPix, dw, dh, p.MirrorX, p.MirrorY)
-	mirrorPlane(cbPix, dcw, dch, p.MirrorX, p.MirrorY)
-	mirrorPlane(crPix, dcw, dch, p.MirrorX, p.MirrorY)
 	return &image.YCbCr{
-		Y:              yPix,
-		Cb:             cbPix,
-		Cr:             crPix,
+		Cb:             chroma(cb),
+		Cr:             chroma(cr),
+		Y:              sourcePlane{src.Y, src.YStride, w, h, 0, 255}.renderFull(p, dw, dh),
 		YStride:        dw,
 		CStride:        dcw,
 		SubsampleRatio: ratio,
@@ -518,38 +547,15 @@ func renderYCbCr(b image.Rectangle, src *image.YCbCr, p Page) *image.YCbCr {
 // model, such as CMYK, as RGBA.
 func renderRGBA(src *image.RGBA, p Page) *image.RGBA {
 	w, h := src.Rect.Dx(), src.Rect.Dy()
-	planes := [4][]byte{}
-	for c := range planes {
-		plane := make([]byte, w*h)
+	dw, dh := cropSize(p, w, h)
+	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	plane := make([]byte, w*h)
+	for c, black := range [4]byte{0, 0, 0, 255} {
 		for i := range plane {
 			plane[i] = src.Pix[i*4+c]
 		}
-		planes[c] = plane
-	}
-	for _, q := range p.Boxes {
-		for c := range 3 {
-			fillQuadPlane(planes[c], w, w, h, q, float64(w), float64(h), 0)
-		}
-		fillQuadPlane(planes[3], w, w, h, q, float64(w), float64(h), 255)
-	}
-	if p.Straighten != 0 {
-		for c := range planes {
-			planes[c] = straightenPlane(planes[c], w, h, w, h, p.Straighten, 255)
-		}
-	}
-	dw, dh := cropSize(p, w, h)
-	if p.Crop != nil {
-		for c := range planes {
-			planes[c] = cutPlane(planes[c], w, h, *p.Crop, dw, dh)
-		}
-	}
-	for c := range planes {
-		mirrorPlane(planes[c], dw, dh, p.MirrorX, p.MirrorY)
-	}
-	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	for i := range dw * dh {
-		for c := range 4 {
-			out.Pix[i*4+c] = planes[c][i]
+		for i, v := range (sourcePlane{plane, w, w, h, black, 255}).renderFull(p, dw, dh) {
+			out.Pix[i*4+c] = v
 		}
 	}
 	return out

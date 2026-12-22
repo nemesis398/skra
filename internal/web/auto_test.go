@@ -233,3 +233,77 @@ func TestFindEdgeRoute(t *testing.T) {
 		t.Errorf("the not sure line became a send question: %+v", needs)
 	}
 }
+
+// TestEdgeLookKeepsWhatAPersonChose: an angle or a crop made by hand while the
+// edge is looked for stays. A mirror or a black box says nothing about the edge,
+// so the page is cropped all the same.
+func TestEdgeLookKeepsWhatAPersonChose(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*scan.Page)
+		found  bool
+	}{
+		"mirror": {func(p *scan.Page) { p.MirrorX = true }, true},
+		"box": {func(p *scan.Page) {
+			p.Boxes = []scan.Quad{{{X: 0.4, Y: 0.4}, {X: 0.5, Y: 0.4}, {X: 0.5, Y: 0.5}, {X: 0.4, Y: 0.5}}}
+		}, true},
+		"straighten": {func(p *scan.Page) { p.Straighten = 2 }, false},
+		"crop":       {func(p *scan.Page) { p.Crop = &scan.Rect{X: 0.1, Y: 0.1, W: 0.5, H: 0.5} }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newScanRig(t, 1, nil)
+			sess := rig.session(t, 0)
+			added := addImagePage(t, sess, 420, 594, func(x, y int) uint8 {
+				if x >= 100 && x < 300 && y >= 100 && y < 400 {
+					return 250
+				}
+				return 60
+			})
+			set := func(fn func(*scan.Page)) {
+				t.Helper()
+				if err := sess.Update(1, added.File, func(p *scan.Page) error { fn(p); return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			set(func(p *scan.Page) { p.Sheet = sheetWant })
+			seen := sess.PageList()[0]
+			set(c.change)
+			changed := sess.PageList()[0]
+			if err := lookEdge(t.Context(), own(rig.s), sess, seen); err != nil {
+				t.Fatal(err)
+			}
+			got := sess.PageList()[0]
+			if got.Sheet == sheetWant {
+				t.Error("the page still waits for its edge")
+			}
+			if c.found && (got.Crop == nil || math.Abs(got.Crop.X-100.0/420) > 0.02) {
+				t.Errorf("crop = %+v, want the sheet", got.Crop)
+			}
+			if !c.found && (got.Straighten != changed.Straighten || !sameRect(got.Crop, changed.Crop)) {
+				t.Errorf("the look changed %+v to %+v", changed, got)
+			}
+			if got.MirrorX != changed.MirrorX || len(got.Boxes) != len(changed.Boxes) {
+				t.Errorf("the look took the other edits away: %+v", got)
+			}
+		})
+	}
+}
+
+func sameRect(a, b *scan.Rect) bool { return a == b || a != nil && b != nil && *a == *b }
+
+// TestStraightenEndsTheWaitForTheEdge: an angle set by hand, even the one the
+// page has, is not overwritten by a look for the edge that is still to come.
+func TestStraightenEndsTheWaitForTheEdge(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 1)
+	file := sess.PageList()[0].File
+	if err := sess.Update(1, file, func(p *scan.Page) error { p.Sheet = sheetWant; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/straighten", url.Values{"file": {file}, "by": {"0"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("straighten: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := sess.PageList()[0].Sheet; got != "" {
+		t.Errorf("sheet = %q after an angle set by hand, want none", got)
+	}
+}
