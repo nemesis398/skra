@@ -19,8 +19,9 @@ screenshots in the README come from it. `dev/harness/README.md` has the details.
 ### Checking the page scripts by hand
 
 The page scripts in `web/static` have no test suite and the repo has no
-JavaScript toolchain, so these checks are run by a person. The first four and the sixth
-run against `make dev`; the fifth needs `paperless` in your own config. Open
+JavaScript toolchain, so these checks are run by a person. The first four and
+the sixth run against `make dev`; the fifth needs `paperless` in your own
+config. Open
 `http://127.0.0.1:7631/printers` in a browser. They need two printers for the
 second check, so add one in the harness first, for example
 `lpadmin -h .dev/run/cups.sock -p Second -E -m everywhere -v ipp://localhost:8631/ipp/print`.

@@ -1459,7 +1459,7 @@ func TestPaperlessPartFields(t *testing.T) {
 		`>Official notice</option>`,
 		`list="paperless-correspondents"`, `<datalist id="paperless-correspondents">`,
 		`<option value="Nordlicht Kasse" data-id="`,
-		`→ 127.0.0.1:1 as mboehme`,
+		`→ 127.0.0.1:1 as alex`,
 		`id="paperless-new" hidden>new</span>`,
 	} {
 		if !strings.Contains(body, want) {

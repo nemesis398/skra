@@ -80,7 +80,7 @@ func TestListsFollowPagesAndSort(t *testing.T) {
 func TestAccount(t *testing.T) {
 	f := newFake(t)
 	got, err := newClient(t, f).Account(t.Context())
-	if err != nil || got != "mboehme" {
+	if err != nil || got != "alex" {
 		t.Fatalf("Account = %q, %v", got, err)
 	}
 }
@@ -434,7 +434,7 @@ func TestRedirectToAnotherHostIsRefused(t *testing.T) {
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"user":{"username":"mboehme"},"count":0,"next":null,"results":[]}`)
+		io.WriteString(w, `{"user":{"username":"alex"},"count":0,"next":null,"results":[]}`)
 	}))
 	defer target.Close()
 	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

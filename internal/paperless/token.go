@@ -16,7 +16,7 @@ import (
 // not be empty. No error holds any part of the file's content.
 func ReadToken(path string) (string, error) {
 	fail := func(problem string) (string, error) {
-		return "", fmt.Errorf("the Paperless token file %s %s; make it with install -m 0600 /dev/null %s && rbw get 'Paperless - API token' mboehme > %s", path, problem, path, path)
+		return "", fmt.Errorf("the Paperless token file %s %s; make it with install -m 0600 /dev/null %s && cat > %s, then paste the token, press Enter and Ctrl+D", path, problem, path, path)
 	}
 	info, err := os.Stat(path)
 	if err != nil {

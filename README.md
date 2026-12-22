@@ -15,12 +15,15 @@ first request, and it exits after five idle minutes.
 
 ## 🖨️ What it does
 
-- Shows each printer with live ink levels, and prints a file you drop on the page.
+- Shows each printer with live ink levels and its trays, and prints a file you
+  drop on the page, after a preview of its sheets.
 - Manages the whole queue: hold, release, move to another printer, cancel.
   It asks first before it cancels a job that is printing, or more than one job.
 - Adds printers with or without a driver, and changes their settings.
 - Scans from the feeder or the glass into one PDF, or a PNG or JPEG per page.
-- Sends a scan straight to Paperless-ngx.
+- Edits the pages before the save: turn, crop, straighten, reorder, split an A3
+  page and black out what nobody should read.
+- Sends a scan straight to Paperless-ngx, and shows what became of it.
 - Keeps presets: pick one, and all the scan or print options are set.
 - Reads the CUPS log and lists the finished jobs, each with a reprint button.
 - Records every action with the user who did it, in a SQLite file under the
@@ -45,7 +48,10 @@ The settings tab, with a scan preset open.
 
 ## 📦 Install
 
-You need Go, a running CUPS 2.4 and a systemd user session.
+You need Go, a running CUPS 2.4 and a systemd user session. Three helper
+programs are optional: Tesseract, ZXing's `ZXingReader` and Poppler. Without
+one of them, only the features that need it are missing. See
+[Helper programs](docs/configuration.md#-helper-programs).
 
 ```sh
 git clone https://github.com/nemesis398/skra.git

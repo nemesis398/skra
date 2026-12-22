@@ -113,7 +113,7 @@ func TestAccountName(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.User.Username != "mboehme" {
+	if got.User.Username != "alex" {
 		t.Fatalf("username %q", got.User.Username)
 	}
 }

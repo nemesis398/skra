@@ -326,7 +326,7 @@ func answerRaw(w http.ResponseWriter, status int, body string) {
 
 func (f *Fake) uiSettings(w http.ResponseWriter, r *http.Request) {
 	answer(w, http.StatusOK, map[string]any{
-		"user":     map[string]any{"id": 3, "username": "mboehme", "is_staff": false, "is_superuser": false},
+		"user":     map[string]any{"id": 3, "username": "alex", "is_staff": false, "is_superuser": false},
 		"settings": map[string]any{},
 	})
 }

@@ -269,6 +269,7 @@ func TestFindRoute(t *testing.T) {
 		rig := newScanRig(t, 1, nil)
 		sess := lookSession(t, rig, 0, 300)
 		p := addImagePage(t, sess, 400, 500, func(int, int) uint8 { return 230 })
+		rig.s.waits.Wait() // the page reader asks for the helpers too
 		rig.s.deps.Helpers = helper.Set{}
 		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/find",
 			url.Values{"file": {p.File}, "view": {viewOf(sess, 1)}})
@@ -280,6 +281,7 @@ func TestFindRoute(t *testing.T) {
 		if body := get(rig.h, "/scan").Body.String(); strings.Contains(body, `data-edit="find"`) {
 			t.Error("the scan page offers find numbers without Tesseract")
 		}
+		rig.s.waits.Wait()
 		rig.s.deps.Helpers = &findFake{}
 		if body := get(rig.h, "/scan").Body.String(); !strings.Contains(body, `data-edit="find"`) {
 			t.Error("the scan page lacks the find numbers button with Tesseract")

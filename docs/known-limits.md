@@ -32,13 +32,24 @@
 - **Paperless gets a title, a type and a correspondent.** Tags, an archive
   serial number, custom fields and the owner are left to Paperless's own
   rules. A household paper that should belong to the household goes through
-  a folder that Paperless consumes, not through the send. OCR in skrá is not
-  part of this version.
+  a folder that Paperless consumes, not through the send.
 - **A preset file that was broken by hand is not written over.** When
   `presets.json` is not valid JSON, or one key stands twice in one object,
   skrá shows what is wrong, and gives no presets and writes none until you
   fix it. After an edit by someone else, a save says the presets changed and
   asks for a reload.
+- **A borderless print is enlarged.** The printer draws the page a little larger
+  than the paper so that no white edge is left, about 2 % on a Brother
+  MFC-J6975DW, and what lies at the edge falls off.
+- **The preview is a drawing, not a proof.** It shows the pages, their order and
+  their place on the sheet. Color, margins and the enlarging of a borderless
+  print are up to the printer.
+- **The edge of white paper is hard to see.** On a white lid the size
+  `automatic` often finds nothing and leaves the page whole, the more so at
+  100 dpi.
+- **Text recognition makes mistakes.** `find numbers`, title suggestions and the
+  text in a searchable PDF are as good as what Tesseract reads. Check a page
+  yourself before you give it away.
 - **Print presets are flat.** There are no folders for prints.
 - **A preset never starts a job.** It fills the form. The scanner and the
   resolution stay as they are while a scan holds pages, because scan more adds
