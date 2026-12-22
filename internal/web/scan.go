@@ -277,7 +277,21 @@ type scannersView struct {
 	Unanswered bool
 }
 
+// scannerList draws the scanners. With cached=1 it draws the ones of the last
+// search without a new one, or answers 204 when that found none: the page then
+// says that it looks, and not that there is no scanner.
 func (s *Server) scannerList(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("cached") == "1" {
+		s.scannersMu.Lock()
+		list := s.scanners
+		s.scannersMu.Unlock()
+		if len(list) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.fragment(w, "scanners", scannersView{Scanners: list}, renderFailedText)
+		return
+	}
 	list, unanswered := s.listScanners(r.Context())
 	s.fragment(w, "scanners", scannersView{list, unanswered}, renderFailedText)
 }

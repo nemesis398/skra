@@ -268,6 +268,31 @@ func TestScannerList(t *testing.T) {
 	}
 }
 
+// The last scanner list is kept on the server. A page reads it without a
+// search; before the first search there is none.
+func TestScannersFromCache(t *testing.T) {
+	rig := newScanRig(t, 3, nil)
+	rec := get(rig.h, "/scan/scanners?cached=1")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("cached list before any search: status %d, want 204: %s", rec.Code, rec.Body.String())
+	}
+	if listed, made, reqs := rig.counts(); listed != 0 || made != 0 || len(reqs) != 0 {
+		t.Errorf("cached list before any search listed %d times, made %d clients, sent %v", listed, made, reqs)
+	}
+
+	fresh := get(rig.h, "/scan/scanners")
+	if fresh.Code != http.StatusOK || !strings.Contains(fresh.Body.String(), `<option value="`+rig.url+`">`+fakeScannerName+`</option>`) {
+		t.Fatalf("fresh list: status %d:\n%s", fresh.Code, fresh.Body.String())
+	}
+	rec = get(rig.h, "/scan/scanners?cached=1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<option value="`+rig.url+`">`+fakeScannerName+`</option>`) {
+		t.Errorf("cached list: status %d:\n%s", rec.Code, rec.Body.String())
+	}
+	if listed, made, reqs := rig.counts(); listed != 1 || made != 0 || len(reqs) != 0 {
+		t.Errorf("the cached list searched: listed %d times, made %d clients, sent %v", listed, made, reqs)
+	}
+}
+
 // An empty scanner list says whether a scanner was seen but did not answer
 // in time, or none was found.
 func TestScannerListEmpty(t *testing.T) {

@@ -720,7 +720,7 @@ document.addEventListener("click", (e) => {
   else if (act === "stop" && scanSession) send(`/scan/${encodeURIComponent(scanSession)}/stop`, undefined, b);
   else if (act === "find") {
     dropPreset(); // the form comes back with its defaults
-    loadScanners();
+    loadScanners(true);
   } else if (act === "view") openViewer(Number(b.dataset.n));
   else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip" || act === "mark") editPage(b);
   else if (act === "save") saveScan(b);
