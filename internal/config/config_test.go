@@ -445,8 +445,9 @@ func TestASNRangeConfig(t *testing.T) {
 		t.Error("ASNElsewhere = true without the key")
 	}
 	for _, body := range []string{
-		`{"asn_range":{"from":1,"to":2,"printed":0}}`,
-		`{"asn_range":{"from":1,"to":2,"printed":2}}`,
+		`{"asn_range":{"from":1,"to":189,"printed":0}}`,
+		`{"asn_range":{"from":1,"to":189,"printed":189}}`,
+		`{"asn_range":{"from":500,"to":688}}`,
 		`{"asn_range":{"from":5000,"to":9999}}`,
 		`{"asn_range":{"from":1,"to":99999,"printed":99999}}`,
 	} {
@@ -459,8 +460,11 @@ func TestASNRangeConfig(t *testing.T) {
 		`{"asn_range":{"from":1,"to":100000,"printed":0}}`,
 		`{"asn_range":{"from":10,"to":10,"printed":9}}`,
 		`{"asn_range":{"from":10,"to":5,"printed":9}}`,
-		`{"asn_range":{"from":10,"to":99,"printed":8}}`,
-		`{"asn_range":{"from":10,"to":99,"printed":100}}`,
+		`{"asn_range":{"from":10,"to":999,"printed":8}}`,
+		`{"asn_range":{"from":10,"to":999,"printed":1000}}`,
+		// A range shorter than one sheet could never give one.
+		`{"asn_range":{"from":1,"to":188}}`,
+		`{"asn_range":{"from":500,"to":687}}`,
 	} {
 		_, err := Load(writeConfig(t, body))
 		if err == nil || !strings.Contains(err.Error(), "asn_range") {

@@ -8,7 +8,7 @@
 <div class="panel"><div class="empty">Presets are not set up.</div></div>
 {{end}}{{if .ASN}}<div class="sec"><b>ASN labels</b><span class="rule"></span></div>
 <div class="panel" id="settings-asn">
-  <div class="frow"><span class="k">next free number</span><span id="asn-next" data-src="/settings/asn"><span class="wait">looking for the next free number</span></span></div>
+  <div class="frow"><span class="k">next free number</span><span id="asn-next" data-src="/settings/asn"><span class="wait">looking for the next free number</span></span><span class="hint">The next sheet starts at this number too. File a paper numbered by hand before you make one.</span></div>
   <div class="frow"><span class="k">last label printed</span><span>{{if .ASN.Last}}{{.ASN.Last}}{{else}}none yet{{end}}</span></div>
   <div class="scanmsg need">Print the sheet at actual size, never "fit to page".</div>
   <div class="row">

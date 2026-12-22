@@ -243,3 +243,32 @@ func TestASNRangeStartsAtFrom(t *testing.T) {
 		t.Errorf("next free in a full range = %q", body)
 	}
 }
+
+// The next free number for a sticker by hand is above every label that was
+// printed, not only above what Paperless holds: a printed label is taken.
+func TestASNNextSkipsPrintedLabels(t *testing.T) {
+	f := newFake(t)
+	rig := newASNRig(t, t.TempDir(), f, &config.ASNRange{From: 1, To: 567, Printed: 189}, false)
+	next := func() string { return strings.TrimSpace(get(rig.h, "/settings/asn").Body.String()) }
+	if got := next(); got != "190" {
+		t.Errorf("with 189 labels printed and an empty Paperless the next free number = %q, want 190", got)
+	}
+	pdfName(t, postTo(rig.s, rig.h, "/settings/asn/sheet", nil))
+	if got := next(); got != "379" {
+		t.Errorf("after the sheet to 378 the next free number = %q, want 379", got)
+	}
+	f.AddDocument("Hand", 400)
+	if got := next(); got != "401" {
+		t.Errorf("with ASN 400 in Paperless the next free number = %q, want 401", got)
+	}
+	f2 := newFake(t)
+	rig2 := newASNRig(t, t.TempDir(), f2, &config.ASNRange{From: 1, To: 378, Printed: 189}, false)
+	pdfName(t, postTo(rig2.s, rig2.h, "/settings/asn/sheet", nil))
+	if got := get(rig2.h, "/settings/asn").Body.String(); !strings.Contains(got, "no free number") || strings.Contains(got, "379") {
+		t.Errorf("with every label printed the next free number = %q", got)
+	}
+	body := html.UnescapeString(get(rig2.h, "/settings").Body.String())
+	if !strings.Contains(body, "The next sheet starts at this number too") {
+		t.Errorf("the panel does not warn that the next sheet uses the number again:\n%s", body)
+	}
+}

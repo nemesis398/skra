@@ -49,6 +49,12 @@ func pdfTextPage(lines []string, size int) string {
 // its path.
 func writePDF(t *testing.T, pages []string) string {
 	t.Helper()
+	return writePDFSized(t, 612, 792, pages)
+}
+
+// writePDFSized is writePDF for pages of another size, in points.
+func writePDFSized(t *testing.T, width, height int, pages []string) string {
+	t.Helper()
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
 	var offsets []int
@@ -67,8 +73,8 @@ func writePDF(t *testing.T, pages []string) string {
 	for i, content := range pages {
 		pageID := 4 + 2*i
 		contentID := pageID + 1
-		obj(fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "+
-			"/Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>\nendobj\n", pageID, contentID))
+		obj(fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "+
+			"/Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>\nendobj\n", pageID, width, height, contentID))
 		obj(fmt.Sprintf("%d 0 obj\n<< /Length %d >>\nstream\n%sendstream\nendobj\n", contentID, len(content), content))
 	}
 	xref := b.Len()
@@ -699,5 +705,133 @@ func TestPDFPageSize(t *testing.T) {
 	}
 	if _, _, err := lset.PDFPageSize(context.Background(), "/tmp/skra-helper.pdf", 1); !errors.Is(err, helper.ErrLocked) {
 		t.Errorf("PDFPageSize of a locked file = %v, want ErrLocked", err)
+	}
+}
+
+// A page whose picture would have more than MaxPixels is refused before
+// pdftoppm runs, as the picture would fill the temp folder and memory.
+func TestHugePageIsNotDrawn(t *testing.T) {
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	draw := writeScript(t, dir, "pdftoppm", fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 1\n", ran))
+	for _, c := range []struct {
+		name, size string
+		dpi, fits  int
+	}{
+		{"a square of 5 m", "14400 x 14400", 80, 38},
+		{"a size no page has", "1e+09 x 1e+09", 80, 0},
+		{"a hair as long as the road", "0.001 x 1e+09", 300, 4},
+	} {
+		info := writeScript(t, t.TempDir(), "pdfinfo", "#!/bin/sh\necho 'Page    1 size: "+c.size+" pts'\n")
+		_, err := helper.Set{Draw: draw, Info: info}.DrawPDF(context.Background(), "/tmp/skra-helper.pdf", 1, c.dpi)
+		var big *helper.PageTooLarge
+		if !errors.As(err, &big) {
+			t.Errorf("%s: err = %v, want PageTooLarge", c.name, err)
+			continue
+		}
+		if big.Page != 1 || big.Fits != c.fits {
+			t.Errorf("%s: %+v, want page 1 fitting at %d dpi", c.name, *big, c.fits)
+		}
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("pdftoppm ran for a page that is too large")
+	}
+}
+
+// The sizes people print still draw, and a page past the bound draws at the
+// resolution the refusal names.
+func TestDrawLargePages(t *testing.T) {
+	need(t, "pdftoppm")
+	need(t, "pdfinfo")
+	set := helper.Find()
+	draw := func(pdf string, dpi int) (int, int) {
+		t.Helper()
+		rc, err := set.DrawPDF(context.Background(), pdf, 1, dpi)
+		if err != nil {
+			t.Fatalf("DrawPDF at %d dpi: %v", dpi, err)
+		}
+		defer rc.Close()
+		cfg, err := jpeg.DecodeConfig(rc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Width, cfg.Height
+	}
+	a3 := writePDFSized(t, 842, 1191, []string{""})
+	if w, h := draw(a3, 300); w < 3500 || h < 4950 {
+		t.Errorf("A3 at 300 dpi = %d x %d", w, h)
+	}
+	a0 := writePDFSized(t, 2384, 3370, []string{""})
+	if w, h := draw(a0, 80); w < 2600 || h < 3700 {
+		t.Errorf("A0 at 80 dpi = %d x %d", w, h)
+	}
+	huge := writePDFSized(t, 14400, 14400, []string{""})
+	_, err := set.DrawPDF(context.Background(), huge, 1, 80)
+	var big *helper.PageTooLarge
+	if !errors.As(err, &big) || big.Fits != 38 {
+		t.Fatalf("a page of 5 m at 80 dpi: %v", err)
+	}
+	if w, h := draw(huge, big.Fits); w*h > helper.MaxPixels {
+		t.Errorf("at %d dpi the picture is %d x %d, past the bound", big.Fits, w, h)
+	}
+}
+
+// A program that hangs on the question every call asks first holds up no
+// other caller past its context, and an answer that failed is asked again.
+func TestAHangingProgramHoldsNoOtherCaller(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		call func(ctx context.Context, path string) error
+	}{
+		{"tesseract", func(ctx context.Context, path string) error {
+			_, err := helper.Set{Tesseract: path}.Words(ctx, "/tmp/skra-helper.jpg", 300)
+			return err
+		}},
+		{"ZXingReader", func(ctx context.Context, path string) error {
+			_, err := helper.Set{Reader: path}.Codes(ctx, "/tmp/skra-helper.jpg")
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pid")
+			asked := filepath.Join(dir, "asked")
+			script := writeScript(t, dir, c.name, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nexec sleep 30\n", pidFile))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			first := make(chan error, 1)
+			go func() { first <- c.call(ctx, script) }()
+			waitFile(t, pidFile, 2*time.Second)
+
+			short, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer stop()
+			second := make(chan error, 1)
+			go func() { second <- c.call(short, script) }()
+			select {
+			case err := <-second:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("the second caller: %v, want its deadline", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("the second caller waits for the first one's program")
+				cancel()
+				<-second
+			}
+			cancel()
+			if err := <-first; err == nil {
+				t.Fatal("the first caller got no error")
+			}
+
+			writeScript(t, dir, c.name, fmt.Sprintf(
+				"#!/bin/sh\ncase \"$*\" in *--list-langs*|*--help*) echo x >> %q;; esac\n", asked))
+			for range 2 {
+				if err := c.call(context.Background(), script); err != nil {
+					t.Fatalf("after the program answers: %v", err)
+				}
+			}
+			if data, _ := os.ReadFile(asked); string(data) != "x\n" {
+				t.Errorf("the program was asked %q, want once", data)
+			}
+		})
 	}
 }
