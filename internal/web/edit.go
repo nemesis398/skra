@@ -123,29 +123,15 @@ func storedCrop(p scan.Page, x, y, w, h float64) scan.Rect {
 // returns the sentence to show when one is missing, not a number, or not
 // inside the page.
 func readRect(r *http.Request, what string) (x, y, w, h float64, refusal string) {
-	parse := func(name string) (float64, bool) {
-		raw := strings.TrimSpace(r.PostFormValue(name))
-		if raw == "" {
-			return 0, false
-		}
-		v, err := strconv.ParseFloat(raw, 64)
+	for _, f := range []struct {
+		name string
+		to   *float64
+	}{{"x", &x}, {"y", &y}, {"w", &w}, {"h", &h}} {
+		v, err := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue(f.name)), 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-			return 0, false
+			return 0, 0, 0, 0, "The " + what + " needs x, y, w and h as fractions of the page."
 		}
-		return v, true
-	}
-	var ok bool
-	if x, ok = parse("x"); !ok {
-		return 0, 0, 0, 0, "The " + what + " needs x, y, w and h as fractions of the page."
-	}
-	if y, ok = parse("y"); !ok {
-		return 0, 0, 0, 0, "The " + what + " needs x, y, w and h as fractions of the page."
-	}
-	if w, ok = parse("w"); !ok {
-		return 0, 0, 0, 0, "The " + what + " needs x, y, w and h as fractions of the page."
-	}
-	if h, ok = parse("h"); !ok {
-		return 0, 0, 0, 0, "The " + what + " needs x, y, w and h as fractions of the page."
+		*f.to = v
 	}
 	if x < 0 || y < 0 || w <= 0 || h <= 0 || x+w > 1+rectEps || y+h > 1+rectEps {
 		return 0, 0, 0, 0, "The " + what + " must lie inside the page."

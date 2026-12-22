@@ -37,21 +37,18 @@ type pickedFolder struct {
 // expandPath turns a leading ~/ into the home folder. A relative path or a
 // missing home comes back as it is, and is refused by the caller.
 func expandPath(raw string) string {
-	if raw == "~" || raw == "~/" {
-		home := os.Getenv("HOME")
-		if home == "" {
-			return ""
-		}
-		return filepath.Clean(home)
+	if raw == "~" {
+		raw = "~/"
 	}
-	if rest, ok := strings.CutPrefix(raw, "~/"); ok {
-		home := os.Getenv("HOME")
-		if home == "" {
-			return ""
-		}
-		return filepath.Join(home, rest)
+	rest, ok := strings.CutPrefix(raw, "~/")
+	if !ok {
+		return raw
 	}
-	return raw
+	home := os.Getenv("HOME")
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, rest)
 }
 
 // folderParam is an absolute path as the page and a preset name it: with ~/

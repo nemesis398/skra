@@ -425,9 +425,8 @@ type printFinish func(all []cups.Printer, printer string, id int, err error) (lo
 
 // sendPrint resolves the queue, checks the options and hands doc to CUPS. It
 // is the one path that sends a file to CUPS, for an upload and for a held
-// file. The event, its target and detail, ownJob and the hub refresh stay as
-// they were.
-func (s *Server) sendPrint(w http.ResponseWriter, r *http.Request, printer, name, format string, fields url.Values, doc io.Reader, finish printFinish) bool {
+// file.
+func (s *Server) sendPrint(w http.ResponseWriter, r *http.Request, printer, name, format string, fields url.Values, doc io.Reader, finish printFinish) {
 	ctx, cancel := context.WithTimeout(r.Context(), printTimeout)
 	defer cancel()
 	// The printer is found like the queue of every per-queue route, and
@@ -435,14 +434,14 @@ func (s *Server) sendPrint(w http.ResponseWriter, r *http.Request, printer, name
 	// browser gets the answer and not a reset connection.
 	p, all, ok := s.resolveName(ctx, &drainFirst{ResponseWriter: w, r: r}, printer)
 	if !ok {
-		return false
+		return
 	}
 	printer = p.Name
 	qo := s.queueOptions(ctx, printer)
 	opts, problem := printJobOptions(fields, p, qo)
 	if problem != "" {
 		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, problem)
-		return false
+		return
 	}
 	id, err := s.deps.CUPS.Print(ctx, printer, name, format, opts, doc)
 	if err == nil {
@@ -457,7 +456,37 @@ func (s *Server) sendPrint(w http.ResponseWriter, r *http.Request, printer, name
 		drain(r)
 	}
 	reply(w, status, msg)
-	return true
+}
+
+// sniffUpload reads the first bytes of an uploaded file and names its format.
+// br gives the whole file, capped at maxUpload by counted. When the file cannot
+// be taken it answers why, and ok is false.
+func sniffUpload(w http.ResponseWriter, r *http.Request, part io.Reader) (counted *capReader, br *bufio.Reader, format string, ok bool) {
+	counted = &capReader{r: part, max: maxUpload}
+	// A reader of exactly sniffLen bytes buffers no more than it sniffs, and
+	// is the same reader that goes on to CUPS or to the held file.
+	br = bufio.NewReaderSize(counted, sniffLen)
+	head, err := br.Peek(sniffLen)
+	switch {
+	case isTooLarge(err):
+		drain(r)
+		reply(w, http.StatusRequestEntityTooLarge, tooLargeText)
+		return
+	case err != nil && err != io.EOF:
+		drain(r)
+		reply(w, http.StatusBadRequest, "The file could not be read. Try again.")
+		return
+	case len(head) == 0:
+		drain(r)
+		reply(w, http.StatusBadRequest, emptyFileText)
+		return
+	}
+	if format = sniffFormat(head); format == "" {
+		drain(r)
+		reply(w, http.StatusUnsupportedMediaType, badFormatText)
+		return
+	}
+	return counted, br, format, true
 }
 
 func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipart.Part, printer string, sawName bool, fields url.Values) {
@@ -474,29 +503,8 @@ func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipa
 	if name == "" {
 		name = "document"
 	}
-	counted := &capReader{r: part, max: maxUpload}
-	// A reader of exactly sniffLen bytes buffers no more than it sniffs, and
-	// is the same reader that goes on to CUPS.
-	br := bufio.NewReaderSize(counted, sniffLen)
-	head, err := br.Peek(sniffLen)
-	switch {
-	case isTooLarge(err):
-		drain(r)
-		reply(w, http.StatusRequestEntityTooLarge, tooLargeText)
-		return
-	case err != nil && err != io.EOF:
-		drain(r)
-		reply(w, http.StatusBadRequest, "The file could not be read. Try again.")
-		return
-	case len(head) == 0:
-		drain(r)
-		reply(w, http.StatusBadRequest, emptyFileText)
-		return
-	}
-	format := sniffFormat(head)
-	if format == "" {
-		drain(r)
-		reply(w, http.StatusUnsupportedMediaType, badFormatText)
+	counted, br, format, ok := sniffUpload(w, r, part)
+	if !ok {
 		return
 	}
 
