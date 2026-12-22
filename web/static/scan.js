@@ -28,6 +28,7 @@ let scanFormLoad = Promise.resolve(); // the form, as last asked for
 let scanPathAsked = 0;
 let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
+let lastScanFolder = ""; // the folder the save row held before another folder was opened
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
 let scanWaiting = null; // the scan whose send this tab last said was waiting for Paperless
 const scanEmpty = $("scan-job")?.innerHTML ?? "";
@@ -297,6 +298,54 @@ const remember = (key, value) => {
 let scanDest = "folder"; // "folder" or "paperless"
 let paperlessAsked = false;
 
+// The last three folders picked with another folder, kept in localStorage.
+// A browser that refuses storage or a value that is not a list of strings
+// leaves the list empty.
+const recentFoldersKey = "skra.scan.folders";
+function recentFolders() {
+  let list;
+  try {
+    list = JSON.parse(localStorage.getItem(recentFoldersKey) || "[]");
+  } catch (err) {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  return list.filter((v) => typeof v === "string" && v).slice(0, 3);
+}
+function rememberRecentFolders(list) {
+  remember(recentFoldersKey, JSON.stringify(list.slice(0, 3)));
+}
+function addRecentOption(sel, value) {
+  if (!sel || [...sel.options].some((o) => o.value === value)) return;
+  const opt = document.createElement("option");
+  opt.value = value;
+  opt.textContent = value;
+  opt.dataset.recent = "1";
+  const more = sel.querySelector('option[data-more]');
+  sel.insertBefore(opt, more ?? null);
+}
+function addRecentFolder(value) {
+  if (!value) return;
+  rememberRecentFolders([value, ...recentFolders().filter((v) => v !== value)]);
+  addRecentOption($("scan-folder"), value);
+}
+function dropRecentFolder(value) {
+  rememberRecentFolders(recentFolders().filter((v) => v !== value));
+  const sel = $("scan-folder");
+  if (!sel || !value) return;
+  const opt = [...sel.options].find((o) => o.value === value && o.dataset.recent === "1");
+  if (!opt) return;
+  opt.remove();
+  if (sel.value === value) {
+    const first = [...sel.options].find((o) => !o.dataset.more);
+    if (first) {
+      sel.value = first.value;
+      lastScanFolder = first.value;
+      remember("skra.scan.folder", first.value);
+    }
+  }
+}
+
 // saveFolder is the folder picked, as a field of the name and save requests;
 // there is none with one folder.
 const saveFolder = () => $("scan-folder")?.value;
@@ -384,9 +433,115 @@ function pickDest(dest, byHand = true) {
 // The last choices come back with the page.
 {
   const folder = $("scan-folder");
+  if (folder?.dataset.picker) for (const p of recentFolders()) addRecentOption(folder, p);
   const was = remembered("skra.scan.folder");
-  if (folder && was && [...folder.options].some((o) => o.value === was)) folder.value = was;
+  if (folder && was && [...folder.options].some((o) => !o.dataset.more && o.value === was)) folder.value = was;
+  lastScanFolder = folder && !folder.selectedOptions[0]?.dataset.more ? folder.value : "";
   if ($("scan-dest") && remembered("skra.scan.dest") === "paperless") pickDest("paperless");
+}
+
+// --- the folder picker's panel ---
+let folderBack = null;
+
+const folderPanelOpen = () => Boolean($("folder-panel")) && !$("folder-panel").hidden;
+
+// showFolderPanel opens or closes the panel. The page behind it takes no
+// click and no key meanwhile.
+function showFolderPanel(on) {
+  const panel = $("folder-panel");
+  if (!panel) return;
+  if (on) folderBack = document.activeElement;
+  panel.hidden = !on;
+  for (const el of panel.parentElement.children) if (el !== panel) el.inert = on;
+}
+
+function closeFolderPanel() {
+  showFolderPanel(false);
+  const back = folderBack?.isConnected ? folderBack : $("scan-folder");
+  back?.focus?.();
+  folderBack = null;
+}
+
+// loadFolder asks for the fragment of one folder or, without a path, of the
+// roots to start at, and shows its answer or the sentence of a refusal.
+async function loadFolder(path) {
+  const url = path ? `/folders?path=${encodeURIComponent(path)}` : "/folders";
+  let res;
+  try {
+    res = await fetch(url, { cache: "no-store" });
+  } catch (err) {
+    setNote($("folder-note"), "Could not reach skrá. Is it still running?", "bad");
+    return null;
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    setNote($("folder-note"), text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+    return res;
+  }
+  $("folder-view").innerHTML = text;
+  setNote($("folder-note"), "");
+  return res;
+}
+
+async function openFolderPanel(start) {
+  if (!$("folder-panel")) return;
+  showFolderPanel(true);
+  setNote($("folder-note"), "");
+  const wait = document.createElement("span");
+  wait.className = "wait";
+  wait.textContent = "looking for folders";
+  $("folder-view").replaceChildren(wait);
+  if (start) {
+    const res = await loadFolder(start);
+    if (!res || res.ok) return;
+  }
+  if (folderPanelOpen()) await loadFolder("");
+}
+
+async function createFolder() {
+  const view = $("folder-view");
+  const parent = view.querySelector("[data-folder-use]")?.dataset.folderUse ?? "";
+  const input = $("folder-new-name");
+  const name = input?.value ?? "";
+  if (!parent) {
+    setNote($("folder-note"), "Pick a folder first.", "need");
+    return;
+  }
+  if (!name.trim()) {
+    setNote($("folder-note"), "Type a name for the new folder.", "need");
+    return;
+  }
+  const b = view.querySelector("[data-folder-new]");
+  if (b) b.disabled = true;
+  try {
+    const res = await post("/folders/new", new URLSearchParams({ path: parent, name }));
+    const text = (await res.text()).trim();
+    if (!res.ok) {
+      setNote($("folder-note"), text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return;
+    }
+    const next = parent.endsWith("/") ? `${parent}${name}` : `${parent}/${name}`;
+    await loadFolder(next);
+  } catch (err) {
+    setNote($("folder-note"), "Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    if (b?.isConnected) b.disabled = false;
+  }
+}
+
+// useFolder takes the folder the panel shows as the save row's folder.
+function useFolder(path) {
+  const sel = $("scan-folder");
+  addRecentFolder(path);
+  if (sel) {
+    if (![...sel.options].some((o) => o.value === path)) addRecentOption(sel, path);
+    sel.value = path;
+    lastScanFolder = path;
+    remember("skra.scan.folder", path);
+  }
+  closeFolderPanel();
+  scanNote("", "", "save-note");
+  showScanPath();
 }
 
 // showScanPath asks the server for the path a save would write now.
@@ -395,13 +550,17 @@ async function showScanPath() {
   if (!job || scanDest === "paperless") return;
   const mine = ++scanPathAsked;
   const q = new URLSearchParams({ title: $("scan-title").value, format: saveFormat() });
-  if (saveFolder()) q.set("folder", saveFolder());
+  const folder = saveFolder();
+  if (folder) q.set("path", folder);
   try {
     const res = await fetch(`/scan/${encodeURIComponent(job.dataset.session)}/name?${q}`, { cache: "no-store" });
     const text = await res.text();
     if (mine !== scanPathAsked) return;
     if (res.ok) $("scan-path").textContent = text;
-    else scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+    else {
+      if (res.status === 400 || res.status === 404) dropRecentFolder(folder);
+      scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+    }
   } catch (err) {
     if (mine === scanPathAsked) scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
   }
@@ -421,7 +580,7 @@ async function saveScan(b) {
     for (const [k, v] of Object.entries(correspondentFields())) form.set(k, v);
   } else {
     form.set("format", saveFormat());
-    if (saveFolder()) form.set("folder", saveFolder());
+    if (saveFolder()) form.set("path", saveFolder());
   }
   scanHeld = true;
   showScanButtons();
@@ -439,6 +598,7 @@ async function saveScan(b) {
       cls = res.headers.get("X-Skra-Class") ?? "bad";
     }
     if (!res.ok) {
+      if (!paperless && (res.status === 400 || res.status === 404)) dropRecentFolder(form.get("path") ?? "");
       scanNote(text || `skrá answered ${res.status}.`, cls, "save-note");
       // A type or correspondent Paperless no longer has: the server dropped
       // its lists, so fetch the part again, which also empties both fields.
@@ -545,3 +705,35 @@ function editPage(b) {
   else if (b.dataset.scan === "skip") fields.set("skip", b.dataset.skip);
   send(url, fields, b);
 }
+
+// --- the folder picker's clicks and keys ---
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#folder-panel")) return;
+  const go = e.target.closest("[data-folder-go]");
+  if (go) {
+    if (go.tagName === "A") e.preventDefault();
+    loadFolder(go.dataset.folderGo);
+    return;
+  }
+  if (e.target.closest("[data-folder-new]")) {
+    createFolder();
+    return;
+  }
+  const use = e.target.closest("[data-folder-use]");
+  if (use) {
+    useFolder(use.dataset.folderUse);
+    return;
+  }
+  if (e.target.closest("[data-folder=cancel]")) closeFolderPanel();
+});
+document.addEventListener("keydown", (e) => {
+  if (!folderPanelOpen()) return;
+  if (e.key === "Escape") {
+    closeFolderPanel();
+    return;
+  }
+  if (e.key === "Enter" && e.target.id === "folder-new-name") {
+    e.preventDefault();
+    createFolder();
+  }
+});

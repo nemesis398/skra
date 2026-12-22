@@ -475,3 +475,55 @@ func TestASNRangeConfig(t *testing.T) {
 		t.Errorf("ASNRange = %+v, ASNElsewhere = %v", cfg.ASNRange, cfg.ASNElsewhere)
 	}
 }
+
+func TestFolderRootsDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, path := range []string{writeConfig(t, `{}`), "/nonexistent"} {
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load(%s): %v", path, err)
+		}
+		want := []Folder{{Name: "Home", Path: home}}
+		if len(cfg.FolderRoots) != 1 || cfg.FolderRoots[0] != want[0] {
+			t.Errorf("Load(%s): FolderRoots = %+v, want %+v", path, cfg.FolderRoots, want)
+		}
+	}
+}
+
+func TestFolderRootsList(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg, err := Load(writeConfig(t, `{"folder_roots":[{"name":"Home","path":"~/Papers"},{"name":"Share","path":"/srv/share/"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Folder{{Name: "Home", Path: filepath.Join(home, "Papers")}, {Name: "Share", Path: "/srv/share"}}
+	if len(cfg.FolderRoots) != 2 || cfg.FolderRoots[0] != want[0] || cfg.FolderRoots[1] != want[1] {
+		t.Errorf("FolderRoots = %+v, want %+v", cfg.FolderRoots, want)
+	}
+	cfg, err = Load(writeConfig(t, `{"Folder_Roots":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.FolderRoots) != 0 {
+		t.Errorf("an empty folder_roots list gave %+v, want none", cfg.FolderRoots)
+	}
+}
+
+func TestFolderRootsRefused(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, c := range []struct{ name, body string }{
+		{"null", `{"folder_roots":null}`},
+		{"empty name", `{"folder_roots":[{"name":"","path":"/a"}]}`},
+		{"blank name", `{"folder_roots":[{"name":"  ","path":"/a"}]}`},
+		{"same name twice", `{"folder_roots":[{"name":"A","path":"/a"},{"name":"A","path":"/b"}]}`},
+		{"relative path", `{"folder_roots":[{"name":"A","path":"a"}]}`},
+		{"empty path", `{"folder_roots":[{"name":"A","path":""}]}`},
+	} {
+		_, err := Load(writeConfig(t, c.body))
+		if err == nil || !strings.Contains(err.Error(), "folder_roots") {
+			t.Errorf("%s: error %v, want one that names folder_roots", c.name, err)
+		}
+	}
+}

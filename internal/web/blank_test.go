@@ -280,7 +280,7 @@ func TestPaperlessCountsWhatGoesOut(t *testing.T) {
 		}
 		rec = postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save",
 			url.Values{"title": {"X"}, "format": {"jpeg"}})
-		if rec.Code != http.StatusOK || rec.Body.String() != `Saved "2026-11-14 X 1.jpg" and 1 more in Scans.` {
+		if rec.Code != http.StatusOK || rec.Body.String() != `Saved "2026-11-14 X 1.jpg" and 1 more in ~/Nextcloud/Documents/Scans.` {
 			t.Fatalf("save: %d %q", rec.Code, rec.Body.String())
 		}
 		ents, err := os.ReadDir(folder)

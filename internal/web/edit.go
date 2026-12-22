@@ -175,6 +175,59 @@ func (s *Server) editRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/straighten", s.straightenPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/black", s.blackPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/edge", s.edgePage)
+	mux.HandleFunc("POST /scan/{id}/page/{n}/split", s.splitPage)
+}
+
+// splitPage cuts a page in half, or both sides of a folded sheet into their
+// four pages. For a folded sheet inside names the file of page n+1, so a page
+// dropped in another tab is not taken for the inside.
+func (s *Server) splitPage(w http.ResponseWriter, r *http.Request) {
+	foldedRaw := r.PostFormValue("folded")
+	if foldedRaw != "true" && foldedRaw != "false" {
+		scanReply(w, http.StatusBadRequest, "folded is true or false.", "bad")
+		return
+	}
+	folded := foldedRaw == "true"
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	defer release()
+	n, ok := pageNumber(w, r, sess)
+	if !ok {
+		return
+	}
+	what := fmt.Sprintf("page %d", n)
+	detail := fmt.Sprintf("page %d · scan %s", n, sess.ID)
+	var err error
+	if folded {
+		inside := r.PostFormValue("inside")
+		pages := sess.PageList()
+		if n < len(pages) && pages[n].File != inside {
+			err = scan.ErrMoved
+		}
+	}
+	if err == nil {
+		err = sess.Split(n, r.PostFormValue("file"), folded)
+	}
+	if err != nil {
+		s.record(r, "scan.split", sess.Scanner.Name, detail, err)
+		switch {
+		case errors.Is(err, scan.ErrNoInside):
+			scanReply(w, http.StatusBadRequest, err.Error(), "need")
+		case errors.Is(err, scan.ErrTooManyPages):
+			scanReply(w, http.StatusConflict, err.Error(), "need")
+		default:
+			s.editFailed(w, d, sess, what, err, "Could not split the page. Try again.")
+		}
+		return
+	}
+	s.record(r, "scan.split", sess.Scanner.Name, detail, nil)
+	d.lookAt(sess)
+	d.sendChanged(sess)
+	d.refresh()
+	scanReply(w, http.StatusOK, fmt.Sprintf("Split page %d.", n), "")
 }
 
 // pageUpdate applies fn to page n through Session.Update, with the file the

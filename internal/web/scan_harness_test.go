@@ -231,7 +231,7 @@ func TestThreePageFeederScanBecomesOnePDF(t *testing.T) {
 		t.Errorf("the page shows %q before the save", shown)
 	}
 	rec = postTo(s, h, "/scan/"+id+"/save", url.Values{"title": {"Krankenkasse Beitragsbescheid"}, "format": {"pdf"}})
-	if rec.Code != 200 || rec.Body.String() != `Saved "`+name+`" in Scans.` {
+	if rec.Code != 200 || rec.Body.String() != `Saved "`+name+`" in ~/Nextcloud/Documents/Scans.` {
 		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
 	}
 
