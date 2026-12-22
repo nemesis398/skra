@@ -105,6 +105,25 @@ func newScanRigWith(t *testing.T, opts fakescanner.Options, wrap func(next http.
 	// Runs before the fake's server closes, which waits for the requests
 	// a running job still has open.
 	t.Cleanup(rig.s.stopScans)
+	// A page may still be read when a test ends. The reader writes into the
+	// scans directory, which the test removes next.
+	t.Cleanup(func() {
+		d := own(rig.s)
+		d.scanMu.Lock()
+		var reading []<-chan struct{}
+		for _, j := range d.scanJobs {
+			if j.looking && j.lookDone != nil {
+				reading = append(reading, j.lookDone)
+			}
+		}
+		d.scanMu.Unlock()
+		for _, done := range reading {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
 	return rig
 }
 

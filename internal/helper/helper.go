@@ -565,6 +565,32 @@ func parseBox(pos string) image.Rectangle {
 	return image.Rect(minX, minY, maxX, maxY)
 }
 
+// ErrLocked says that pdfinfo could not read a PDF because it is locked with
+// a password. PDFPages and PDFPageSize return it wrapped.
+var ErrLocked = errors.New("the PDF is locked with a password")
+
+// pdfInfo runs pdfinfo and returns its output. A run that ended with the
+// password line Poppler prints for a locked file is ErrLocked, so the text of
+// the program is compared only here.
+func (s Set) pdfInfo(ctx context.Context, args ...string) ([]byte, error) {
+	if s.Info == "" {
+		return nil, &Missing{Program: "pdfinfo"}
+	}
+	out, errOut, err := run(ctx, "pdfinfo", s.Info, nil, args...)
+	for _, data := range [][]byte{errOut, out} {
+		for _, raw := range bytes.Split(data, []byte("\n")) {
+			line := strings.TrimSpace(strings.TrimSuffix(string(raw), "\r"))
+			if strings.HasSuffix(line, "Incorrect password") {
+				return nil, fmt.Errorf("pdfinfo: %w", ErrLocked)
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PDFPages returns how many pages a PDF has.
 func (s Set) PDFPages(ctx context.Context, pdf string) (int, error) {
 	if s.Info == "" {
@@ -574,7 +600,7 @@ func (s Set) PDFPages(ctx context.Context, pdf string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	out, _, err := run(ctx, "pdfinfo", s.Info, nil, pdf)
+	out, err := s.pdfInfo(ctx, pdf)
 	if err != nil {
 		return 0, err
 	}
@@ -588,6 +614,40 @@ func (s Set) PDFPages(ctx context.Context, pdf string) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("pdfinfo: %s", firstLine(nil, out))
+}
+
+// PDFPageSize returns the width and height of one page of a PDF in points,
+// as pdfinfo prints them for -f page -l page.
+func (s Set) PDFPageSize(ctx context.Context, pdf string, page int) (wPt, hPt float64, err error) {
+	if s.Info == "" {
+		return 0, 0, &Missing{Program: "pdfinfo"}
+	}
+	pdf, err = abs(pdf)
+	if err != nil {
+		return 0, 0, err
+	}
+	out, err := s.pdfInfo(ctx, "-f", strconv.Itoa(page), "-l", strconv.Itoa(page), pdf)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, raw := range strings.Split(string(out), "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		fields := strings.Fields(line)
+		if len(fields) < 6 || fields[0] != "Page" || fields[2] != "size:" || fields[4] != "x" {
+			continue
+		}
+		n, errN := strconv.Atoi(fields[1])
+		if errN != nil || n != page {
+			continue
+		}
+		w, errW := strconv.ParseFloat(fields[3], 64)
+		h, errH := strconv.ParseFloat(fields[5], 64)
+		if errW != nil || errH != nil {
+			continue
+		}
+		return w, h, nil
+	}
+	return 0, 0, fmt.Errorf("pdfinfo: no size for page %d", page)
 }
 
 // DrawPDF draws one page of a PDF as JPEG at dpi. The caller closes the
@@ -610,7 +670,9 @@ func (s Set) DrawPDF(ctx context.Context, pdf string, page, dpi int) (io.ReadClo
 		"-f", strconv.Itoa(page),
 		"-l", strconv.Itoa(page),
 		"-r", strconv.Itoa(dpi),
-		"-jpeg", "-singlefile",
+		// The crop box is the page as a viewer shows it, and the size that
+		// pdfinfo gives. The media box around it can be far larger.
+		"-cropbox", "-jpeg", "-singlefile",
 		pdf, out,
 	}
 	if _, _, err := run(ctx, "pdftoppm", s.Draw, nil, args...); err != nil {

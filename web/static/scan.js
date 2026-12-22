@@ -30,6 +30,7 @@ let scanRetryTimer = null; // the one wake retry of the latest search
 let scanPathAsked = 0;
 let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
+let scanPDFBusy = false; // a PDF upload is on its way
 let titleAsking = false; // the title model or rules are reading the page
 let lastScanFolder = ""; // the folder the save row held before another folder was opened
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
@@ -211,7 +212,9 @@ async function loadScanFormNow() {
 function showScanButtons() {
   const start = scanButton("start");
   if (!start) return;
-  start.disabled = scanRunning || scanHeld || scanBusy() || presetBusy || !document.querySelector("#scan-form [data-group]");
+  const job = $("scan-job").querySelector(".scanjob");
+  const pdfJob = job?.dataset.pdf === "true";
+  start.disabled = scanRunning || scanHeld || scanBusy() || presetBusy || pdfJob || !document.querySelector("#scan-form [data-group]");
   const copy = scanButton("copy");
   if (copy) {
     // A copy is a scan of its own, so it waits until the shown one is saved or
@@ -221,7 +224,9 @@ function showScanButtons() {
     copy.title = open ? "Save or discard the scan first" : "Scan and print it at once";
   }
   scanButton("stop").hidden = !scanRunning;
-  start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
+  const pdf = scanButton("pdf");
+  if (pdf) pdf.disabled = scanRunning || scanHeld || scanBusy() || scanPDFBusy;
+  start.querySelector("span").textContent = $("scan-job").querySelector(".pg") && !pdfJob ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
   for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="mark"], #scan-job button[data-scan="more"], #scan-job button[data-scan="upright"]')) b.disabled = scanHeld || scanBusy();
   tieScanForm();
@@ -246,15 +251,16 @@ const scanBusy = () => shownJob()?.dataset.busy === "true";
 // and its form not loaded yet, so there is nothing to drop.
 function tieScanForm(newList = false) {
   const tied = shownJob();
+  const tiedScanner = tied?.dataset.scanner ?? "";
   const scanner = $("scan-scanner");
   if (scanner) {
-    if (tied && scanner.value !== tied.dataset.scanner && [...scanner.options].some((o) => o.value === tied.dataset.scanner)) {
-      scanner.value = tied.dataset.scanner;
+    if (tiedScanner && scanner.value !== tiedScanner && [...scanner.options].some((o) => o.value === tiedScanner)) {
+      scanner.value = tiedScanner;
       if (!newList) dropPreset();
       loadScanForm();
     }
     scanner.disabled = Boolean(tied);
-    scanner.title = tied ? "This scan stays on this scanner. Save it to change." : "";
+    scanner.title = tied ? (tiedScanner ? "This scan stays on this scanner. Save it to change." : "This scan began with a PDF file.") : "";
   }
   for (const b of document.querySelectorAll('#scan-form [data-group="resolution"] button')) {
     const keep = !tied || b.dataset.pick === tied.dataset.dpi;

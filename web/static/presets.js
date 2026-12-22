@@ -33,7 +33,7 @@ const paperlessLists = () => Boolean($("paperless-type")) && Boolean($("paperles
 
 // How each field reads from the page. A field the page does not have reads null.
 const presetRead = {
-  scanner: () => $("scan-scanner")?.value ?? null,
+  scanner: () => $("scan-scanner")?.value || null,
   source: () => groupOn("#scan-form", "source"),
   blank: () => groupOn("#scan-form", "blank"),
   color: () => groupOn("#scan-form", "color"),

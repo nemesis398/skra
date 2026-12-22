@@ -16,7 +16,7 @@
   <div id="scan-form"></div>
   {{if $v.Scan.Presets}}<div class="frow"><label class="k" for="copy-preset">copy with</label>{{if $v.Scan.CopyPresetsProblem}}<span class="wait need">{{$v.Scan.CopyPresetsProblem}}</span>{{else}}<select class="f" id="copy-preset"><option value="" selected>the queue's own settings</option>{{range $v.Scan.CopyPresets}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{end}}<span class="hint"><span>for the button copy: scan and print at once</span></span></div>
   {{end}}<div class="scanmsg" id="scan-note" hidden></div>
-  <div class="row"><button type="button" class="btn" data-scan="stop" hidden>stop</button><button type="button" class="btn" data-scan="copy" disabled>copy</button><button type="button" class="btn go" data-scan="start" disabled><span>scan</span></button></div>
+  <div class="row"><button type="button" class="btn" data-scan="stop" hidden>stop</button><button type="button" class="btn" data-scan="copy" disabled>copy</button>{{if $v.Scan.PDF}}<button type="button" class="btn" data-scan="pdf">add a PDF</button>{{end}}<button type="button" class="btn go" data-scan="start" disabled><span>scan</span></button></div>
 </div>
 <div class="sec"><b>pages</b><span class="rule"></span></div>
 <div id="scan-job"><div class="empty">The pages show here as they come from the scanner.</div></div>
@@ -101,7 +101,7 @@
      Each page is its picture, turned by a class, with its number under it,
      and a click on it opens the viewer; turn and drop show while no scan
      runs. */}}
-{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-docs="{{.Docs}}" data-split="{{if .SplitPoints}}true{{end}}" data-marks="{{if .HandMarks}}true{{end}}" data-complete="{{.Complete}}" data-busy="{{.Busy}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pdf="{{if .PDF}}true{{end}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-docs="{{.Docs}}" data-split="{{if .SplitPoints}}true{{end}}" data-marks="{{if .HandMarks}}true{{end}}" data-complete="{{.Complete}}" data-busy="{{.Busy}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 {{range .Needs}}<div class="scanmsg need">{{.Text}}{{if .URL}} <a href="{{.URL}}">open</a>{{end}}</div>
 {{end}}<div class="strip">
@@ -119,7 +119,7 @@
 {{- if .ASN}}<div class="pgasn">ASN {{.ASN}}</div>{{end -}}
 {{- if eq .Sheet "found"}}<div class="pgsize">automatic size</div>{{end -}}
 </div>{{end}}
-{{- if and .Pages $idle}}<div class="after"><button type="button" class="more" data-scan="more">scan more</button>{{if .Upright}}<button type="button" class="more" data-scan="upright" title="Turn all pages upright">turn all upright</button>{{end}}</div>{{end -}}
+{{- if and .Pages $idle}}<div class="after">{{if .PDF}}<div class="scanmsg need">This scan began with a PDF file, so a scanner cannot add to it. Add another PDF.</div>{{else}}<button type="button" class="more" data-scan="more">scan more</button>{{end}}{{if .Upright}}<button type="button" class="more" data-scan="upright" title="Turn all pages upright">turn all upright</button>{{end}}</div>{{end -}}
 </div>
 </div>{{end}}{{range .Filed}}{{if eq (len .Docs) 1}}{{$d := index .Docs 0}}<div class="filed">In Paperless: {{.Title}} · {{$d.ASNText}}{{if $d.Pages}} · {{$d.PagesText}}{{end}} · <a href="{{$d.URL}}">open</a>{{range .Missing}}<div class="need">{{.}}</div>{{end}}</div>
 {{else}}<details class="filed"><summary>In Paperless: {{.Title}}</summary>{{range .Docs}}<div class="fdoc"><a href="{{.URL}}">{{.Title}}</a> · {{.ASNText}}{{if .Pages}} · {{.PagesText}}{{end}}</div>{{end}}</details>{{range .Missing}}<div class="filed need">{{.}}</div>{{end}}
