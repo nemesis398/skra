@@ -537,14 +537,14 @@ func AddSize(ppd []byte, s Size) ([]byte, error) {
 	wpt, hpt := mmToPt(s.Width), mmToPt(s.Height)
 	if wpt < wlim.min-ptSlack || wpt > wlim.max+ptSlack {
 		return nil, fmt.Errorf("the width %.2f mm is outside what the PPD allows (%.2f to %.2f mm)",
-			s.Width, wlim.min*25.4/72, wlim.max*25.4/72)
+			s.Width, ptToMM(wlim.min), ptToMM(wlim.max))
 	}
 	if hpt < hlim.min-ptSlack || hpt > hlim.max+ptSlack {
 		return nil, fmt.Errorf("the height %.2f mm is outside what the PPD allows (%.2f to %.2f mm)",
-			s.Height, hlim.min*25.4/72, hlim.max*25.4/72)
+			s.Height, ptToMM(hlim.min), ptToMM(hlim.max))
 	}
 	if s.Margin > 0 {
-		if ownMM := ownMarginPt * 25.4 / 72; hasOwnMargin && s.Margin+1e-6 < ownMM {
+		if ownMM := ptToMM(ownMarginPt); hasOwnMargin && s.Margin+1e-6 < ownMM {
 			return nil, fmt.Errorf("the margin %.2f mm is smaller than the printer's own %.2f mm; use 0 for borderless or at least %.2f mm",
 				s.Margin, ownMM, ownMM)
 		}
@@ -710,7 +710,7 @@ func OwnSizes(ppd []byte) []Size {
 			if err != nil || math.IsNaN(llx) || math.IsInf(llx, 0) || llx < 0 {
 				continue
 			}
-			margins[p.opt] = roundMM(llx * 25.4 / 72)
+			margins[p.opt] = roundMM(ptToMM(llx))
 		}
 	}
 	out := make([]Size, 0, len(order))

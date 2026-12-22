@@ -12,6 +12,7 @@ package scan
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -258,19 +259,9 @@ func (st *Store) List() ([]*Session, error) {
 		if c := a.Created.Compare(b.Created); c != 0 {
 			return c
 		}
-		return cmpString(a.ID, b.ID)
+		return cmp.Compare(a.ID, b.ID)
 	})
 	return out, nil
-}
-
-func cmpString(a, b string) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
 }
 
 // Discard deletes a session and everything in it.
@@ -860,11 +851,7 @@ func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
 		s.mu.Unlock()
 		return Page{}, ErrSending
 	}
-	if len(s.Pages)+s.pending >= maxPages {
-		s.mu.Unlock()
-		return Page{}, ErrTooManyPages
-	}
-	if s.next > maxPageNumber {
+	if len(s.Pages)+s.pending >= maxPages || s.next > maxPageNumber {
 		s.mu.Unlock()
 		return Page{}, ErrTooManyPages
 	}

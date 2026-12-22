@@ -51,13 +51,11 @@ const dotScale = 0.8
 
 // page geometry in millimetres, from the Avery L4731REV definition on A4.
 const (
-	pageWidthMM   = 210.0
 	pageHeightMM  = 297.0
 	labelLeftMM   = (605 - 115) * 25.4 / 1440
 	labelTopMM    = 765 * 25.4 / 1440
 	acrossMM      = 1583 * 25.4 / 1440
 	downMM        = 566 * 25.4 / 1440
-	labelWidthMM  = 1440 * 25.4 / 1440
 	labelHeightMM = 566 * 25.4 / 1440
 	codeInsetMM   = 1.3
 	codeModuleMM  = 0.50
