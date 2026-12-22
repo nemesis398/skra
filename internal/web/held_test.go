@@ -697,7 +697,7 @@ func TestNoHelperNoPanel(t *testing.T) {
 }
 
 func TestLockedPDF(t *testing.T) {
-	pdf := &fakePDF{err: errors.New("Command Line Error: Incorrect password")}
+	pdf := &fakePDF{err: fmt.Errorf("pdfinfo: %w", helper.ErrLocked)}
 	s, h, prints := heldServer(t, twoJobs(), pdf)
 	rep := parseHeldReply(t, postHeldUpload(t, s, h, "Locked.pdf", []byte("%PDF-1.4\nlocked\n")))
 	if rep.Pages != 0 || rep.Format != "application/pdf" || rep.Note != heldLockedNote {
