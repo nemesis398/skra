@@ -178,6 +178,9 @@ func (s *Server) queueAction(act string) http.HandlerFunc {
 			reply(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		if act == "delete" {
+			s.invalidateQueueOptions(name)
+		}
 		reply(w, http.StatusOK, a.said(name, shortOf(all, name)))
 	}
 }
@@ -752,6 +755,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		if !step("printer.modify", strings.Join(pl.fields, ", "), plural(len(pl.fields), "setting", "settings"), err) {
 			return
 		}
+		s.invalidateQueueOptions(name)
 	}
 	if pl.accept != nil {
 		event, said := "printer.reject", "rejects new jobs"

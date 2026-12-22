@@ -100,6 +100,11 @@ main { flex:1; }
 #choose .t { display:block; font-size:1.4rem; margin-top:4px; font-weight:700; }
 #choose .d { display:block; color:var(--sub0); font-size:.9rem; margin-top:4px; }
 .opts { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
+.opts details { flex-basis:100%; }
+.opts details summary { cursor:pointer; color:var(--sub0); }
+.opts details[open] { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
+.opts details[open] summary { flex-basis:100%; }
+.opts .chk { color:var(--sub0); }
 #drop .opts { padding:2px 14px 14px; }
 #drop .presetrow { padding-bottom:8px; }
 .presetrow .k { color:var(--sub0); }
