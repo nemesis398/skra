@@ -4,12 +4,21 @@
 // --- printing a file ---
 // The choices live in the #opts fragment as JSON; what was picked stays here
 // across swaps. A choice that the queue does not offer falls back to its default.
-// The server decides what a queue offers: quality and paper are in the list
-// only when it lists them, and a control for one is drawn only when there is
-// a choice, so offer says which of them the form sends.
-const opts = { printer: "", sides: "", color: "", quality: "", paper: "", copies: "1", hold: false };
-const offer = { quality: false, paper: false };
+// The server decides what a queue offers: quality, paper, trays, types and
+// borderless are in the list only when the queue offers them, and a control
+// for one is drawn only when there is a choice, so offer says which of them
+// the form sends.
+const opts = {
+  printer: "", sides: "", color: "", quality: "", paper: "",
+  tray: "", type: "", borderless: false, pages: "", per_sheet: "1", scaling: "fit",
+  copies: "1", hold: false, more: false,
+};
+const offer = { quality: false, paper: false, tray: false, type: false, borderless: false };
+const perSheetChoices = ["1", "2", "4", "6", "9", "16"];
+const borderlessNote = "Borderless prints come out about 2 % larger, so the edges fall off the sheet. Keep text away from them.";
 const maxUpload = 200 * 1024 * 1024;
+let wasSides = "";
+let wasBorderless = false;
 
 // While a preset is on its way into the form, nothing may start with the values
 // that are in it: presetBusy is true from the pick until it is in, failed or
@@ -51,30 +60,161 @@ function renderOpts() {
     return;
   }
   const sides = p.sides || [];
+  const sideChoices = [
+    ["one-sided", "1-sided"],
+    ["two-sided-long-edge", "2-sided"],
+    ["two-sided-short-edge", "2-sided short edge"],
+  ].filter(([v]) => sides.includes(v));
   const colors = p.color || [];
-  if (!sides.includes(opts.sides)) opts.sides = p.sidesDefault || sides[0] || "";
+  if (!sideChoices.some(([v]) => v === opts.sides)) {
+    opts.sides = sideChoices.some(([v]) => v === p.sidesDefault) ? p.sidesDefault : sideChoices[0]?.[0] || "";
+  }
   if (!colors.includes(opts.color)) opts.color = p.colorDefault || colors[0] || "";
-  const two = sides.includes("two-sided-long-edge") ? "two-sided-long-edge" : sides.find((s) => s.startsWith("two-sided"));
-  if (opts.sides === "two-sided-short-edge" && two === "two-sided-long-edge") opts.sides = two;
   const words = p.words || {};
   const qualities = (p.quality || []).map(String);
   if (!qualities.includes(opts.quality)) opts.quality = qualities.includes(String(p.qualityDefault)) ? String(p.qualityDefault) : qualities[0] || "";
   const media = p.media || [];
   if (!media.includes(opts.paper)) opts.paper = media.includes(p.mediaDefault) ? p.mediaDefault : media[0] || "";
+
+  // Borderless and 2-sided exclude each other: a new pick of one clears the
+  // other.
+  const two = opts.sides.startsWith("two-sided");
+  if (opts.borderless && !wasBorderless && two) {
+    opts.sides = sideChoices.some(([v]) => v === "one-sided") ? "one-sided" : "";
+  } else if (two && !wasSides.startsWith("two-sided")) {
+    opts.borderless = false;
+  }
+
+  const trays = p.trays || [];
+  offer.tray = trays.length > 1;
+  if (!offer.tray) opts.tray = "";
+  else if (!trays.some((t) => t.value === opts.tray)) opts.tray = trays[0].value;
+  const types = p.types || [];
+  offer.type = types.length > 1;
+  if (!offer.type) opts.type = "";
+  else if (!types.some((t) => t.value === opts.type)) opts.type = types[0].value;
   offer.quality = qualities.length > 1;
   offer.paper = media.length > 1;
+  offer.borderless = (p.borderless || []).includes(opts.paper);
+  if (!offer.borderless) opts.borderless = false;
+  if (!perSheetChoices.includes(opts.per_sheet)) opts.per_sheet = "1";
+  if (opts.scaling !== "fit" && opts.scaling !== "actual") opts.scaling = "fit";
+
   el.replaceChildren(
     seg("printer", printers.map((x) => [x.name, x.label])),
-    ...(two ? [seg("sides", [["one-sided", "1-sided"], [two, "2-sided"]])] : []),
+    ...(sideChoices.length > 1 ? [seg("sides", sideChoices)] : []),
     ...(colors.includes("color") ? [seg("color", [["color", "color"], ["monochrome", "gray"]])] : []),
     ...(offer.quality ? [seg("quality", qualities.map((q) => [q, words[q] || q]))] : []),
     ...(offer.paper ? [paperSelect(media, words)] : []),
+    ...(offer.borderless ? [borderlessField()] : []),
+    ...(offer.borderless && opts.borderless ? [borderlessHint()] : []),
     copiesField(),
     seg("hold", [[false, "print now"], [true, "hold first"]]),
+    moreOptions(trays, types),
   );
+  wasSides = opts.sides;
+  wasBorderless = opts.borderless;
   // A printer switch or a swap of the row must not lose which fields still
   // hold what a preset gave.
   if (presetCtx.kind === "print") refreshSources();
+}
+
+function borderlessField() {
+  const label = document.createElement("label");
+  label.className = "chk";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = Boolean(opts.borderless);
+  input.dataset.field = "borderless";
+  input.setAttribute("aria-label", "Borderless");
+  label.append(input, " borderless");
+  return label;
+}
+
+function borderlessHint() {
+  const hint = document.createElement("span");
+  hint.className = "hint";
+  hint.id = "borderless-hint";
+  hint.textContent = borderlessNote;
+  return hint;
+}
+
+function moreOptions(trays, types) {
+  const d = document.createElement("details");
+  d.id = "more-opts";
+  d.open = Boolean(opts.more);
+  d.addEventListener("toggle", () => {
+    opts.more = d.open;
+  });
+  const summary = document.createElement("summary");
+  summary.textContent = moreText(trays, types);
+  d.append(summary);
+  if (offer.tray) d.append(choiceSelect("tray", "Tray", trays));
+  if (offer.type) d.append(choiceSelect("type", "Paper type", types));
+  d.append(pagesField(), perSheetSelect(), seg("scaling", [["fit", "fit to page"], ["actual", "actual size"]]));
+  return d;
+}
+
+// moreText names what is set behind "more options", so that nothing unusual is
+// printed unseen while they are closed.
+function moreText(trays, types) {
+  const set = [];
+  const picked = (list, value) => { if (list.length > 1 && value !== list[0].value) set.push(list.find((c) => c.value === value)?.label); };
+  picked(trays, opts.tray);
+  picked(types, opts.type);
+  if (opts.pages.trim()) set.push(`pages ${opts.pages.trim()}`);
+  if (opts.per_sheet !== "1") set.push(`${opts.per_sheet} per sheet`);
+  if (opts.scaling === "actual") set.push("actual size");
+  return ["more options", ...set].join(" · ");
+}
+
+function choiceSelect(field, aria, choices) {
+  const sel = document.createElement("select");
+  sel.dataset.field = field;
+  sel.setAttribute("aria-label", aria);
+  for (const c of choices) {
+    const o = document.createElement("option");
+    o.value = c.value;
+    o.textContent = c.label;
+    sel.append(o);
+  }
+  sel.value = opts[field];
+  return sel;
+}
+
+function pagesField() {
+  const label = document.createElement("label");
+  label.className = "num";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = opts.pages;
+  input.placeholder = "1-3, 5";
+  input.dataset.field = "pages";
+  input.setAttribute("aria-label", "Pages");
+  label.append(input, " pages");
+  return label;
+}
+
+function perSheetSelect() {
+  const sel = document.createElement("select");
+  sel.dataset.field = "per_sheet";
+  sel.setAttribute("aria-label", "Pages per sheet");
+  for (const n of perSheetChoices) {
+    const o = document.createElement("option");
+    o.value = n;
+    o.textContent = n === "1" ? "1 page per sheet" : `${n} pages per sheet`;
+    sel.append(o);
+  }
+  sel.value = opts.per_sheet;
+  return sel;
+}
+
+// refreshMore puts the summary right without drawing the row again, which would
+// take the focus from the field.
+function refreshMore() {
+  const p = currentPrinter();
+  const summary = document.querySelector("#more-opts summary");
+  if (p && summary) summary.textContent = moreText(p.trays || [], p.types || []);
 }
 
 // The paper and copies controls carry data-field, not data-opt: a click on
@@ -110,10 +250,24 @@ function copiesField() {
 
 document.addEventListener("input", (e) => {
   if (e.target.dataset?.field === "copies") opts.copies = e.target.value;
+  if (e.target.dataset?.field === "pages") opts.pages = e.target.value;
 });
 document.addEventListener("change", (e) => {
   const f = e.target.dataset?.field;
-  if (f === "paper") opts.paper = e.target.value;
+  if (f === "paper") {
+    opts.paper = e.target.value;
+    renderOpts();
+    return;
+  }
+  if (f === "borderless") {
+    opts.borderless = e.target.checked;
+    renderOpts();
+    return;
+  }
+  if (["tray", "type", "pages", "per_sheet"].includes(f)) {
+    opts[f] = e.target.value;
+    refreshMore();
+  }
   if (f === "copies") {
     // A count the server would refuse is put right where it stands.
     const n = Math.min(99, Math.max(1, Math.round(Number(e.target.value)) || 1));
@@ -141,17 +295,38 @@ async function printFile(file) {
   }
   // The server reads the form as it arrives, so the file has to come last.
   const form = new FormData();
-  form.append("printer", opts.printer);
-  if (opts.sides) form.append("sides", opts.sides);
-  if (opts.color) form.append("color", opts.color);
-  const copies = Math.round(Number(opts.copies));
-  if (copies >= 1 && copies <= 99) form.append("copies", String(copies));
-  if (offer.quality && opts.quality) form.append("quality", opts.quality);
-  if (offer.paper && opts.paper) form.append("paper", opts.paper);
-  form.append("hold", String(opts.hold));
+  for (const [key, value] of printFields()) form.append(key, value);
   form.append("file", file);
   say(`Sending "${file.name}".`);
-  await send("/print", form);
+  // The pages were picked for this file. Left standing, they would print only
+  // a part of the next one.
+  if (await send("/print", form) && opts.pages) {
+    opts.pages = "";
+    renderOpts();
+  }
+}
+
+// printFields are the print row's choices as the server reads them. A tray, a
+// type, pages, a number per sheet or a size that is the queue's own default is
+// left out, so that the queue decides.
+function printFields() {
+  const fields = [["printer", opts.printer]];
+  const add = (key, value) => { if (value) fields.push([key, value]); };
+  add("sides", opts.sides);
+  add("color", opts.color);
+  const copies = Math.round(Number(opts.copies));
+  if (copies >= 1 && copies <= 99) add("copies", String(copies));
+  if (offer.quality) add("quality", opts.quality);
+  if (offer.paper) add("paper", opts.paper);
+  const p = currentPrinter();
+  if (offer.tray && opts.tray !== p?.trays?.[0]?.value) add("tray", opts.tray);
+  if (offer.type && opts.type !== p?.types?.[0]?.value) add("type", opts.type);
+  if (offer.borderless && opts.borderless) add("borderless", "true");
+  add("pages", opts.pages.trim());
+  if (opts.per_sheet !== "1") add("per_sheet", opts.per_sheet);
+  if (opts.scaling === "actual") add("scaling", "actual");
+  add("hold", String(opts.hold));
+  return fields;
 }
 
 // The printers tab has no print form: its elements are not there.

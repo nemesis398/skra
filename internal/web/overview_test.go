@@ -47,6 +47,14 @@ type fakeCUPS struct {
 	printed  int
 	print    func(printer, name, format string, o cups.JobOptions, doc io.Reader) (int, error)
 
+	// Queue options: what Options answers per queue, an error for every queue,
+	// a hook for tests that change the answer, and how often each queue was
+	// asked.
+	options     map[string]cups.QueueOptions
+	optionsErr  error
+	optionsFn   func(ctx context.Context, printer string) (cups.QueueOptions, error)
+	optionCalls map[string]int
+
 	// Adding printers: what the search finds (and the timeout it was given and
 	// the time its context had left), the drivers by device id and maker, and
 	// the queues Add was asked for.
@@ -81,6 +89,20 @@ func (f *fakeCUPS) Printers(context.Context) ([]cups.Printer, error) {
 	defer f.mu.Unlock()
 	f.calls++
 	return f.printers, f.err
+}
+
+func (f *fakeCUPS) Options(ctx context.Context, printer string) (cups.QueueOptions, error) {
+	f.mu.Lock()
+	if f.optionCalls == nil {
+		f.optionCalls = map[string]int{}
+	}
+	f.optionCalls[printer]++
+	fn, opt, err := f.optionsFn, f.options[printer], f.optionsErr
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, printer)
+	}
+	return opt, err
 }
 
 // callCount is how often CUPS was asked for the printers.

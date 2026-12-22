@@ -662,6 +662,9 @@ func (s *Server) addPrinter(w http.ResponseWriter, r *http.Request) {
 	// Credentials in the address stay out of the log and the answers.
 	var late *cups.SetDefaultError
 	isLate := errors.As(err, &late)
+	if err == nil || isLate {
+		s.invalidateQueueOptions(name)
+	}
 	said := ""
 	if err != nil {
 		said = scrub(err.Error(), addr)

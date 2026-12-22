@@ -59,6 +59,12 @@ var PrintFields = []Field{
 	{Key: "color", Kind: Enum, Allowed: []string{"color", "monochrome"}},
 	{Key: "quality", Kind: Enum, Allowed: []string{"draft", "normal", "high"}},
 	{Key: "paper", Kind: Text},
+	{Key: "tray", Kind: Text},
+	{Key: "type", Kind: Text},
+	{Key: "borderless", Kind: Bool},
+	{Key: "pages", Kind: Text},
+	{Key: "per_sheet", Kind: Int, Min: 1, Max: 16},
+	{Key: "scaling", Kind: Enum, Allowed: []string{"fit", "actual"}},
 	{Key: "copies", Kind: Int, Min: 1, Max: 99},
 	{Key: "hold", Kind: Bool},
 }
