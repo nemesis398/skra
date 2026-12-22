@@ -449,9 +449,6 @@ func TestAddPDFLeavesNothing(t *testing.T) {
 		id := strings.TrimSpace(rec.Body.String())
 		rig.waitDone(t, id)
 		_, tempPath, _, _ := fake.snapshot()
-		if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the upload is still there: %v", err)
-		}
 		sess, err := rig.s.deps.Scans.Get(id)
 		if err != nil {
 			t.Fatal(err)
@@ -460,14 +457,27 @@ func TestAddPDFLeavesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ents, err := os.ReadDir(filepath.Dir(p))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, e := range ents {
-			if strings.HasSuffix(e.Name(), ".tmp") {
-				t.Errorf("a temp file is left in the session: %s", e.Name())
+		// The scan is done a moment before its last write is.
+		left := func() (names []string) {
+			if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
+				names = append(names, "the upload")
 			}
+			ents, err := os.ReadDir(filepath.Dir(p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range ents {
+				if strings.HasSuffix(e.Name(), ".tmp") {
+					names = append(names, e.Name())
+				}
+			}
+			return names
+		}
+		for end := time.Now().Add(3 * time.Second); len(left()) > 0 && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if names := left(); len(names) > 0 {
+			t.Errorf("still in the session: %v", names)
 		}
 	})
 	t.Run("after a refused upload", func(t *testing.T) {
