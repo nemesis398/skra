@@ -1235,12 +1235,12 @@ func TestScanMoreWaitsForTheSave(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	sess := rig.session(t, 2)
 	begun, release := make(chan struct{}), make(chan struct{})
-	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time, words func(scan.Page) ([]scan.Word, error)) ([]string, error) {
 		close(begun)
 		<-release
-		return scan.Save(s, folder, title, format, docs, names, now)
+		return scan.SaveSearchable(s, folder, title, format, docs, names, now, words)
 	}
-	t.Cleanup(func() { saveScanFiles = scan.Save })
+	t.Cleanup(func() { saveScanFiles = scan.SaveSearchable })
 
 	saved := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

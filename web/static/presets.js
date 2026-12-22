@@ -12,7 +12,7 @@
 // that needs another scanner switches to it and waits for its form first, and
 // fills only when the form is there; a newer pick drops an older one.
 const presetSep = "\x1f";
-const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "turn", "destination", "folder", "format", "title", "split_name", "document_type", "correspondent"];
+const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "turn", "destination", "folder", "format", "title", "split_name", "searchable", "document_type", "correspondent"];
 let presetValue = ""; // the pick whose values are in the form; "" for none
 let presetPath = [];
 let presetStamp = "";
@@ -45,6 +45,7 @@ const presetRead = {
   format: () => groupOn("#scan-save", "format"),
   title: () => $("scan-title")?.value ?? null,
   split_name: () => $("scan-split-name")?.value ?? null,
+  searchable: () => ($("scan-searchable") ? String($("scan-searchable").checked) : null),
   document_type: () => {
     const o = paperlessLists() ? $("paperless-type").selectedOptions[0] : null;
     return o ? (o.value ? o.textContent : "") : null;
@@ -63,6 +64,7 @@ const presetDefault = {
   turn: () => groupWas("#scan-form", "turn"),
   format: () => groupWas("#scan-save", "format"),
   split_name: () => "",
+  searchable: () => ($("scan-searchable") ? "false" : null),
   destination: () => (!$("scan-dest") ? null : remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
   folder: () => {
     const f = $("scan-folder");
@@ -125,6 +127,12 @@ const presetWrite = {
     input.value = v;
     return true;
   },
+  searchable: (v) => {
+    const input = $("scan-searchable");
+    if (!input) return false;
+    input.checked = v === "true";
+    return true;
+  },
   document_type: (v) => {
     const select = $("paperless-type");
     if (!select) return false;
@@ -180,6 +188,7 @@ const scanPresets = {
   after: () => {
     showSaveLabel();
     showNewMark();
+    showSearchableRow();
     showScanPath();
   },
 };
@@ -702,7 +711,10 @@ document.addEventListener("click", (e) => {
       setGroup("#scan-form", "blank", pick.dataset.pick === "Duplex" ? "leave-out" : "keep");
     }
     if (pick.closest("#scan-dest")) pickDest(pick.dataset.pick);
-    else if (pick.closest("#scan-save")) showScanPath();
+    else if (pick.closest("#scan-save")) {
+      showSearchableRow();
+      showScanPath();
+    }
     refreshSources();
     return;
   }

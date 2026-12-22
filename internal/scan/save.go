@@ -418,6 +418,14 @@ func Names(folder, title, format string, docs [][]Page, names []string, now time
 //
 // Save only reads the session, and does not discard it.
 func Save(sess *Session, folder, title, format string, docs [][]Page, names []string, now time.Time) (paths []string, err error) {
+	return SaveSearchable(sess, folder, title, format, docs, names, now, nil)
+}
+
+// SaveSearchable is Save with invisible text over the pages of a PDF, so that
+// it can be searched. words gives the words of a page as it is shown, and is
+// asked for every page in turn; an error of it ends the save. It is nil for a
+// save without text.
+func SaveSearchable(sess *Session, folder, title, format string, docs [][]Page, names []string, now time.Time, words func(Page) ([]Word, error)) (paths []string, err error) {
 	ext, perPage, err := formatExt(format)
 	if err != nil {
 		return nil, err
@@ -455,7 +463,7 @@ func Save(sess *Session, folder, title, format string, docs [][]Page, names []st
 	for _, f := range plan {
 		tmp, err := writeTemp(folder, func(w io.Writer) error {
 			if !perPage {
-				return writePDF(sess, docs[f.doc], w)
+				return writePDF(sess, docs[f.doc], w, words)
 			}
 			return writeImage(w, sess, docs[f.doc][f.page], format)
 		})
@@ -492,7 +500,7 @@ func WritePDFOf(sess *Session, w io.Writer) error {
 	if len(pages) == 0 {
 		return errNoPages
 	}
-	return writePDF(sess, pages, w)
+	return writePDF(sess, pages, w, nil)
 }
 
 // SendPDF writes the PDF of sess, as WritePDFOf does, to a file of its own
@@ -526,11 +534,11 @@ func (s *Session) SendPDF() (f *os.File, size int64, err error) {
 
 // writePDF writes the given pages of sess to w as one PDF, opening each page
 // through OpenPage so an edited page goes in as it was rendered.
-func writePDF(sess *Session, pages []Page, w io.Writer) error {
-	return WritePDF(w, pages, func(p Page) (io.ReadCloser, error) {
+func writePDF(sess *Session, pages []Page, w io.Writer, words func(Page) ([]Word, error)) error {
+	return writeSearchablePDF(w, pages, func(p Page) (io.ReadCloser, error) {
 		rc, _, err := sess.OpenPage(p)
 		return rc, err
-	})
+	}, words)
 }
 
 // MakeFolder creates folder and the levels above it that are missing, with

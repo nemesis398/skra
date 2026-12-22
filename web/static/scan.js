@@ -489,6 +489,7 @@ function showSaveRow() {
   showSaveLabel();
   showSplitRows();
   showSplitNote();
+  showSearchableRow();
   const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out} ${job.dataset.docs}` : "";
   if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) {
     scanNote("", "", "save-note");
@@ -510,6 +511,13 @@ function showSplitRows() {
     const el = $(id);
     if (el) el.hidden = scanDest === "paperless" || !many;
   }
+}
+
+// showSearchableRow shows the switch for searchable text only for a PDF into
+// a folder, and only when the page has it (Tesseract is there).
+function showSearchableRow() {
+  const row = $("scan-searchable-row");
+  if (row) row.hidden = scanDest === "paperless" || saveFormat() !== "pdf";
 }
 
 // showSplitNote says what Paperless does with stickers, separator sheets and
@@ -705,6 +713,7 @@ function pickDest(dest, byHand = true) {
   showSaveLabel();
   showSplitRows();
   showSplitNote();
+  showSearchableRow();
   if (dest === "paperless") {
     if (byHand) loadPaperless();
   } else showScanPath();
@@ -933,6 +942,7 @@ async function saveScan(b) {
     const split = $("scan-split-name")?.value ?? "";
     if (split.trim()) form.set("split_name", split);
     if ($("scan-one")?.checked) form.set("one", "true");
+    if (saveFormat() === "pdf" && $("scan-searchable")?.checked) form.set("searchable", "true");
   }
   scanHeld = true;
   showScanButtons();

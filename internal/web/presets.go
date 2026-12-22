@@ -409,6 +409,13 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			}
 			return strconv.Itoa(n), true
 		}
+		if rf.Key == "searchable" {
+			var b bool
+			if json.Unmarshal(rf.Value, &b) != nil {
+				return "", false
+			}
+			return strconv.FormatBool(b), true
+		}
 		var t string
 		if json.Unmarshal(rf.Value, &t) != nil {
 			return "", false
@@ -559,6 +566,17 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			if set || rf.Own {
 				ans.Fields["split_name"] = field(rf, t)
 			}
+		case "searchable":
+			if !set {
+				ans.Fields["searchable"] = field(rf, "")
+				continue
+			}
+			if t == "true" && !s.uprightAvailable() {
+				note("%s", (&helper.Missing{Program: "tesseract"}).Error())
+				ans.Fields["searchable"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["searchable"] = field(rf, t)
 		default: // format, document_type, correspondent
 			ans.Fields[rf.Key] = field(rf, t)
 		}
@@ -745,6 +763,18 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 				return nil, refuse(http.StatusBadRequest, err.Error())
 			}
 			out["split_name"] = jsonText(v)
+		}
+	}
+	if f.Has("searchable") && !all || all && dest == "folder" {
+		switch v := f.Get("searchable"); v {
+		case "":
+			if !all {
+				out["searchable"] = json.RawMessage("null")
+			}
+		case "true", "false":
+			out["searchable"] = json.RawMessage(v)
+		default:
+			return bad("Searchable text is on or off.")
 		}
 	}
 	for _, key := range []string{"document_type", "correspondent"} {

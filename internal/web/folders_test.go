@@ -42,11 +42,11 @@ func TestSaveIntoAPickedFolder(t *testing.T) {
 	scans := filepath.Join(home, "Scans")
 
 	var asked string
-	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time, words func(scan.Page) ([]scan.Word, error)) ([]string, error) {
 		asked = folder
-		return scan.Save(s, folder, title, format, docs, names, now)
+		return scan.SaveSearchable(s, folder, title, format, docs, names, now, words)
 	}
-	t.Cleanup(func() { saveScanFiles = scan.Save })
+	t.Cleanup(func() { saveScanFiles = scan.SaveSearchable })
 
 	sess := rig.session(t, 2)
 	q := url.Values{"title": {"X"}, "format": {"pdf"}, "path": {"~/Documents/Tax"}}
@@ -362,16 +362,16 @@ func TestSaveStaysInTheConfiguredFolder(t *testing.T) {
 	if err := os.Symlink(was, link); err != nil {
 		t.Fatal(err)
 	}
-	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time, words func(scan.Page) ([]scan.Word, error)) ([]string, error) {
 		if err := os.Remove(link); err != nil {
 			t.Error(err)
 		}
 		if err := os.Symlink(other, link); err != nil {
 			t.Error(err)
 		}
-		return scan.Save(s, folder, title, format, docs, names, now)
+		return scan.SaveSearchable(s, folder, title, format, docs, names, now, words)
 	}
-	t.Cleanup(func() { saveScanFiles = scan.Save })
+	t.Cleanup(func() { saveScanFiles = scan.SaveSearchable })
 	sess := rig.session(t, 2)
 	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"jpeg"}, "path": {"~/Scans"}})
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "in ~/Scans.") {
@@ -390,13 +390,13 @@ func TestFailedSaveLeavesNoFolder(t *testing.T) {
 	rig, home, picked := rootRig(t)
 	deep := filepath.Join(home, "New", "Scans")
 	own(rig.s).folders = []config.Folder{{Name: "Scans", Path: deep}}
-	saveScanFiles = func(_ *scan.Session, folder, _, _ string, _ [][]scan.Page, _ []string, _ time.Time) ([]string, error) {
+	saveScanFiles = func(_ *scan.Session, folder, _, _ string, _ [][]scan.Page, _ []string, _ time.Time, _ func(scan.Page) ([]scan.Word, error)) ([]string, error) {
 		if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
 			t.Errorf("the save got %q: %v, %v; want a folder that is there", folder, fi, err)
 		}
 		return nil, fmt.Errorf("scan: write %s/x.tmp: disk full", folder)
 	}
-	t.Cleanup(func() { saveScanFiles = scan.Save })
+	t.Cleanup(func() { saveScanFiles = scan.SaveSearchable })
 	for _, dir := range []string{deep, picked} {
 		sess := rig.session(t, 1)
 		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "path": {dir}})
@@ -415,7 +415,7 @@ func TestFailedSaveLeavesNoFolder(t *testing.T) {
 	}
 
 	// The save that works makes them, and they stay.
-	saveScanFiles = scan.Save
+	saveScanFiles = scan.SaveSearchable
 	sess := rig.session(t, 1)
 	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}}); rec.Code != 200 {
 		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
