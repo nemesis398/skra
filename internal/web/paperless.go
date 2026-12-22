@@ -227,7 +227,7 @@ func sendDetail(title string, n int, id string) string {
 
 // sendQuestions is everything a person should know before sess goes to
 // Paperless, which sure=yes answers: what its codes say, and that pages have
-// blacked out areas, as Paperless keeps the full text of its papers.
+// blacked out areas, as what is under them is lost to the archive.
 func (s *Server) sendQuestions(d *desk, sess *scan.Session) []string {
 	var qs []string
 	for _, n := range d.codeNeeds(sess) {
@@ -245,7 +245,7 @@ func (s *Server) sendQuestions(d *desk, sess *scan.Session) []string {
 			has = " have"
 		}
 		where := pageList(black)
-		qs = append(qs, "P"+where[1:]+has+" blacked out areas. Paperless keeps the full text of its papers.")
+		qs = append(qs, "P"+where[1:]+has+" blacked out areas. What is under them will be missing in Paperless.")
 	}
 	return qs
 }

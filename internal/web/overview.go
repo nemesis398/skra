@@ -140,6 +140,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 		data.V.Scan = s.scanPage(d)
 	}
 	data.V.PresetsOn = d.presets != ""
+	s.fillASN(r.Context(), s.person(r).Name, d, &data.V)
 	if err := s.tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "Could not render the page.", http.StatusInternalServerError)
 		return
@@ -221,6 +222,10 @@ type view struct {
 	// PresetsOn says the config has a presets file; the Settings tab shows
 	// its tree only then.
 	PresetsOn bool
+	// ASN is the Settings tab's label section, nil without asn_range.
+	ASN *asnView
+	// ASNNote says labels are made on another skrá.
+	ASNNote bool
 }
 
 // moveTarget is a queue the move dialog offers.
@@ -278,7 +283,7 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	if o.Words == nil {
 		o.Words = make(map[string]string)
 	}
-	o.Media = slices.Clone(p.MediaSupported)
+	o.Media = slices.DeleteFunc(slices.Clone(p.MediaSupported), sizeLimit)
 	for _, m := range o.Media {
 		o.Words[m] = words("paper", m)
 	}
@@ -289,6 +294,13 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	}
 	o.Media = slices.Insert(o.Media, 0, "")
 	o.Words[""] = "printer's default"
+}
+
+// sizeLimit says that a paper of media-supported is no paper: a queue that
+// takes any size lists its smallest and its largest as custom_min_ and
+// custom_max_.
+func sizeLimit(media string) bool {
+	return strings.HasPrefix(media, "custom_min_") || strings.HasPrefix(media, "custom_max_")
 }
 
 // printQueueOptions fills the PPD choices of an optPrinter.

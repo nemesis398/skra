@@ -67,6 +67,7 @@ var _ ScannerClient = (*escl.Client)(nil)
 // can stand in the fake Paperless or a client of their own.
 type Paperless interface {
 	ByASN(ctx context.Context, asn int) (paperless.Document, bool, error)
+	HighestASN(ctx context.Context, from, to int) (int, error)
 	Account(ctx context.Context) (string, error)
 	DocumentTypes(ctx context.Context) ([]paperless.Item, error)
 	Correspondents(ctx context.Context) ([]paperless.Item, error)
