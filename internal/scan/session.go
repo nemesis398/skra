@@ -101,16 +101,23 @@ type Page struct {
 	Turn             string  `json:",omitempty"` // how the scan asked to turn the page: upright, or a3-90, a3-180 or a3-270
 	Turned           bool    `json:",omitempty"` // the turn was looked at, whether it turned the page or not
 
-	ASN        int    `json:",omitempty"`     // archive serial number of a code on the page
-	CodeBroken bool   `json:",omitempty"`     // a code was seen but could not be read
-	Separator  bool   `json:",omitempty"`     // the page is a separator sheet
-	CodesRead  bool   `json:",omitempty"`     // the codes have been read
-	Mark       string `json:"mark,omitempty"` // what a person set: "" or "start" or "join"
+	ASN        int  `json:",omitempty"` // archive serial number of a code on the page
+	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
+	Separator  bool `json:",omitempty"` // the page is a separator sheet
+	CodesRead  bool `json:",omitempty"` // the codes have been read
+	// KeepSeparator says a person keeps the separator sheet as an ordinary
+	// page. It outlives an edit, after which the codes are read again.
+	KeepSeparator bool   `json:",omitempty"`
+	Mark          string `json:"mark,omitempty"` // what a person set: "" or "start" or "join"
 
 	// Sheet is the state of finding the edge of an automatic-size scan:
 	// "" nothing to do, "want" to look, "found" cropped, "unsure" left whole.
 	Sheet string `json:",omitempty"`
 }
+
+// Splits reports whether the page is a separator sheet that splits the scan:
+// not one left out by hand, nor one kept as an ordinary page.
+func (p Page) Splits() bool { return p.Separator && !p.KeepSeparator && !p.Skip }
 
 // SendState says how far a send to Paperless has come.
 type SendState string
@@ -447,10 +454,27 @@ func (s *Session) OutPages() []Page {
 	return out
 }
 
+// SavedPages returns a copy of the pages a save writes: those that go out
+// without the separator sheets. A scan of nothing else is saved as it is.
+func (s *Session) SavedPages() []Page {
+	out := s.OutPages()
+	saved := make([]Page, 0, len(out))
+	for _, p := range out {
+		if !p.Splits() {
+			saved = append(saved, p)
+		}
+	}
+	if len(saved) == 0 {
+		return out
+	}
+	return saved
+}
+
 // Documents returns the pages that go out, in the documents they make. A
 // skipped page and a separator sheet are in no document. A document begins
 // at a page marked start, at a page holding an ASN, or right after a
 // separator sheet, which a skipped blank page in between does not swallow.
+// A separator sheet that is skipped or kept as a page splits nothing.
 // The first page always begins one, and join changes nothing there.
 func (s *Session) Documents() [][]Page {
 	s.mu.Lock()
@@ -459,15 +483,15 @@ func (s *Session) Documents() [][]Page {
 	var cur []Page
 	afterSep := false
 	for _, p := range s.Pages {
-		if p.Separator {
+		if p.Skip {
+			continue
+		}
+		if p.Splits() {
 			if len(cur) > 0 {
 				docs = append(docs, cur)
 				cur = nil
 			}
 			afterSep = true
-			continue
-		}
-		if p.Skip {
 			continue
 		}
 		first := len(docs) == 0 && len(cur) == 0

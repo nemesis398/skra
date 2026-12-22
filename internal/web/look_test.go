@@ -339,6 +339,7 @@ func TestSendAsksOnce(t *testing.T) {
 		t.Fatalf("the first send uploaded a document: %d documents", len(docs))
 	}
 	form.Set("sure", "yes")
+	form.Set("sure_key", rec.Header().Get("X-Skra-Question"))
 	rec = rig.send(sess.ID, form)
 	if rec.Code != 200 {
 		t.Fatalf("send with sure=yes: %d %q", rec.Code, rec.Body.String())

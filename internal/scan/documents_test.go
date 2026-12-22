@@ -82,6 +82,24 @@ func TestDocuments(t *testing.T) {
 			t.Errorf("Documents = %v, want %v", got, want)
 		}
 	})
+	t.Run("a separator left out by hand", func(t *testing.T) {
+		s := newDocs(t, 4)
+		setPageDoc(t, s, 2, func(p *Page) { p.Separator = true; p.Skip = true })
+		got := docFiles(s.Documents())
+		want := [][]string{{"001.jpg", "003.jpg", "004.jpg"}}
+		if !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("Documents = %v, want %v", got, want)
+		}
+	})
+	t.Run("a separator kept by hand", func(t *testing.T) {
+		s := newDocs(t, 3)
+		setPageDoc(t, s, 2, func(p *Page) { p.Separator = true; p.KeepSeparator = true })
+		got := docFiles(s.Documents())
+		want := [][]string{{"001.jpg", "002.jpg", "003.jpg"}}
+		if !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("Documents = %v, want %v", got, want)
+		}
+	})
 	t.Run("a mark on page 1", func(t *testing.T) {
 		s := newDocs(t, 2)
 		setPageDoc(t, s, 1, func(p *Page) { p.Mark = "join" })
@@ -115,6 +133,29 @@ func TestDocuments(t *testing.T) {
 			t.Errorf("start by hand: Documents = %v, want %v", got, want)
 		}
 	})
+}
+
+// The pages a save writes are those that go out without the separator sheets,
+// but a scan of nothing else is written whole.
+func TestSavedPages(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 4)
+	setPageDoc(t, s, 2, func(p *Page) { p.Separator = true })
+	setPageDoc(t, s, 3, func(p *Page) { p.Skip = true })
+	check := func(want ...string) {
+		t.Helper()
+		if got := docFiles([][]Page{s.SavedPages()})[0]; !slices.Equal(got, want) {
+			t.Errorf("SavedPages = %v, want %v", got, want)
+		}
+	}
+	check("001.jpg", "004.jpg")
+	setPageDoc(t, s, 2, func(p *Page) { p.KeepSeparator = true })
+	check("001.jpg", "002.jpg", "004.jpg")
+	setPageDoc(t, s, 2, func(p *Page) { p.KeepSeparator = false })
+	setPageDoc(t, s, 1, func(p *Page) { p.Skip = true })
+	setPageDoc(t, s, 4, func(p *Page) { p.Separator = true })
+	check("002.jpg", "004.jpg")
 }
 
 func TestSplitNames(t *testing.T) {
