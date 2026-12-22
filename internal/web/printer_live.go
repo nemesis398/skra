@@ -136,5 +136,6 @@ func (s *Server) liveNow() map[string]printer.Live {
 
 func sameLive(a, b printer.Live) bool {
 	return a.Reachable == b.Reachable && a.Message == b.Message &&
-		slices.Equal(a.Reasons, b.Reasons) && slices.Equal(a.Markers, b.Markers)
+		slices.Equal(a.Reasons, b.Reasons) && slices.Equal(a.Markers, b.Markers) &&
+		slices.Equal(a.Trays, b.Trays)
 }

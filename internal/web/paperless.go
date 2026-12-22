@@ -225,12 +225,27 @@ func sendDetail(title string, n int, id string) string {
 	return title + " · " + plural(n, "page", "pages") + " · scan " + id
 }
 
-// sendQuestions is every question a send asks before it goes out, answered
-// by sure=yes. Each is a need text.
+// sendQuestions is everything a person should know before sess goes to
+// Paperless, which sure=yes answers: what its codes say, and that pages have
+// blacked out areas, as Paperless keeps the full text of its papers.
 func (s *Server) sendQuestions(d *desk, sess *scan.Session) []string {
 	var qs []string
 	for _, n := range d.codeNeeds(sess) {
 		qs = append(qs, n.Text)
+	}
+	var black []int
+	for i, p := range sess.PageList() {
+		if !p.Skip && len(p.Boxes) > 0 {
+			black = append(black, i+1)
+		}
+	}
+	if len(black) > 0 {
+		has := " has"
+		if len(black) > 1 {
+			has = " have"
+		}
+		where := pageList(black)
+		qs = append(qs, "P"+where[1:]+has+" blacked out areas. Paperless keeps the full text of its papers.")
 	}
 	return qs
 }
@@ -272,7 +287,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	if r.PostFormValue("sure") != "yes" {
 		if qs := s.sendQuestions(d, sess); len(qs) > 0 {
 			w.Header().Set("X-Skra-Question", "1")
-			scanReply(w, http.StatusConflict, strings.Join(qs, " "), "need")
+			scanReply(w, http.StatusConflict, strings.Join(qs, " ")+" Send it anyway?", "need")
 			return
 		}
 	}
