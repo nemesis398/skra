@@ -15,6 +15,8 @@ let cropRect = null;
 let selectedBox = -1;
 let drag = null;
 let angleBusy = false;
+let boxBusy = false; // a box is on its way to the server or from it
+let toolView = ""; // how the page lay when the tool opened: its file, turn, mirror, angle and crop
 
 const CROP_HANDLES = [
   ["nw", "Move the top left corner"],
@@ -36,12 +38,19 @@ function editPageNow() {
   if (!img) return null;
   const src = img.getAttribute("src") || "";
   const params = new URL(src, location.href).searchParams;
-  return { id: job.dataset.session, n: viewerAt, file: params.get("f") ?? "", thumb: src };
+  return { id: job.dataset.session, n: viewerAt, file: params.get("f") ?? "", view: img.dataset.view ?? "", thumb: src };
 }
 
 function editStamp(page) {
-  return `${page.id}:${page.n}:${page.thumb}`;
+  return `${page.id}:${page.n}:${page.view}:${page.thumb}`;
 }
+
+const viewStamp = (page) => `${page.id}:${page.file}:${page.view}`;
+
+// pictureStands says whether the viewer shows the page as it is now. While the
+// next picture is drawn the last one is still seen, and what is dragged over
+// that would land beside its text.
+const pictureStands = () => !$("viewer-page")?.classList.contains("loading");
 
 // rawEditURL is the straightened, uncropped picture with the boxes painted
 // in, which the crop tool draws on.
@@ -70,6 +79,9 @@ function showToolButtons() {
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", String(on));
     b.disabled = scanRunning || scanHeld;
+  }
+  for (const b of tools.querySelectorAll('[data-edit="edge"]')) {
+    b.disabled = scanRunning || scanHeld || active;
   }
   const cropOpen = viewerTool === "crop";
   for (const b of tools.querySelectorAll('[data-edit="apply"], [data-edit="cancel"], [data-edit="whole"]')) {
@@ -105,10 +117,12 @@ async function refreshEdits(force = false) {
       return false;
     }
     const data = JSON.parse(text);
+    if (String(data.keys ?? "") !== String(editData.keys ?? "")) selectedBox = -1; // the numbers moved
     editData = {
       straighten: Number(data.straighten) || 0,
       crop: data.crop && typeof data.crop === "object" ? data.crop : null,
       boxes: Array.isArray(data.boxes) ? data.boxes : [],
+      keys: Array.isArray(data.keys) ? data.keys : [],
     };
     editLoadedFor = stamp;
     const angle = $("viewer-angle");
@@ -356,7 +370,7 @@ function drawOverlay() {
 
 function beginDrag(e, kind, handle, el) {
   const pageEl = $("viewer-page");
-  if (!pageEl) return;
+  if (!pageEl || !pictureStands()) return;
   const p = pointIn(e, pageEl.getBoundingClientRect());
   drag = {
     kind,
@@ -426,7 +440,7 @@ function onPointerUp(e) {
   stopDrag();
   if (d.kind !== "black") return;
   if (d.temp) d.temp.remove();
-  if (d.rect && d.rect.w >= 0.005 && d.rect.h >= 0.005) addBlackBox(d.rect);
+  if (d.rect && d.rect.w >= 0.005 && d.rect.h >= 0.005) sendBox(fractions(d.rect));
 }
 
 function onPointerCancel(e) {
@@ -439,6 +453,7 @@ function onPointerCancel(e) {
 function startBlackDrag(e) {
   if (e.pointerType === "mouse" && e.button !== 0) return;
   e.preventDefault();
+  if (boxBusy || !pictureStands()) return;
   selectedBox = -1;
   paintSelection();
   const o = editOverlay();
@@ -471,6 +486,7 @@ async function startCrop() {
   if (!page) return;
   if (viewerTool) endEditTool();
   viewerTool = "crop";
+  toolView = viewStamp(page);
   viewerSrcOverride = rawEditURL(page);
   cropRect = null;
   selectedBox = -1;
@@ -496,6 +512,7 @@ async function startBlack() {
   if (!page) return;
   if (viewerTool) endEditTool();
   viewerTool = "black";
+  toolView = viewStamp(page);
   viewerSrcOverride = null;
   selectedBox = -1;
   editData = { straighten: editData.straighten, crop: null, boxes: [] };
@@ -519,7 +536,7 @@ async function applyCrop(whole = false) {
   if (!whole && !cropRect) return;
   const page = editPageNow();
   if (!page) return;
-  const fields = new URLSearchParams({ file: page.file, ...(whole ? { whole: "true" } : fractions(cropRect)) });
+  const fields = new URLSearchParams({ file: page.file, view: page.view, ...(whole ? { whole: "true" } : fractions(cropRect)) });
   const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/crop`, fields);
   if (!ok) return;
   endEditTool();
@@ -527,28 +544,51 @@ async function applyCrop(whole = false) {
   drawViewer();
 }
 
-async function addBlackBox(r) {
+// findEdge asks the server to find the edge of the sheet on the shown page
+// and refreshes the page's edits when it answers.
+async function findEdge() {
   const page = editPageNow();
   if (!page) return;
-  const fields = new URLSearchParams({ file: page.file, ...fractions(r) });
-  const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/black`, fields);
-  if (!ok) return;
-  selectedBox = -1;
-  showToolButtons();
-  await refreshEdits(true);
-  drawOverlay();
+  if (viewerTool) endEditTool();
+  const fields = new URLSearchParams({ file: page.file });
+  try {
+    const res = await post(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/edge`, fields);
+    const text = (await res.text()).trim();
+    const cls = res.headers.get("X-Skra-Class") ?? (res.ok ? "" : "bad");
+    if (!res.ok) {
+      showEditNote(text || `skrá answered ${res.status}.`, cls);
+      return;
+    }
+    if (cls) showEditNote(text, cls);
+    else {
+      showEditNote("");
+      if (text) say(text, false);
+    }
+    await refreshEdits(true);
+    drawViewer();
+  } catch (err) {
+    showEditNote("Could not reach skrá. Is it still running?", "bad");
+  }
 }
 
-async function removeBox(i) {
+// sendBox posts a new box, or one to remove. Only one is on its way at a time,
+// and nothing stays selected meanwhile, so a second press removes no second box.
+async function sendBox(fields) {
   const page = editPageNow();
-  if (!page) return;
-  const fields = new URLSearchParams({ file: page.file, remove: String(i) });
-  const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/black`, fields);
-  if (!ok) return;
+  if (!page || boxBusy) return;
+  boxBusy = true;
   selectedBox = -1;
-  showToolButtons();
-  await refreshEdits(true);
-  drawOverlay();
+  paintSelection();
+  const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/black`,
+    new URLSearchParams({ file: page.file, view: page.view, ...fields }));
+  if (ok) await refreshEdits(true);
+  boxBusy = false;
+  if (viewerTool === "black") drawOverlay();
+}
+
+function removeBox(i) {
+  const key = editData.keys?.[i];
+  if (key) sendBox({ remove: key });
 }
 
 async function sendAngle(value) {
@@ -601,6 +641,14 @@ function syncEditOverlay() {
   if (!viewerAt) return;
   const page = editPageNow();
   if (!page) return;
+  if (viewerTool && viewStamp(page) !== toolView) {
+    // Another page, or this one turned or cropped, here or in another tab: the
+    // frame and the selection belong to what was there before.
+    endEditTool();
+    showEditNote("The page has changed, so the tool was closed.");
+    drawViewer();
+    return;
+  }
   if (editStamp(page) !== editLoadedFor) refreshEdits();
   if (!viewerTool) {
     const o = editOverlay();
@@ -629,7 +677,8 @@ if ($("viewer-tools")) {
         endEditTool();
         drawViewer();
       } else startBlack();
-    } else if (act === "apply") applyCrop();
+    } else if (act === "edge") findEdge();
+    else if (act === "apply") applyCrop();
     else if (act === "whole") applyCrop(true);
     else if (act === "unblack") removeBox(selectedBox);
     else if (act === "cancel") {

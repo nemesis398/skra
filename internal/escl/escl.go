@@ -170,6 +170,18 @@ type Caps struct {
 	Formats     []string
 	MaxWidth    int
 	MaxHeight   int
+
+	sourceMax map[string][2]int
+}
+
+// MaxArea returns the largest width and height, in three-hundredths of an
+// inch, that source takes. A source the scanner did not name, or one whose
+// bounds it did not give, gets MaxWidth and MaxHeight.
+func (c Caps) MaxArea(source string) (width, height int) {
+	if m, ok := c.sourceMax[source]; ok {
+		return m[0], m[1]
+	}
+	return c.MaxWidth, c.MaxHeight
 }
 
 // Source is where a scan can take its paper from: "Platen" (the glass) or
@@ -216,20 +228,29 @@ func (c *Client) Capabilities(ctx context.Context) (Caps, error) {
 	if err := c.get(ctx, "ScannerCapabilities", &doc); err != nil {
 		return Caps{}, err
 	}
-	caps := Caps{Model: strings.TrimSpace(doc.Model)}
+	caps := Caps{Model: strings.TrimSpace(doc.Model), sourceMax: map[string][2]int{}}
 	var all []*inputCaps
+	addSource := func(name string, list ...*inputCaps) {
+		w, h := 0, 0
+		for _, ic := range list {
+			if ic == nil {
+				continue
+			}
+			all = append(all, ic)
+			w, h = max(w, ic.MaxWidth), max(h, ic.MaxHeight)
+		}
+		if w > 0 || h > 0 {
+			caps.sourceMax[name] = [2]int{w, h}
+		}
+	}
 	if doc.Platen != nil && doc.Platen.Caps != nil {
 		caps.Sources = append(caps.Sources, Source{Name: "Platen"})
-		all = append(all, doc.Platen.Caps)
+		addSource("Platen", doc.Platen.Caps)
 	}
 	if a := doc.Adf; a != nil && (a.Simplex != nil || a.Duplex != nil) {
 		duplex := a.Duplex != nil || slices.ContainsFunc(a.Options, func(o string) bool { return strings.TrimSpace(o) == "Duplex" })
 		caps.Sources = append(caps.Sources, Source{Name: "Feeder", Duplex: duplex})
-		for _, ic := range []*inputCaps{a.Simplex, a.Duplex} {
-			if ic != nil {
-				all = append(all, ic)
-			}
-		}
+		addSource("Feeder", a.Simplex, a.Duplex)
 	}
 	addUnique := func(list []string, v string) []string {
 		if v = strings.TrimSpace(v); v != "" && !slices.Contains(list, v) {

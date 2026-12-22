@@ -618,7 +618,7 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 	}
 	if all || f.Has("size") {
 		if !slices.ContainsFunc(scanSizes, func(p paperSize) bool { return p.Name == f.Get("size") }) {
-			return bad("Pick A4, Letter or A3.")
+			return bad("Pick automatic, A4, Letter or A3.")
 		}
 		out["size"] = jsonText(f.Get("size"))
 	}

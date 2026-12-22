@@ -32,6 +32,11 @@ const (
 	// codesDPI is the resolution a page is read for codes at. A scan with
 	// more is read from a smaller copy.
 	codesDPI = 250
+
+	// The states of finding the edge of an automatically sized page.
+	sheetWant   = "want"
+	sheetFound  = "found"
+	sheetUnsure = "unsure"
 )
 
 // asnLookup is the answer of Paperless for one archive serial number, kept
@@ -57,13 +62,72 @@ type pageLook struct {
 }
 
 // pageLooks is the list of work every page gets, one page of a scan at a
-// time. Later steps hang their own work here.
+// time. Later steps hang their own work here. The edge is found first, so
+// that the codes are read from the finished picture.
 var pageLooks = []pageLook{
+	{needsEdge, lookEdge},
 	{needsCodes, lookCodes},
 	{needsASNLookup, lookASN},
 }
 
-func needsCodes(_ *desk, _ string, p scan.Page) bool { return !p.CodesRead }
+func needsEdge(_ *desk, _ string, p scan.Page) bool { return p.Sheet == sheetWant }
+
+func needsCodes(d *desk, _ string, p scan.Page) bool {
+	return d.s.deps.Helpers != nil && !d.codesOff.Load() && !p.CodesRead
+}
+
+// lookEdge finds the edge of an automatic-size page and stores the crop and
+// angle, or marks the page as left whole when it is not sure.
+func lookEdge(_ context.Context, d *desk, sess *scan.Session, p scan.Page) error {
+	img, err := rawPageImage(sess, p)
+	if err != nil {
+		return err
+	}
+	straighten, crop, sure := scan.FindSheet(img)
+	return setPageFields(sess, p.File, func(q *scan.Page) {
+		if q.Sheet != sheetWant {
+			return
+		}
+		if q.EditKey() != p.EditKey() {
+			// The page was edited while its edge was looked for; keep that.
+			q.Sheet = sheetFound
+			return
+		}
+		applyEdge(q, straighten, crop, sure)
+	})
+}
+
+// rawPageImage returns the scanned picture of p without its edits, as the
+// reader of the edge sees the lid around the sheet.
+func rawPageImage(sess *scan.Session, p scan.Page) (image.Image, error) {
+	p.MirrorX, p.MirrorY = false, false
+	p.Straighten, p.Crop, p.Boxes = 0, nil, nil
+	rc, _, err := sess.OpenPage(p)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return jpeg.Decode(bufio.NewReader(rc))
+}
+
+// applyEdge stores what finding the sheet edge said about the page. When it
+// is not sure the page is left whole.
+func applyEdge(q *scan.Page, straighten float64, crop scan.Rect, sure bool) {
+	if sure {
+		c := crop
+		q.Straighten = straighten
+		q.Crop = &c
+		q.Sheet = sheetFound
+		return
+	}
+	q.Sheet = sheetUnsure
+}
+
+// edgeUnsureText is what the page says when the edge of the sheet could not
+// be told from the lid on the pages ns.
+func edgeUnsureText(ns ...int) string {
+	return fmt.Sprintf("P%s: skrá could not find the edge of the sheet and left the page as it was. A dark sheet behind it helps.", pageList(ns)[1:])
+}
 
 func needsASNLookup(d *desk, id string, p scan.Page) bool {
 	return p.CodesRead && p.ASN > 0 && d.paperless != nil && !d.asnAsked(id, p.ASN)
@@ -79,10 +143,23 @@ func (d *desk) pageNeedsLook(id string, p scan.Page) bool {
 	return false
 }
 
+// sessionNeedsLook reports whether any page of sess waits for a look.
+func (d *desk) sessionNeedsLook(sess *scan.Session) bool {
+	for _, p := range sess.PageList() {
+		if d.pageNeedsLook(sess.ID, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // lookAt starts the background reader of sess unless one runs already, and
 // returns at once. It holds the desk it was started with, never a global.
 func (d *desk) lookAt(sess *scan.Session) {
-	if d.s == nil || d.s.deps.Helpers == nil {
+	if d.s == nil {
+		return
+	}
+	if !d.sessionNeedsLook(sess) {
 		return
 	}
 	d.scanMu.Lock()
@@ -105,8 +182,12 @@ func (d *desk) lookAt(sess *scan.Session) {
 
 // lookLoop runs the looks on one page of sess at a time, outside the scan
 // job's loop, until no page waits for one.
+//
+// A page that cannot be looked at is passed over, so that the ones after it
+// still are; the next start of the reader tries it again.
 func (d *desk) lookLoop(sess *scan.Session) {
 	ctx := d.s.waitCtx
+	passed := map[string]bool{} // by file
 	for {
 		if ctx.Err() != nil {
 			d.stopLook(sess)
@@ -115,26 +196,33 @@ func (d *desk) lookLoop(sess *scan.Session) {
 		pages := sess.PageList()
 		idx := -1
 		for i, p := range pages {
-			if d.pageNeedsLook(sess.ID, p) {
+			if !passed[p.File] && d.pageNeedsLook(sess.ID, p) {
 				idx = i
 				break
 			}
 		}
 		if idx < 0 {
-			if d.finishLook(sess) {
+			if d.finishLook(sess, passed) {
 				return
 			}
 			continue
 		}
 		if err := d.lookPage(ctx, sess, pages[idx]); err != nil {
 			var missing *helper.Missing
-			if errors.As(err, &missing) || errors.Is(err, scan.ErrGone) || errors.Is(err, scan.ErrSending) || ctx.Err() != nil {
+			if errors.As(err, &missing) {
+				// The reader is not installed. Skip reading codes for now so
+				// the edges of later pages are still found.
+				d.codesOff.Store(true)
+				d.refresh()
+				continue
+			}
+			if errors.Is(err, scan.ErrGone) || errors.Is(err, scan.ErrSending) || ctx.Err() != nil {
 				d.stopLook(sess)
 				return
 			}
 			log.Printf("skra: looking at scan %s page %d: %v", sess.ID, idx+1, err)
-			d.stopLook(sess)
-			return
+			passed[pages[idx].File] = true
+			continue
 		}
 		d.refresh()
 	}
@@ -150,10 +238,10 @@ func (d *desk) lookPage(ctx context.Context, sess *scan.Session, p scan.Page) er
 	return nil
 }
 
-// finishLook ends the reader when no page of sess waits for it, and says
-// whether it ended. It checks under the lock, so a page that arrives as it
+// finishLook ends the reader when no page of sess waits for it but those it
+// passed over, and says whether it ended. It checks under the lock, so a page that arrives as it
 // decides starts the reader again.
-func (d *desk) finishLook(sess *scan.Session) bool {
+func (d *desk) finishLook(sess *scan.Session, passed map[string]bool) bool {
 	d.scanMu.Lock()
 	defer d.scanMu.Unlock()
 	j := d.scanJobs[sess.ID]
@@ -161,7 +249,7 @@ func (d *desk) finishLook(sess *scan.Session) bool {
 		return true
 	}
 	for _, p := range sess.PageList() {
-		if d.pageNeedsLook(sess.ID, p) {
+		if !passed[p.File] && d.pageNeedsLook(sess.ID, p) {
 			return false
 		}
 	}
@@ -194,7 +282,7 @@ func (d *desk) stopLook(sess *scan.Session) {
 // a send knows what it must ask. It starts the work when a scan kept from
 // before has not been looked at yet. It reports false when ctx ends first.
 func (d *desk) waitLook(ctx context.Context, sess *scan.Session) bool {
-	if d.s == nil || d.s.deps.Helpers == nil {
+	if d.s == nil {
 		return true
 	}
 	d.forgetFailedASNs(sess.ID)
@@ -487,6 +575,26 @@ func (d *desk) setASNAnswer(id string, asn int, a asnLookup) {
 		d.asn[id] = m
 	}
 	m[asn] = a
+}
+
+// edgeNeeds is one line about the pages of sess whose edge could not be found.
+// It is a line of the strip, not a question of the send.
+func (d *desk) edgeNeeds(sess *scan.Session) []needView {
+	var unsure []int
+	for i, p := range sess.PageList() {
+		if !p.Skip && p.Sheet == sheetUnsure {
+			unsure = append(unsure, i+1)
+		}
+	}
+	if len(unsure) == 0 {
+		return nil
+	}
+	return []needView{{Text: edgeUnsureText(unsure...)}}
+}
+
+// scanNeeds is every line the strip shows about the pages of sess.
+func (d *desk) scanNeeds(sess *scan.Session) []needView {
+	return append(d.codeNeeds(sess), d.edgeNeeds(sess)...)
 }
 
 // codeNeeds lists what the codes of sess say about a send: an ASN Paperless

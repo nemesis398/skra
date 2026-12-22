@@ -201,7 +201,7 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .strip .pgbar button { color:var(--o1); padding:2px 8px; }
 .strip .pgbar button:hover { background:var(--s0); color:var(--text); }
 .strip .pgbar button:disabled { color:var(--o0); cursor:default; background:none; }
-.strip .pg .pgasn { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
+.strip .pg .pgasn, .strip .pg .pgsize { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
 .scanmsg a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
 .scanmsg a:hover { text-decoration-color:var(--accent); }
 .strip .more { aspect-ratio:210 / 297; background:var(--s0); color:var(--sub0); }
@@ -217,6 +217,7 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .varea { flex:1; min-height:0; overflow:auto; display:flex; padding:14px; }
 .vpage { position:relative; flex:none; margin:auto; cursor:zoom-in; }
 .vpage.big { cursor:zoom-out; }
+.th img, .vpage img { image-orientation:none; } /* the server reads the picture without its orientation tag */
 .vpage img { position:absolute; left:50%; top:50%; transform:translate(-50%, -50%); }
 .vpage img.turn90 { transform:translate(-50%, -50%) rotate(90deg); }
 .vpage img.turn180 { transform:translate(-50%, -50%) rotate(180deg); }

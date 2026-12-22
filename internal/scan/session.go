@@ -95,6 +95,10 @@ type Page struct {
 	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
 	Separator  bool `json:",omitempty"` // the page is a separator sheet
 	CodesRead  bool `json:",omitempty"` // the codes have been read
+
+	// Sheet is the state of finding the edge of an automatic-size scan:
+	// "" nothing to do, "want" to look, "found" cropped, "unsure" left whole.
+	Sheet string `json:",omitempty"`
 }
 
 // SendState says how far a send to Paperless has come.
@@ -740,6 +744,16 @@ func (s *Session) CancelSend() error {
 // cap leaves no file behind. The session is not locked while r is read, so a
 // slow scanner does not hold up Rotate or Drop.
 func (s *Session) AddPage(r io.Reader) (Page, error) {
+	return s.addPage(r, "")
+}
+
+// AddAutoPage is AddPage for a page whose scan asked for the automatic size,
+// so that its edge is found once the page has arrived.
+func (s *Session) AddAutoPage(r io.Reader) (Page, error) {
+	return s.addPage(r, "want")
+}
+
+func (s *Session) addPage(r io.Reader, sheet string) (Page, error) {
 	s.mu.Lock()
 	if s.gone {
 		s.mu.Unlock()
@@ -765,6 +779,7 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 	name := fmt.Sprintf("%03d.jpg", num)
 	path := filepath.Join(s.dir, name)
 	page, err := s.writePage(r, path, name)
+	page.Sheet = sheet
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
