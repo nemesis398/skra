@@ -1378,7 +1378,7 @@ func TestOptsInventNoPaper(t *testing.T) {
 		p.MediaDefault = def
 		var o optPrinter
 		printOptions(&o, p)
-		if want := append([]string{""}, p.MediaSupported...); !slices.Equal(o.Media, want) || o.MediaDefault != "" || o.Words[""] != "printer's default" {
+		if want := append([]string{""}, slices.DeleteFunc(slices.Clone(p.MediaSupported), sizeLimit)...); !slices.Equal(o.Media, want) || o.MediaDefault != "" || o.Words[""] != "printer's default" {
 			t.Errorf("default %q: media = %q, default %q, words %q", def, o.Media, o.MediaDefault, o.Words)
 		}
 	}
