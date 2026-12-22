@@ -1211,6 +1211,8 @@ func (d *desk) claimFor(w http.ResponseWriter, id string, send bool) (sess *scan
 		d.scanMu.Lock()
 		j.busy, j.sendHeld = false, false
 		d.scanMu.Unlock()
+		// News drawn while the claim held says busy and locks the tools.
+		d.refresh()
 	}
 	// The one that held it before may have saved or discarded it.
 	if _, err := d.scans.Get(id); err != nil {

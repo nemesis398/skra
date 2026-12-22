@@ -1523,3 +1523,23 @@ func TestEditOfAMovedPageIsRefused(t *testing.T) {
 		t.Errorf("rotate: %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// News drawn while a request holds a scan says busy and locks the tools of the
+// large view, so the end of the hold is news too.
+func TestTheEndOfAClaimIsNews(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 1)
+	d := own(rig.s)
+	_, release, ok := d.claim(httptest.NewRecorder(), sess.ID)
+	if !ok {
+		t.Fatal("the scan could not be claimed")
+	}
+	news, stop := d.watch()
+	defer stop()
+	release()
+	select {
+	case <-news:
+	default:
+		t.Error("the end of the hold drew nothing")
+	}
+}
