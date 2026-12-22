@@ -144,14 +144,14 @@ func TestSaveNeverOverwrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := Save(s, folder, "X", "pdf", saveNow)
+	got, err := Save(s, folder, "X", "pdf", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{filepath.Join(folder, "2026-11-14 X (2).pdf")}; !slices.Equal(got, want) {
 		t.Fatalf("paths = %q, want %q", got, want)
 	}
-	got, err = Save(s, folder, "X", "pdf", saveNow)
+	got, err = Save(s, folder, "X", "pdf", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestSaveNeverOverwrites(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "2026-11-14 Y 2.jpg"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err = Save(s, folder, "Y", "jpeg", saveNow)
+	got, err = Save(s, folder, "Y", "jpeg", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestSaveModesAndFolder(t *testing.T) {
 	before := listing(t, sdir)
 	for _, format := range []string{"pdf", "jpeg", "png"} {
 		sub := filepath.Join(folder, format)
-		got, err := Save(s, sub, "Mode", format, saveNow)
+		got, err := Save(s, sub, "Mode", format, [][]Page{s.OutPages()}, nil, saveNow)
 		if err != nil {
 			t.Fatal(format, err)
 		}
@@ -241,7 +241,7 @@ func TestSaveFailureLeavesFolderAsItWas(t *testing.T) {
 	for _, format := range []string{"pdf", "jpeg", "png"} {
 		// Into a folder that must be created, and into one that exists.
 		for _, folder := range []string{filepath.Join(parent, "new", "deeper"), parent} {
-			if got, err := Save(s, folder, "Fail", format, saveNow); err == nil || got != nil {
+			if got, err := Save(s, folder, "Fail", format, [][]Page{s.OutPages()}, nil, saveNow); err == nil || got != nil {
 				t.Fatalf("%s into %s: got %q, %v; want an error", format, folder, got, err)
 			}
 			if after := listing(t, parent); !slices.Equal(before, after) {
@@ -251,13 +251,13 @@ func TestSaveFailureLeavesFolderAsItWas(t *testing.T) {
 	}
 
 	empty := newSession(t, st)
-	if _, err := Save(empty, parent, "Nothing", "pdf", saveNow); err == nil {
+	if _, err := Save(empty, parent, "Nothing", "pdf", [][]Page{empty.OutPages()}, nil, saveNow); err == nil {
 		t.Error("a scan with no pages was saved")
 	}
-	if _, err := Save(s, parent, "Odd", "tiff", saveNow); err == nil {
+	if _, err := Save(s, parent, "Odd", "tiff", [][]Page{s.OutPages()}, nil, saveNow); err == nil {
 		t.Error("an unknown format was accepted")
 	}
-	if _, err := Save(s, "", "Odd", "pdf", saveNow); err == nil {
+	if _, err := Save(s, "", "Odd", "pdf", [][]Page{s.OutPages()}, nil, saveNow); err == nil {
 		t.Error("an empty folder was accepted")
 	}
 	if after := listing(t, parent); !slices.Equal(before, after) {
@@ -294,7 +294,7 @@ func TestImagesOnePerPage(t *testing.T) {
 	}
 	folder := t.TempDir()
 
-	got, err := Save(s, folder, "Photos", "jpeg", saveNow)
+	got, err := Save(s, folder, "Photos", "jpeg", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestImagesOnePerPage(t *testing.T) {
 		t.Errorf("bottom of the rotated page is %d, want black", bot.Y)
 	}
 
-	gotPNG, err := Save(s, folder, "Photos", "png", saveNow)
+	gotPNG, err := Save(s, folder, "Photos", "png", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestImagesOnePerPage(t *testing.T) {
 	// A one-page scan has no number in its name.
 	s1 := newSession(t, st)
 	addPages(t, s1, 1)
-	one, err := Save(s1, folder, "One", "jpeg", saveNow)
+	one, err := Save(s1, folder, "One", "jpeg", [][]Page{s1.OutPages()}, nil, saveNow)
 	if err != nil || len(one) != 1 || filepath.Base(one[0]) != "2026-11-14 One.jpg" {
 		t.Errorf("one page: %q, %v", one, err)
 	}
@@ -435,7 +435,7 @@ func TestSaveStreams(t *testing.T) {
 	folder := t.TempDir()
 
 	var paths []string
-	growth := heapGrowth(func() { paths, err = Save(s, folder, "Stream", "pdf", saveNow) })
+	growth := heapGrowth(func() { paths, err = Save(s, folder, "Stream", "pdf", [][]Page{s.OutPages()}, nil, saveNow) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func TestSaveImagePeak(t *testing.T) {
 		folder := t.TempDir()
 		debug.FreeOSMemory()
 		before := retained()
-		growth := heapGrowth(func() { _, err = Save(s, folder, "Peak", c.format, saveNow) })
+		growth := heapGrowth(func() { _, err = Save(s, folder, "Peak", c.format, [][]Page{s.OutPages()}, nil, saveNow) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -743,7 +743,7 @@ func TestSaveShowsNoEmptyFile(t *testing.T) {
 				}
 			}
 		}()
-		paths, err := Save(s, folder, "Watch", format, saveNow)
+		paths, err := Save(s, folder, "Watch", format, [][]Page{s.OutPages()}, nil, saveNow)
 		close(stop)
 		<-done
 		if err != nil {
@@ -774,11 +774,11 @@ func TestNamesAreWhatSaveWrites(t *testing.T) {
 	for _, c := range []struct{ title, format string }{
 		{long, "jpeg"}, {long, "png"}, {long, "pdf"}, {"Taken", "pdf"}, {"Fresh", "jpeg"},
 	} {
-		shown, err := Names(folder, c.title, c.format, 3, saveNow)
+		shown, err := Names(folder, c.title, c.format, [][]Page{s.OutPages()}, nil, saveNow)
 		if err != nil {
 			t.Fatalf("%s: %v", c.format, err)
 		}
-		written, err := Save(s, folder, c.title, c.format, saveNow)
+		written, err := Save(s, folder, c.title, c.format, [][]Page{s.OutPages()}, nil, saveNow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -786,13 +786,13 @@ func TestNamesAreWhatSaveWrites(t *testing.T) {
 			t.Errorf("%.20q as %s: shown %q, written %q", c.title, c.format, shown, written)
 		}
 	}
-	if got, _ := Names(folder, "Taken", "pdf", 3, saveNow); len(got) != 1 || filepath.Base(got[0]) != "2026-11-14 Taken (3).pdf" {
+	if got, _ := Names(folder, "Taken", "pdf", [][]Page{s.OutPages()}, nil, saveNow); len(got) != 1 || filepath.Base(got[0]) != "2026-11-14 Taken (3).pdf" {
 		t.Errorf("a taken name shows as %q", got)
 	}
-	if _, err := Names(folder, "X", "tiff", 3, saveNow); err == nil {
+	if _, err := Names(folder, "X", "tiff", [][]Page{s.OutPages()}, nil, saveNow); err == nil {
 		t.Error("Names took a format Save does not")
 	}
-	if _, err := Names(folder, "X", "pdf", 0, saveNow); err == nil {
+	if _, err := Names(folder, "X", "pdf", nil, nil, saveNow); err == nil {
 		t.Error("Names named a save of no pages")
 	}
 }
@@ -825,7 +825,7 @@ func TestWritePDFOfMatchesSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder := t.TempDir()
-	paths, err := Save(s, folder, "t", "pdf", saveNow)
+	paths, err := Save(s, folder, "t", "pdf", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}

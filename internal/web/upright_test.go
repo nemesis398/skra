@@ -64,9 +64,9 @@ func TestTurnA3(t *testing.T) {
 	for _, want := range []string{
 		`data-group="turn"`, `class="on" data-pick="none" aria-pressed="true">as scanned<`,
 		`data-pick="upright" aria-pressed="false">upright<`,
-		`data-pick="a3-90" aria-pressed="false">A3 by 90°<`,
-		`data-pick="a3-180" aria-pressed="false">A3 by 180°<`,
-		`data-pick="a3-270" aria-pressed="false">A3 by 270°<`,
+		`data-pick="a3-90" aria-pressed="false">A3 90°<`,
+		`data-pick="a3-180" aria-pressed="false">A3 180°<`,
+		`data-pick="a3-270" aria-pressed="false">A3 270°<`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q:\n%s", want, body)

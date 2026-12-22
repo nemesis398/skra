@@ -110,7 +110,7 @@ function showScanButtons() {
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
-  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="more"], #scan-job button[data-scan="upright"]')) b.disabled = scanHeld || scanBusy();
+  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="mark"], #scan-job button[data-scan="more"], #scan-job button[data-scan="upright"]')) b.disabled = scanHeld || scanBusy();
   tieScanForm();
   showSaveRow();
   drawViewer();
@@ -374,13 +374,45 @@ function showSaveRow() {
   row.hidden = !job;
   for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || scanBusy() || (presetBusy && b.dataset.scan !== "discard") || (b.dataset.scan === "suggest" && titleAsking);
   showSaveLabel();
-  const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out}` : "";
-  if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
+  showSplitRows();
+  showSplitNote();
+  const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out} ${job.dataset.docs}` : "";
+  if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) {
+    scanNote("", "", "save-note");
+    if ($("scan-one")) $("scan-one").checked = false; // it was said of the last scan
+  }
   if (key && key !== scanPathFor) {
     scanPathFor = key;
     showScanPath();
   }
   if (!key) scanPathFor = "";
+}
+
+// showSplitRows shows the split name and the switch to save as one file only
+// while the scan makes more than one document, and only for a folder.
+function showSplitRows() {
+  const job = shownJob();
+  const many = Boolean(job) && Number(job.dataset.docs ?? 0) > 1;
+  for (const id of ["scan-split-row", "scan-one-row"]) {
+    const el = $(id);
+    if (el) el.hidden = scanDest === "paperless" || !many;
+  }
+}
+
+// showSplitNote says what Paperless does with stickers, separator sheets and
+// marks a person set by hand.
+function showSplitNote() {
+  const box = $("scan-split-note");
+  if (!box) return;
+  const job = shownJob();
+  const paperless = scanDest === "paperless";
+  const split = paperless && job?.dataset.split === "true";
+  const marks = paperless && job?.dataset.marks === "true";
+  const a = $("scan-paperless-split");
+  const b = $("scan-paperless-marks");
+  if (a) a.hidden = !split;
+  if (b) b.hidden = !marks;
+  box.hidden = !split && !marks;
 }
 
 const saveFormat = () => document.querySelector('#scan-save [data-group="format"] button.on')?.dataset.pick ?? "pdf";
@@ -558,6 +590,8 @@ function pickDest(dest, byHand = true) {
   for (const row of document.querySelectorAll('#scan-save [data-dest="folder"]')) row.hidden = dest === "paperless";
   $("scan-paperless-slot").hidden = dest !== "paperless";
   showSaveLabel();
+  showSplitRows();
+  showSplitNote();
   if (dest === "paperless") {
     if (byHand) loadPaperless();
   } else showScanPath();
@@ -683,6 +717,9 @@ async function showScanPath() {
   const folder = saveFolder();
   if (folder === "") return; // no folder is picked, and the default is not the answer
   if (folder) q.set("path", folder);
+  const split = $("scan-split-name")?.value ?? "";
+  if (split.trim()) q.set("split_name", split);
+  if ($("scan-one")?.checked) q.set("one", "true");
   try {
     const res = await fetch(`/scan/${encodeURIComponent(job.dataset.session)}/name?${q}`, { cache: "no-store" });
     const text = await res.text();
@@ -780,6 +817,9 @@ async function saveScan(b) {
   } else {
     form.set("format", saveFormat());
     if (saveFolder()) form.set("path", saveFolder());
+    const split = $("scan-split-name")?.value ?? "";
+    if (split.trim()) form.set("split_name", split);
+    if ($("scan-one")?.checked) form.set("one", "true");
   }
   scanHeld = true;
   showScanButtons();
@@ -913,7 +953,8 @@ async function uprightScan(b) {
 function editPage(b) {
   const id = shownJob()?.dataset.session;
   if (!id) return;
-  const url = `/scan/${encodeURIComponent(id)}/page/${encodeURIComponent(b.dataset.n)}/${b.dataset.scan}`;
+  const act = b.dataset.scan === "mark" ? "start" : b.dataset.scan;
+  const url = `/scan/${encodeURIComponent(id)}/page/${encodeURIComponent(b.dataset.n)}/${act}`;
   // The picture's file goes along, so a click on a page that moved since,
   // after a drop that the strip does not show yet, edits no other page.
   const img = viewerAt ? $("viewer-img") : b.closest(".pg")?.querySelector("img");
@@ -922,6 +963,7 @@ function editPage(b) {
   if (b.dataset.scan === "rotate") fields.set("by", b.dataset.by);
   else if (b.dataset.scan === "mirror") fields.set("axis", b.dataset.axis);
   else if (b.dataset.scan === "skip") fields.set("skip", b.dataset.skip);
+  else if (b.dataset.scan === "mark") fields.set("start", b.dataset.start);
   send(url, fields, b);
 }
 

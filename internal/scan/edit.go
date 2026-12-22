@@ -206,6 +206,9 @@ func (p Page) FromSource(v Point) Point {
 // inside the picture and keeps at least one percent in each direction, and a
 // page carries at most maxBoxes boxes, none more than boxReach outside.
 func checkPage(p Page) error {
+	if p.Mark != "" && p.Mark != "start" && p.Mark != "join" {
+		return errors.New("scan: a page is marked start, join or nothing")
+	}
 	if !finite(p.Straighten) {
 		return errors.New("scan: the straighten angle is not a number")
 	}

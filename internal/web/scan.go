@@ -185,6 +185,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/drop", s.dropPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/mirror", s.mirrorPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/skip", s.skipPage)
+	mux.HandleFunc("POST /scan/{id}/page/{n}/start", s.startPage)
 	s.editRoutes(mux)
 	mux.HandleFunc("POST /scan/{id}/order", s.orderPages)
 	mux.HandleFunc("POST /scan/{id}/upright", s.uprightScan)
@@ -350,9 +351,9 @@ func formFor(caps escl.Caps, upright bool) scanFormView {
 	}
 	if a3Offered(caps) {
 		turns = append(turns,
-			choice{Value: turnA390, Label: "A3 by 90°"},
-			choice{Value: turnA3180, Label: "A3 by 180°"},
-			choice{Value: turnA3270, Label: "A3 by 270°"})
+			choice{Value: turnA390, Label: turnLabel(turnA390)},
+			choice{Value: turnA3180, Label: turnLabel(turnA3180)},
+			choice{Value: turnA3270, Label: turnLabel(turnA3270)})
 	}
 	source := segFirst("source", sources, "Feeder")
 	blankOn := "keep"
@@ -410,7 +411,10 @@ type scanJobView struct {
 	Upright                 bool // the pages can be turned upright by Tesseract
 	Complete                bool // the last scan took all its pages
 	Pages                   []pageView
-	Out                     int // pages that go out, without those left out
+	Out                     int  // pages that go out, without those left out
+	Docs                    int  // documents the pages make
+	SplitPoints             bool // a sticker after page 1 or a separator between pages
+	HandMarks               bool // a person set a document start by hand
 	Needs                   []needView
 	// Kept is set for a scan whose send ended partial or overdue and that no
 	// scan or save holds: the line every tab gets, which scan.js leaves out
@@ -434,6 +438,9 @@ type pageView struct {
 	ASN         int
 	Sheet       string
 	Skip, Blank bool
+	// Starts says a document starts with the page, and CanStart that a person
+	// may change that: the page goes out and is not the first of them.
+	Starts, CanStart bool
 }
 
 // scanViews lists the scans the service knows of this desk, oldest first.
@@ -455,10 +462,33 @@ func (d *desk) scanViews() []scanJobView {
 	slices.SortFunc(rows, func(a, b row) int { return a.started.Compare(b.started) })
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
-		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), View: p.ViewKey(), ASN: p.ASN, Sheet: p.Sheet, Skip: p.Skip, Blank: p.Blank})
+		pages := r.sess.PageList()
+		docs := r.sess.Documents()
+		starts := make(map[string]bool, len(docs))
+		for _, doc := range docs {
+			starts[doc[0].File] = true
+		}
+		r.v.Docs = len(docs)
+		for i, p := range pages {
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), View: p.ViewKey(), ASN: p.ASN, Sheet: p.Sheet, Skip: p.Skip, Blank: p.Blank,
+				Starts:   len(docs) > 1 && starts[p.File],
+				CanStart: len(docs) > 0 && !p.Skip && !p.Separator && p.File != docs[0][0].File})
 			if !p.Skip {
 				r.v.Out++
+			}
+		}
+		outPages := r.sess.OutPages()
+		for j, p := range outPages {
+			if p.ASN > 0 && j > 0 {
+				r.v.SplitPoints = true
+			}
+			if p.Separator && j > 0 && j < len(outPages)-1 {
+				r.v.SplitPoints = true
+			}
+		}
+		for _, p := range pages {
+			if p.Mark != "" {
+				r.v.HandMarks = true
 			}
 		}
 		r.v.Needs = d.scanNeeds(r.sess)
@@ -1305,6 +1335,53 @@ func (s *Server) dropPage(w http.ResponseWriter, r *http.Request) {
 	}, "Dropped page %d.", "Could not drop the page. Try again.")
 }
 
+// startPage marks page n as the start of a document, or joins it to the
+// document before, by start=true or start=false. The page is named by file.
+func (s *Server) startPage(w http.ResponseWriter, r *http.Request) {
+	var start bool
+	switch r.PostFormValue("start") {
+	case "true":
+		start = true
+	case "false":
+		start = false
+	default:
+		scanReply(w, http.StatusBadRequest, "start is true or false.", "bad")
+		return
+	}
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	defer release()
+	n, ok := pageNumber(w, r, sess)
+	if !ok {
+		return
+	}
+	what := fmt.Sprintf("page %d", n)
+	detail := fmt.Sprintf("page %d · scan %s", n, sess.ID)
+	err := sess.Update(n, r.PostFormValue("file"), func(p *scan.Page) error {
+		if start {
+			p.Mark = "start"
+		} else {
+			p.Mark = "join"
+		}
+		return nil
+	})
+	if err != nil {
+		s.record(r, "scan.mark", sess.Scanner.Name, detail, err)
+		s.editFailed(w, d, sess, what, err, "Could not change the start of the document. Try again.")
+		return
+	}
+	s.record(r, "scan.mark", sess.Scanner.Name, detail, nil)
+	d.refresh()
+	done := "Page %d starts a document."
+	if !start {
+		done = "Page %d joins the document before."
+	}
+	scanReply(w, http.StatusOK, fmt.Sprintf(done, n), "")
+}
+
 // editFailed answers a failed change of the pages of sess: a page that moved
 // or a send on its way is a 409, a discarded scan or a missing page a 404,
 // and anything else is logged and answered with failed.
@@ -1448,6 +1525,20 @@ func (s *Server) nameFolder(w http.ResponseWriter, d *desk, raw string) (pickedF
 	return folder, dir, open, true
 }
 
+// saveDocs are the documents a save of sess writes, and the names of their
+// files when there are several, as the fields one and split_name ask. A scan
+// of nothing but separator sheets is saved as it is.
+func saveDocs(sess *scan.Session, f url.Values, now time.Time) (docs [][]scan.Page, names []string, err error) {
+	docs = sess.Documents()
+	if len(docs) == 0 || f.Get("one") == "true" {
+		return [][]scan.Page{sess.OutPages()}, nil, nil
+	}
+	if len(docs) > 1 {
+		names, err = scan.SplitNames(f.Get("split_name"), f.Get("title"), saveExts[f.Get("format")], docs, now)
+	}
+	return docs, names, err
+}
+
 // saveName answers the path a save would write now, with ~ for the home, so
 // the page shows it as the title is typed and before anything is written. It
 // is the name scan.Save picks, " (2)" included when the plain one is taken.
@@ -1470,7 +1561,12 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 	if open != nil {
 		defer open.Close()
 	}
-	paths, err := scan.Names(dir, q.Get("title"), format, len(sess.OutPages()), s.now())
+	docs, names, err := saveDocs(sess, q, s.now())
+	if err != nil {
+		scanReply(w, http.StatusBadRequest, err.Error(), "bad")
+		return
+	}
+	paths, err := scan.Names(dir, q.Get("title"), format, docs, names, s.now())
 	if err != nil {
 		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
 		return
@@ -1507,6 +1603,12 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := fmt.Sprintf("%s, %s · scan %s", strings.ToUpper(format), plural(n, "page", "pages"), sess.ID)
+	docs, names, err := saveDocs(sess, r.PostForm, s.now())
+	if err != nil {
+		s.record(r, "scan.save", folder.path, detail, err)
+		scanReply(w, http.StatusBadRequest, err.Error(), "bad")
+		return
+	}
 	dir, open, err := d.openSaveFolder(folder)
 	if err != nil && folder.inRoot {
 		s.record(r, "scan.save", folder.path, detail, err)
@@ -1516,7 +1618,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	var paths []string
 	if err == nil {
 		defer open.Close()
-		paths, err = saveScanFiles(sess, dir, r.PostFormValue("title"), format, s.now())
+		paths, err = saveScanFiles(sess, dir, r.PostFormValue("title"), format, docs, names, s.now())
 	}
 	if err != nil {
 		shown := pickedError(err, dir, folder.path)
@@ -1536,7 +1638,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		log.Printf("skra: forgetting the saved scan %s: %v", sess.ID, err)
 	}
 	d.forget(sess.ID)
-	s.record(r, "scan.save", strings.Join(paths, ", "), detail, nil)
+	s.record(r, "scan.save", andMore(paths[0], len(paths)), detail, nil)
 	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
 		" in "+folderParam(folder.path)+".", "")
