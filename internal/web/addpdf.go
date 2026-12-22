@@ -31,8 +31,9 @@ const (
 	pdfMinDPI = 36
 	// pdfMaxPixels caps one drawn page at 60 megapixels.
 	pdfMaxPixels = 60_000_000
-	// pdfMaxPages is the most pages one PDF may hold.
-	pdfMaxPages = 500
+	// pdfMaxPages is the most pages one PDF may hold: what a scan holds, so
+	// that a longer one is not drawn only to be cut off.
+	pdfMaxPages = 200
 	// pdfPageTimeout bounds the size lookup and the drawing of one page.
 	pdfPageTimeout = 60 * time.Second
 )
@@ -45,7 +46,8 @@ const (
 	pdfTooLargeText       = "PDF files up to 100 MB can be added."
 	pdfOnlyText           = "Only a PDF can be added here."
 	pdfLockedText         = "This PDF is locked with a password. Remove it first, then add the file again."
-	pdfTooManyPagesText   = "A PDF of up to 500 pages can be added."
+	pdfTooManyPagesText   = "A PDF of up to 200 pages can be added."
+	pdfNoRoomFormat       = "This PDF has %s and this scan has %s. A scan holds at most %d. Save this scan first, then add the file again."
 	pdfNoPagesText        = "This PDF has no pages."
 	pdfPageTooLargeFormat = "Page %d of the PDF is too large to add."
 	pdfScanMoreText       = "This scan began with a PDF file, so a scanner cannot add to it. Add another PDF."
@@ -316,6 +318,14 @@ func (s *Server) addPDF(w http.ResponseWriter, r *http.Request) {
 			scanReply(w, http.StatusBadRequest, pdfTooManyPagesText, "need")
 			return
 		}
+		// The claim keeps the scan as it is, so what does not fit now never
+		// will, and nobody has to wait for the pages before the one refused.
+		if have := len(sess.PageList()); have+pages > pdfMaxPages {
+			cleanup()
+			scanReply(w, http.StatusBadRequest, fmt.Sprintf(pdfNoRoomFormat,
+				plural(pages, "page", "pages"), plural(have, "page", "pages"), pdfMaxPages), "need")
+			return
+		}
 
 		jctx, jcancel := context.WithTimeout(context.Background(), scanLimit)
 		j := &scanJob{session: sess, scanner: sess.Scanner, started: time.Now(), created: created,
@@ -455,8 +465,10 @@ func addPDFOutcome(ctx context.Context, err error, n int) (msg, class string) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "A page of the PDF took too long to draw.", "need"
 	}
-	if errors.Is(err, scan.ErrGone) {
-		return scanErrText(err)
+	for _, known := range []error{scan.ErrGone, scan.ErrTooManyPages, scan.ErrPageTooBig, scan.ErrNotJPEG} {
+		if errors.Is(err, known) {
+			return scanErrText(err)
+		}
 	}
 	log.Printf("skra: adding page %d of a PDF: %v", n+1, err)
 	return fmt.Sprintf("Page %d of the PDF could not be added.", n+1), "bad"

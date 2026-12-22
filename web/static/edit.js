@@ -8,8 +8,15 @@
 // drawn on. Straighten sends the new angle to one decimal. Pointer events
 // cover mouse, touch and pen, and every handle is a button that moves with
 // the arrow keys, faster with Shift.
-let editData = { straighten: 0, crop: null, boxes: [] };
-let editLoadedFor = "";
+const noEdits = () => ({ straighten: 0, crop: null, boxes: [], keys: [] });
+// editData is of one page only: it is emptied when another is shown, and the
+// angle, crop and box tools stay locked until that page's data is there.
+let editData = noEdits();
+let editPageKey = ""; // the page editData belongs to
+let editReadyFor = ""; // how that page lay when editData was read; "" says it is not there
+let editLoadedFor = ""; // the page and picture editData was last read for
+let editAskedFor = ""; // those of the question on its way
+let editFailed = false; // the note says that the data did not come
 let editLoading = 0;
 let cropRect = null;
 let selectedBox = -1;
@@ -51,6 +58,22 @@ function editStamp(page) {
 
 const viewStamp = (page) => `${page.id}:${page.file}:${page.view}`;
 
+// stillShown says whether the viewer is on page, however it lies by now.
+function stillShown(page) {
+  const now = editPageNow();
+  return Boolean(now) && now.id === page.id && now.file === page.file;
+}
+
+// editsReady says whether editData is that of the shown page as it lies. A
+// new black box changes the picture but not how the page lies.
+function editsReady() {
+  const page = editPageNow();
+  return Boolean(page) && viewStamp(page) === editReadyFor;
+}
+
+// editsHeld says whether a save, a discard or turn all upright holds the scan.
+const editsHeld = () => scanHeld || scanBusy();
+
 // pictureStands says whether the viewer shows the page as it is now. While the
 // next picture is drawn the last one is still seen, and what is dragged over
 // that would land beside its text.
@@ -71,6 +94,7 @@ function showEditNote(text, cls = "") {
   el.textContent = text;
   el.className = cls ? `scanmsg ${cls}` : "scanmsg";
   el.hidden = !text;
+  editFailed = false;
 }
 
 // showToolButtons fits the tool row to the open tool and the scan's state.
@@ -78,57 +102,100 @@ function showToolButtons() {
   const tools = $("viewer-tools");
   if (!tools) return;
   const active = Boolean(viewerTool);
+  const held = editsHeld();
+  const ready = editsReady();
   for (const b of tools.querySelectorAll('[data-edit="crop"], [data-edit="black"]')) {
     const on = b.dataset.edit === viewerTool;
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", String(on));
-    b.disabled = scanRunning || scanHeld;
+    b.disabled = scanRunning || held || (!on && !ready);
   }
   for (const b of tools.querySelectorAll('[data-edit="edge"], [data-edit="split"]')) {
-    b.disabled = scanRunning || scanHeld || active;
+    b.disabled = scanRunning || held || active;
   }
   const cropOpen = viewerTool === "crop";
   for (const b of tools.querySelectorAll('[data-edit="apply"], [data-edit="cancel"], [data-edit="whole"]')) {
     b.hidden = !cropOpen;
-    b.disabled = scanHeld;
+    b.disabled = held || (b.dataset.edit !== "cancel" && !ready);
   }
   const remove = tools.querySelector('[data-edit="unblack"]');
   if (remove) {
     remove.hidden = viewerTool !== "black" || selectedBox < 0;
-    remove.disabled = scanHeld || findBusy || takeBusy || boxBusy;
+    remove.disabled = held || !ready || findBusy || takeBusy || boxBusy;
   }
   const find = tools.querySelector('[data-edit="find"]');
   if (find) {
     find.hidden = viewerTool !== "black";
-    find.disabled = scanRunning || scanHeld || findBusy || takeBusy || boxBusy;
+    find.disabled = scanRunning || held || !ready || findBusy || takeBusy || boxBusy;
   }
   const takeAll = tools.querySelector('[data-edit="takeall"]');
   if (takeAll) {
     takeAll.hidden = viewerTool !== "black" || suggestions.length === 0;
-    takeAll.disabled = scanHeld || findBusy || takeBusy || boxBusy;
+    takeAll.disabled = held || !ready || findBusy || takeBusy || boxBusy;
   }
-  const lockAngle = scanRunning || scanHeld || angleBusy || active;
+  const lockAngle = scanRunning || held || !ready || angleBusy || active;
   const angle = $("viewer-angle");
   if (angle) {
     angle.disabled = lockAngle;
-    if (!lockAngle && document.activeElement !== angle) angle.value = editData.straighten.toFixed(1);
+    if (ready && !angleBusy && document.activeElement !== angle) angle.value = editData.straighten.toFixed(1);
   }
   for (const b of tools.querySelectorAll('[data-edit="angle"]')) b.disabled = lockAngle;
 }
 
+// ownEdits empties what is kept of another page's edits once page is shown,
+// so that no tool builds on them and a late answer about them is dropped.
+function ownEdits(page) {
+  const key = `${page.id}:${page.file}`;
+  if (key === editPageKey) return;
+  editPageKey = key;
+  editData = noEdits();
+  editReadyFor = "";
+  editLoadedFor = "";
+  editAskedFor = "";
+  editLoading++;
+  selectedBox = -1;
+  if (editFailed) showEditNote("");
+  const angle = $("viewer-angle");
+  if (angle) angle.value = "";
+}
+
+// failEdits says why the edits of the shown page did not come and leaves the
+// tools locked. The next news of the scan asks again.
+function failEdits(text, cls) {
+  editReadyFor = "";
+  editLoadedFor = "";
+  showEditNote(text, cls);
+  editFailed = true;
+  showToolButtons();
+}
+
+// fillTool draws the open tool from editData. The crop frame starts at the
+// page's crop once that is known.
+function fillTool() {
+  if (viewerTool === "crop" && !cropRect) {
+    const c = editData.crop;
+    cropRect = c ? { x: c.x, y: c.y, w: c.w, h: c.h } : { x: 0, y: 0, w: 1, h: 1 };
+  }
+  if (viewerTool) drawOverlay();
+}
+
+// refreshEdits reads the edits of the shown page, unless they are there or on
+// their way for the picture shown; force reads them again after an edit.
 async function refreshEdits(force = false) {
   const page = editPageNow();
-  if (!page) return false;
+  if (!page) return;
+  ownEdits(page);
   const stamp = editStamp(page);
-  if (!force && stamp === editLoadedFor) return true;
+  if (!force && (stamp === editLoadedFor || stamp === editAskedFor)) return;
   const mine = ++editLoading;
+  editAskedFor = stamp;
   try {
     const res = await fetch(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/edits`, { cache: "no-store" });
     const text = await res.text();
-    if (mine !== editLoading) return false;
+    if (mine !== editLoading || !stillShown(page)) return;
     if (!res.ok) {
-      showEditNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
-      return false;
+      failEdits(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return;
     }
     const data = JSON.parse(text);
     if (String(data.keys ?? "") !== String(editData.keys ?? "")) selectedBox = -1; // the numbers moved
@@ -138,14 +205,18 @@ async function refreshEdits(force = false) {
       boxes: Array.isArray(data.boxes) ? data.boxes : [],
       keys: Array.isArray(data.keys) ? data.keys : [],
     };
-    editLoadedFor = stamp;
+    // A field that waited for this data is filled even where the focus is in it.
     const angle = $("viewer-angle");
-    if (angle && !angleBusy && document.activeElement !== angle) angle.value = editData.straighten.toFixed(1);
-    if (viewerTool === "black") drawOverlay();
-    return true;
+    if (angle && !editReadyFor && !angleBusy) angle.value = editData.straighten.toFixed(1);
+    editLoadedFor = stamp;
+    editReadyFor = viewStamp(page);
+    if (editFailed) showEditNote("");
+    fillTool();
+    showToolButtons();
   } catch (err) {
-    if (mine === editLoading) showEditNote("Could not reach skrá. Is it still running?", "bad");
-    return false;
+    if (mine === editLoading && stillShown(page)) failEdits("Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    if (mine === editLoading) editAskedFor = "";
   }
 }
 
@@ -486,7 +557,7 @@ function onPointerCancel(e) {
 function startBlackDrag(e) {
   if (e.pointerType === "mouse" && e.button !== 0) return;
   e.preventDefault();
-  if (boxBusy || takeBusy || !pictureStands()) return;
+  if (boxBusy || takeBusy || editsHeld() || !editsReady() || !pictureStands()) return;
   selectedBox = -1;
   paintSelection();
   const o = editOverlay();
@@ -518,7 +589,7 @@ function endEditTool() {
   showToolButtons();
 }
 
-async function startCrop() {
+function startCrop() {
   const page = editPageNow();
   if (!page) return;
   if (viewerTool) endEditTool();
@@ -527,24 +598,17 @@ async function startCrop() {
   viewerSrcOverride = rawEditURL(page);
   cropRect = null;
   selectedBox = -1;
-  editData = { straighten: editData.straighten, crop: null, boxes: [] };
-  editLoadedFor = editStamp(page);
   const o = editOverlay();
   if (o) {
     o.hidden = false;
     o.replaceChildren();
   }
   showToolButtons();
+  refreshEdits(true); // draws the frame when the answer is there
   drawViewer();
-  await refreshEdits(true);
-  if (viewerTool !== "crop") return;
-  cropRect = editData.crop
-    ? { x: editData.crop.x, y: editData.crop.y, w: editData.crop.w, h: editData.crop.h }
-    : { x: 0, y: 0, w: 1, h: 1 };
-  drawOverlay();
 }
 
-async function startBlack() {
+function startBlack() {
   const page = editPageNow();
   if (!page) return;
   if (viewerTool) endEditTool();
@@ -553,25 +617,21 @@ async function startBlack() {
   viewerSrcOverride = null;
   selectedBox = -1;
   suggestions = [];
-  editData = { straighten: editData.straighten, crop: null, boxes: [] };
-  editLoadedFor = editStamp(page);
   const o = editOverlay();
   if (o) {
     o.hidden = false;
     o.replaceChildren();
   }
   showToolButtons();
-  drawViewer();
-  await refreshEdits(true);
-  if (viewerTool !== "black") return;
   showEditNote("Drag over what has to go. Click a box to take it away again.");
-  drawOverlay();
+  refreshEdits(true);
+  drawViewer();
 }
 
 // applyCrop sends the frame, or with whole brings the whole page back, which
 // takes the straightening off too.
 async function applyCrop(whole = false) {
-  if (!whole && !cropRect) return;
+  if ((!whole && !cropRect) || editsHeld() || !editsReady()) return;
   const page = editPageNow();
   if (!page) return;
   const fields = new URLSearchParams({ file: page.file, view: page.view, ...(whole ? { whole: "true" } : fractions(cropRect)) });
@@ -646,6 +706,7 @@ async function sendBox(fields) {
 }
 
 function removeBox(i) {
+  if (editsHeld() || !editsReady()) return;
   const key = editData.keys?.[i];
   if (key) sendBox({ remove: key });
 }
@@ -713,7 +774,7 @@ async function findNumbers() {
 // takeSuggestion sends the boxes of one suggestion as black boxes one after
 // another, through the same route a drawn box takes.
 async function takeSuggestion(i) {
-  if (takeBusy || boxBusy || findBusy) return;
+  if (takeBusy || boxBusy || findBusy || editsHeld() || !editsReady()) return;
   const m = suggestions[i];
   if (!m || viewerTool !== "black") return;
   takeBusy = true;
@@ -737,7 +798,7 @@ async function takeSuggestion(i) {
 // takeAll sends every suggestion as black boxes one after another and stops
 // at the first refusal, whose sentence is already shown.
 async function takeAll() {
-  if (takeBusy || boxBusy || findBusy || !suggestions.length) return;
+  if (takeBusy || boxBusy || findBusy || editsHeld() || !editsReady() || !suggestions.length) return;
   takeBusy = true;
   showToolButtons();
   try {
@@ -769,19 +830,18 @@ async function sendAngle(value) {
   const fields = new URLSearchParams({ file: page.file, by: v.toFixed(1) });
   const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/straighten`, fields);
   angleBusy = false;
-  if (ok) {
-    editData.straighten = v;
+  // The answer may come when another page is shown, whose angle it is not.
+  if (stillShown(page)) {
     const field = $("viewer-angle");
-    if (field) field.value = v.toFixed(1);
-    await refreshEdits(true);
-  } else {
-    const field = $("viewer-angle");
-    if (field) field.value = editData.straighten.toFixed(1);
+    if (ok) editData.straighten = v;
+    if (field && (ok || editsReady())) field.value = editData.straighten.toFixed(1);
+    if (ok) await refreshEdits(true);
   }
   showToolButtons();
 }
 
 function stepAngle(delta) {
+  if (editsHeld() || !editsReady()) return;
   const field = $("viewer-angle");
   const typed = field ? parseFloat(field.value) : NaN;
   const base = Number.isFinite(typed) ? typed : editData.straighten;
@@ -792,7 +852,7 @@ function stepAngle(delta) {
 
 function onAngleChange() {
   const field = $("viewer-angle");
-  if (!field) return;
+  if (!field || editsHeld() || !editsReady()) return;
   const raw = parseFloat(field.value);
   if (!Number.isFinite(raw) || raw < -15 || raw > 15) {
     showEditNote("The angle must be a number from -15 to 15 degrees.", "bad");
@@ -817,7 +877,7 @@ function syncEditOverlay() {
     drawViewer();
     return;
   }
-  if (editStamp(page) !== editLoadedFor) refreshEdits();
+  refreshEdits();
   if (!viewerTool) {
     const o = editOverlay();
     if (o && !o.hidden) {
