@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"mime"
 	"net/http"
 
+	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/labels"
 	"github.com/nemesis398/skra/internal/store"
 )
@@ -18,6 +20,7 @@ const (
 	asnNoAnswerText = "Paperless did not answer, so skrá cannot tell which numbers are free."
 	asnNoRangeText  = "skrá has no ASN range in its config."
 	asnNoSheetText  = "There is no sheet to print again yet. Make the next sheet first."
+	asnNoReadText   = "skrá could not read the printed ranges. Try again."
 )
 
 // asnView is the Settings tab's ASN labels section: the last printed number, 0
@@ -27,8 +30,8 @@ type asnView struct {
 	HasLast bool
 }
 
-// asnNextView is the next free number for a sticker by hand, or why Paperless
-// could not be asked for it.
+// asnNextView is the next free number for a sticker by hand, or why there is
+// none to show.
 type asnNextView struct {
 	Next int
 	Err  string
@@ -66,9 +69,21 @@ func (s *Server) fillASN(ctx context.Context, person string, d *desk, v *view) {
 	v.ASN = av
 }
 
+// asnTaken is the highest number of the range that is no longer free: the
+// highest of what Paperless holds in it, what was printed before skrá kept
+// count and what skrá printed since, or one below the start when there is
+// none. The next free number and the next sheet both begin above it.
+func (s *Server) asnTaken(ctx context.Context, ar config.ASNRange, highest int) (int, error) {
+	taken := max(ar.From-1, ar.Printed, highest)
+	if s.deps.Store == nil {
+		return taken, nil
+	}
+	printed, err := s.deps.Store.HighestPrinted(ctx)
+	return max(taken, printed), err
+}
+
 // asnNext answers the Settings tab's fragment with the next free number for
-// a sticker by hand: one above the highest number Paperless holds in the
-// range, or the start of the range when Paperless holds none.
+// a sticker by hand, one above asnTaken.
 func (s *Server) asnNext(w http.ResponseWriter, r *http.Request) {
 	d := s.desk(r)
 	ar := s.cfg.ASNRange
@@ -85,13 +100,20 @@ func (s *Server) asnNext(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), paperlessTimeout)
 	defer cancel()
 	highest, err := d.paperless.HighestASN(ctx, ar.From, ar.To)
+	if err != nil {
+		v.Err = asnNoAnswerText
+		s.fragment(w, "asnNext", v, renderFailedText)
+		return
+	}
+	taken, err := s.asnTaken(ctx, *ar, highest)
 	switch {
 	case err != nil:
-		v.Err = asnNoAnswerText
-	case highest >= ar.To:
-		v.Err = fmt.Sprintf("The range has no free number after %d.", highest)
+		log.Printf("skra: the next free ASN: %v", err)
+		v.Err = asnNoReadText
+	case taken >= ar.To:
+		v.Err = fmt.Sprintf("The range has no free number after %d.", taken)
 	default:
-		v.Next = max(ar.From, highest+1)
+		v.Next = taken + 1
 	}
 	s.fragment(w, "asnNext", v, renderFailedText)
 }
@@ -124,7 +146,13 @@ func (s *Server) asnSheet(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadGateway, asnNoAnswerText, "away")
 		return
 	}
-	rng, err := s.deps.Store.ReserveASN(r.Context(), s.person(r).Name, max(ar.From-1, ar.Printed, highest), labels.PerSheet, ar.To)
+	taken, err := s.asnTaken(r.Context(), *ar, highest)
+	if err != nil {
+		s.record(r, "asn.sheet", "ASN labels", "", err)
+		scanReply(w, http.StatusInternalServerError, asnNoReadText, "bad")
+		return
+	}
+	rng, err := s.deps.Store.ReserveASN(r.Context(), s.person(r).Name, taken, labels.PerSheet, ar.To)
 	if errors.Is(err, store.ErrRangePastEnd) {
 		msg := fmt.Sprintf("The next sheet of %d labels would pass the end of the range, %d.", labels.PerSheet, ar.To)
 		s.record(r, "asn.sheet", fmt.Sprintf("ASN %d-%d", ar.From, ar.To), msg, err)
@@ -162,7 +190,7 @@ func (s *Server) asnAgain(w http.ResponseWriter, r *http.Request) {
 	ranges, err := s.deps.Store.PrintedRanges(r.Context(), s.person(r).Name)
 	if err != nil {
 		s.record(r, "asn.sheet", "ASN labels", "again", err)
-		scanReply(w, http.StatusInternalServerError, "skrá could not read the printed ranges. Try again.", "bad")
+		scanReply(w, http.StatusInternalServerError, asnNoReadText, "bad")
 		return
 	}
 	if len(ranges) == 0 {

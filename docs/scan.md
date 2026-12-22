@@ -155,7 +155,9 @@ With `asn_range` in the config, the Settings tab shows the next free number for
 a sticker by hand, and makes a PDF of the next 189 labels for a sheet of Avery
 L4731REV, each with a Data Matrix code that Paperless reads. Print it at actual
 size, never at "fit to page". skrá remembers the last number it made a label
-for. Two instances that share a range would hand out the same numbers, so give
+for. The next sheet starts at the next free number, so a number you write by
+hand is used twice unless you file its paper in Paperless before you make that
+sheet. Two instances that share a range would hand out the same numbers, so give
 the range to one of them and set `asn_elsewhere` on the other.
 
 ## 🎛️ Presets

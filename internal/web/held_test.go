@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -458,6 +459,82 @@ func TestHeldFileGoes(t *testing.T) {
 			t.Error("the printed file stayed after CUPS took it")
 		}
 	})
+}
+
+// A second print of a held file while the first is on its way to CUPS, as two
+// tabs or a repeated request send it, prints nothing.
+func TestHeldFilePrintsOnce(t *testing.T) {
+	f := twoJobs()
+	var calls atomic.Int32
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	f.print = func(_, _, _ string, _ cups.JobOptions, doc io.Reader) (int, error) {
+		io.Copy(io.Discard, doc)
+		calls.Add(1)
+		started <- struct{}{}
+		<-release
+		return 51, nil
+	}
+	s, h, _ := heldServer(t, f, &fakePDF{})
+	id := parseHeldReply(t, postHeldUpload(t, s, h, "once.png", pngBytes(t))).ID
+	form := url.Values{"printer": {"Virtual-MFC"}, "held": {id}}
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- postTo(s, h, "/print", form) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the print did not reach CUPS")
+	}
+	second := make(chan *httptest.ResponseRecorder, 1)
+	go func() { second <- postTo(s, h, "/print", form) }()
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-second:
+	case <-time.After(3 * time.Second):
+		t.Error("the second print was sent to CUPS too")
+	}
+	close(release)
+	if rec == nil {
+		rec = <-second
+	}
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "being printed") {
+		t.Errorf("the second print: %d %q, want 409", rec.Code, rec.Body.String())
+	}
+	if rec := <-first; rec.Code != http.StatusOK {
+		t.Errorf("the first print: %d %q", rec.Code, rec.Body.String())
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("CUPS got the file %d times, want once", n)
+	}
+}
+
+// A page too large to draw at the preview's resolution is drawn at the lower
+// one that fits, and one that never fits says so.
+func TestPreviewOfAHugePage(t *testing.T) {
+	// The reader of a PDF and the drawing of one bound a page alike.
+	if helper.MaxPixels != pdfMaxPixels {
+		t.Errorf("helper.MaxPixels = %d, pdfMaxPixels = %d", helper.MaxPixels, pdfMaxPixels)
+	}
+	fits := 36
+	pdf := &fakePDF{draw: func(_ context.Context, _ string, page, dpi int) (io.ReadCloser, error) {
+		if dpi > fits || fits == 0 {
+			return nil, &helper.PageTooLarge{Page: page, Fits: fits}
+		}
+		return io.NopCloser(bytes.NewReader(tinyJPEGBytes())), nil
+	}}
+	s, h, _ := heldServer(t, twoJobs(), pdf)
+	id := parseHeldReply(t, postHeldUpload(t, s, h, "poster.pdf", []byte("%PDF-1.4\nposter\n"))).ID
+	if rec := get(h, "/print/file/"+id+"/page/1"); rec.Code != http.StatusOK {
+		t.Errorf("a huge page: %d %q", rec.Code, rec.Body.String())
+	}
+	if calls := pdf.drawCalls(); len(calls) != 2 || calls[1].dpi != 36 {
+		t.Errorf("DrawPDF calls = %+v, want a second one at 36 dpi", calls)
+	}
+	fits = 0
+	rec := get(h, "/print/file/"+id+"/page/1")
+	if rec.Code != http.StatusUnprocessableEntity || rec.Body.String() != "This page is too large to show." {
+		t.Errorf("a page that never fits: %d %q", rec.Code, rec.Body.String())
+	}
 }
 
 func TestHeldFileBelongsToItsPerson(t *testing.T) {

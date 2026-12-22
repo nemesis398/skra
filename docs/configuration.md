@@ -19,7 +19,7 @@ unknown key is an error.
 | `folder_roots` | `Home` at `~/` | Where the picker `another folder …` may go, each as `{"name": "Home", "path": "~/"}`. A scan can be saved to any folder below them that is not hidden. An empty list turns the picker off. |
 | `scanners` | none | Scanners to list before the ones the network announces, each as `{"name": "Brother", "url": "http://192.0.2.7/eSCL"}`: a name to show and the `http` or `https` address of its eSCL root. |
 | `paperless` | none | Paperless to send scans to, as `{"url": "https://paperless.example", "token_file": "~/.config/skra/paperless-token"}`. `url` is `https` only. |
-| `asn_range` | none | The archive serial numbers this skra prints labels for, as `{"from": 1, "to": 9999, "printed": 189}`. `printed` is the last number you had printed before skra kept count, and may be left out. Without the key there is no label section. |
+| `asn_range` | none | The archive serial numbers this skra prints labels for, as `{"from": 1, "to": 9999, "printed": 189}`. `printed` is the last number you had printed before skra kept count, and may be left out. The range holds at least 189 numbers, one sheet; numbers at its end that do not fill a sheet stay unused. Without the key there is no label section. |
 | `asn_elsewhere` | `false` | Set it when another skra prints the labels for this Paperless. The Settings tab then says so. |
 | `title_ai` | none | A language model that suggests titles, as `{"url": "https://api.example/v1", "model": "small", "token_file": "~/.config/skra/title-token"}`. `url` speaks the OpenAI chat API and is `https`, or `http` to this machine. `token_file` may be left out. |
 

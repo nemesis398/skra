@@ -36,6 +36,8 @@ const (
 	heldGoneText      = "That file is no longer here. Drop it again."
 	heldNoPageText    = "There is no such page in this file. Reload the page."
 	heldNoPicture     = "This file has no page picture."
+	heldPageTooLarge  = "This page is too large to show."
+	heldBusyText      = "That file is being printed. Wait a moment."
 	heldWithFileText  = "Send either a file or a held file, not both."
 	heldDropFailed    = "Could not drop the file. Try again."
 	heldKeepFailed    = "Could not keep the file. Check the state directory and try again."
@@ -60,7 +62,7 @@ type heldFile struct {
 	note             string
 	seq              uint64
 	used             time.Time
-	printing         int
+	printing         bool
 }
 
 // heldReply is the JSON answer to POST /print/file.
@@ -195,7 +197,7 @@ func (d *desk) expireHeld(now time.Time) {
 	var gone []string
 	d.heldMu.Lock()
 	for id, hf := range d.held {
-		if hf.printing == 0 && !now.Before(hf.used.Add(heldTTL)) {
+		if !hf.printing && !now.Before(hf.used.Add(heldTTL)) {
 			delete(d.held, id)
 			gone = append(gone, id)
 		}
@@ -422,7 +424,7 @@ func (s *Server) storeHeld(w http.ResponseWriter, r *http.Request, part *multipa
 	for len(d.held) > heldMax {
 		var victim *heldFile
 		for _, e := range d.held {
-			if e.printing > 0 {
+			if e.printing {
 				continue
 			}
 			if victim == nil || e.seq < victim.seq {
@@ -515,6 +517,11 @@ func (s *Server) heldPage(w http.ResponseWriter, r *http.Request) {
 			reply(w, http.StatusServiceUnavailable, missing.Error())
 			return
 		}
+		var big *helper.PageTooLarge
+		if errors.As(err, &big) {
+			reply(w, http.StatusUnprocessableEntity, heldPageTooLarge)
+			return
+		}
 		reply(w, http.StatusBadGateway, "Could not draw the page. Try again.")
 		return
 	}
@@ -530,8 +537,9 @@ func (s *Server) heldPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// drawHeldPage draws page n of a PDF at 80 dpi, one drawing at a time in the
-// whole process and with a time limit of 20 seconds each.
+// drawHeldPage draws page n of a PDF at 80 dpi, or at the lower resolution a
+// huge page needs, one drawing at a time in the whole process and with a time
+// limit of 20 seconds each.
 func (s *Server) drawHeldPage(ctx context.Context, path string, n int) ([]byte, error) {
 	h, ok := s.deps.Helpers.(pdfDrawer)
 	if !ok {
@@ -546,6 +554,10 @@ func (s *Server) drawHeldPage(ctx context.Context, path string, n int) ([]byte, 
 	dctx, cancel := context.WithTimeout(ctx, heldDrawTimeout)
 	defer cancel()
 	rc, err := h.DrawPDF(dctx, path, n, heldPageDPI)
+	var big *helper.PageTooLarge
+	if errors.As(err, &big) && big.Fits > 0 {
+		rc, err = h.DrawPDF(dctx, path, n, big.Fits)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -569,9 +581,9 @@ func (s *Server) dropHeld(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, heldGoneText)
 		return
 	}
-	if hf.printing > 0 {
+	if hf.printing {
 		d.heldMu.Unlock()
-		reply(w, http.StatusConflict, "That file is being printed. Wait a moment.")
+		reply(w, http.StatusConflict, heldBusyText)
 		return
 	}
 	name := hf.name
@@ -613,7 +625,13 @@ func (s *Server) printHeld(w http.ResponseWriter, r *http.Request, id, printer s
 		reply(w, http.StatusNotFound, heldGoneText)
 		return
 	}
-	hf.printing++
+	if hf.printing {
+		d.heldMu.Unlock()
+		drain(r)
+		reply(w, http.StatusConflict, heldBusyText)
+		return
+	}
+	hf.printing = true
 	name, format := hf.name, hf.format
 	d.heldMu.Unlock()
 
@@ -622,8 +640,8 @@ func (s *Server) printHeld(w http.ResponseWriter, r *http.Request, id, printer s
 		now := s.now()
 		dir := s.printsDir()
 		d.heldMu.Lock()
-		hf.printing--
-		if sent && hf.printing == 0 {
+		hf.printing = false
+		if sent {
 			delete(d.held, id)
 			d.heldMu.Unlock()
 			if err := removeHeldFile(dir, id); err != nil {
@@ -631,9 +649,7 @@ func (s *Server) printHeld(w http.ResponseWriter, r *http.Request, id, printer s
 			}
 			return
 		}
-		if !sent && hf.printing == 0 {
-			hf.used = now
-		}
+		hf.used = now
 		d.heldMu.Unlock()
 	}()
 
@@ -647,7 +663,7 @@ func (s *Server) printHeld(w http.ResponseWriter, r *http.Request, id, printer s
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			d.heldMu.Lock()
-			if d.held[id] == hf && hf.printing <= 1 {
+			if d.held[id] == hf {
 				delete(d.held, id)
 			}
 			d.heldMu.Unlock()

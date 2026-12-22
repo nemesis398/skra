@@ -38,6 +38,18 @@ const (
 	minConfidence = 30
 )
 
+// MaxPixels caps the picture of one drawn PDF page at 60 megapixels. A larger
+// one would fill the temp folder and memory before its size could be seen.
+const MaxPixels = 60_000_000
+
+// PageTooLarge says that a page would be drawn with more than MaxPixels. Fits
+// is the highest resolution it can be drawn at, 0 when there is none.
+type PageTooLarge struct{ Page, Fits int }
+
+func (e *PageTooLarge) Error() string {
+	return fmt.Sprintf("page %d of the PDF is too large to draw", e.Page)
+}
+
 // Set holds the paths of the helper programs; an empty one is not installed.
 type Set struct{ Tesseract, Reader, Draw, Info string }
 
@@ -245,19 +257,48 @@ func abs(path string) (string, error) {
 	return filepath.Abs(path)
 }
 
-// langCache holds the language argument for Tesseract, asked once per
-// program path with --list-langs.
-var (
-	langMu    sync.Mutex
-	langCache = map[string]string{}
-)
+// answers keeps what a program said about itself, asked once per program
+// path. A caller takes its turn over a channel and not a mutex, so one whose
+// context ends stops waiting for a program that hangs.
+type answers struct{ byPath sync.Map } // path to *answer
+
+type answer struct {
+	turn  chan struct{}
+	known bool
+	v     string
+}
+
+// get returns the answer of the program at path, from ask when there is none
+// yet. A failed ask is not kept, so the next caller asks again.
+func (a *answers) get(ctx context.Context, name, path string, ask func() (string, error)) (string, error) {
+	e, _ := a.byPath.LoadOrStore(path, &answer{turn: make(chan struct{}, 1)})
+	got := e.(*answer)
+	select {
+	case got.turn <- struct{}{}:
+	case <-ctx.Done():
+		return "", fmt.Errorf("%s: %w", name, ctx.Err())
+	}
+	defer func() { <-got.turn }()
+	if !got.known {
+		v, err := ask()
+		if err != nil {
+			return "", err
+		}
+		got.v, got.known = v, true
+	}
+	return got.v, nil
+}
+
+// langCache holds the language argument for Tesseract, from --list-langs.
+var langCache answers
 
 func (s Set) languages(ctx context.Context) (string, error) {
-	langMu.Lock()
-	defer langMu.Unlock()
-	if v, ok := langCache[s.Tesseract]; ok {
-		return v, nil
-	}
+	return langCache.get(ctx, "tesseract", s.Tesseract, func() (string, error) {
+		return s.listLanguages(ctx)
+	})
+}
+
+func (s Set) listLanguages(ctx context.Context) (string, error) {
 	out, _, err := run(ctx, "tesseract", s.Tesseract, nil, "--list-langs")
 	if err != nil {
 		return "", err
@@ -276,9 +317,7 @@ func (s Set) languages(ctx context.Context) (string, error) {
 			pick = append(pick, lang)
 		}
 	}
-	v := strings.Join(pick, "+")
-	langCache[s.Tesseract] = v
-	return v, nil
+	return strings.Join(pick, "+"), nil
 }
 
 func tesseractEnv() []string { return []string{"OMP_THREAD_LIMIT=1"} }
@@ -419,25 +458,17 @@ func parseUpright(out []byte) (rotate int, confidence float64, ok bool) {
 }
 
 // formatCache holds the -formats list of every format ZXingReader's own help
-// names, asked once per program path.
-var (
-	formatMu    sync.Mutex
-	formatCache = map[string]string{}
-)
+// names.
+var formatCache answers
 
 func (s Set) formats(ctx context.Context) (string, error) {
-	formatMu.Lock()
-	defer formatMu.Unlock()
-	if v, ok := formatCache[s.Reader]; ok {
-		return v, nil
-	}
-	out, _, err := run(ctx, "ZXingReader", s.Reader, nil, "--help")
-	if err != nil {
-		return "", err
-	}
-	v := parseFormats(out)
-	formatCache[s.Reader] = v
-	return v, nil
+	return formatCache.get(ctx, "ZXingReader", s.Reader, func() (string, error) {
+		out, _, err := run(ctx, "ZXingReader", s.Reader, nil, "--help")
+		if err != nil {
+			return "", err
+		}
+		return parseFormats(out), nil
+	})
 }
 
 // parseFormats pulls the format names out of ZXingReader's help, where each
@@ -650,8 +681,15 @@ func (s Set) PDFPageSize(ctx context.Context, pdf string, page int) (wPt, hPt fl
 	return 0, 0, fmt.Errorf("pdfinfo: no size for page %d", page)
 }
 
+// pixels is how many the picture of a page of wPt by hPt points has at dpi.
+// No side of a picture is shorter than one pixel.
+func pixels(wPt, hPt float64, dpi int) float64 {
+	return max(1, wPt/72*float64(dpi)) * max(1, hPt/72*float64(dpi))
+}
+
 // DrawPDF draws one page of a PDF as JPEG at dpi. The caller closes the
-// returned reader.
+// returned reader. A page whose picture would pass MaxPixels is not drawn and
+// is a *PageTooLarge.
 func (s Set) DrawPDF(ctx context.Context, pdf string, page, dpi int) (io.ReadCloser, error) {
 	if s.Draw == "" {
 		return nil, &Missing{Program: "pdftoppm"}
@@ -659,6 +697,18 @@ func (s Set) DrawPDF(ctx context.Context, pdf string, page, dpi int) (io.ReadClo
 	pdf, err := abs(pdf)
 	if err != nil {
 		return nil, err
+	}
+	wPt, hPt, err := s.PDFPageSize(ctx, pdf, page)
+	if err != nil {
+		return nil, err
+	}
+	// Asked this way round so that a size that is no number is refused too.
+	if !(pixels(wPt, hPt, dpi) <= MaxPixels) {
+		fits := dpi - 1
+		for fits > 0 && !(pixels(wPt, hPt, fits) <= MaxPixels) {
+			fits--
+		}
+		return nil, &PageTooLarge{Page: page, Fits: fits}
 	}
 	dir, err := os.MkdirTemp("", "skra-draw-")
 	if err != nil {

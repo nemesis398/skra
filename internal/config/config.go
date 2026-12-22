@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nemesis398/skra/internal/labels"
 )
 
 // Config is the content of ~/.config/skra/config.json.
@@ -342,8 +344,9 @@ func validate(cfg Config) error {
 	return nil
 }
 
-// checkASNRange requires the label range to hold five digit numbers and the
-// last printed number to be 0 or between one before the start and the end.
+// checkASNRange requires the label range to hold five digit numbers, at least
+// one sheet of them, and the last printed number to be 0 or between one before
+// the start and the end.
 func checkASNRange(r ASNRange) error {
 	switch {
 	case r.From < 1:
@@ -352,6 +355,8 @@ func checkASNRange(r ASNRange) error {
 		return fmt.Errorf("asn_range.to: %d is above 99999", r.To)
 	case r.From >= r.To:
 		return fmt.Errorf("asn_range: from %d must be below to %d", r.From, r.To)
+	case r.To-r.From+1 < labels.PerSheet:
+		return fmt.Errorf("asn_range: from %d to %d holds fewer than the %d numbers of one sheet", r.From, r.To, labels.PerSheet)
 	case r.Printed != 0 && r.Printed < r.From-1 || r.Printed > r.To:
 		return fmt.Errorf("asn_range.printed: %d is not between %d and %d", r.Printed, r.From-1, r.To)
 	}
