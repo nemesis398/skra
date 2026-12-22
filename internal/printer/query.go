@@ -39,6 +39,7 @@ const maxAnswer = 1 << 20
 type Live struct {
 	Reachable bool
 	Markers   []cups.Marker
+	Trays     []Tray
 	Reasons   []string
 	Message   string
 	At        time.Time
@@ -46,6 +47,15 @@ type Live struct {
 	// asked, so the printer is not away either: the caller treats it as a
 	// queue that is not queried.
 	Own bool
+}
+
+// Tray is one input tray the printer reported. Status sums the Printer MIB's
+// subunit status bits, and Level is the remaining capacity as printer-input-tray
+// numbers it: -2 unknown, -3 at least one sheet, 0 empty.
+type Tray struct {
+	Name   string
+	Status int
+	Level  int
 }
 
 // ErrOwnHost is what a Resolver returns for a service this machine offers
@@ -210,7 +220,7 @@ func refuseOwnCUPS(_, address string, _ syscall.RawConn) error {
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 var statusAttrs = []string{"marker-names", "marker-levels", "marker-colors", "marker-types",
-	"printer-state-reasons", "printer-state-message"}
+	"printer-state-reasons", "printer-state-message", "printer-input-tray"}
 
 // resolved remembers the ipp:// address of each dnssd:// URI that resolved,
 // so the hub does not send a multicast question every few seconds. A failed
@@ -276,10 +286,112 @@ func Query(ctx context.Context, deviceURI string, r Resolver) Live {
 	if gs := res.Of(ipp.GroupPrinter); len(gs) > 0 {
 		g := gs[0]
 		live.Markers = cups.MarkersFrom(g)
+		live.Trays = traysFromText(g.Strings("printer-input-tray"))
 		live.Reasons = g.Strings("printer-state-reasons")
 		live.Message = g.String("printer-state-message")
 	}
 	return live
+}
+
+// traysFromText reads the values of printer-input-tray. Each value is one tray
+// in the PWG 5100.13 form, "name=TRAY1;level=-2;status=0;..." with a
+// backslash escaping the next character. A value that is malformed, has no
+// name or is named AUTO is left out.
+func traysFromText(values []string) []Tray {
+	var out []Tray
+	for _, v := range values {
+		if t, ok := trayFromText(v); ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func trayFromText(s string) (Tray, bool) {
+	t := Tray{Level: -2}
+	level, status := "", ""
+	for _, field := range splitEscaped(s, ';') {
+		if field == "" {
+			continue
+		}
+		k, v, ok := cutEscaped(field, '=')
+		if !ok {
+			return Tray{}, false
+		}
+		switch unescapeTray(k) {
+		case "name":
+			t.Name = unescapeTray(v)
+		case "level":
+			level = unescapeTray(v)
+		case "status":
+			status = unescapeTray(v)
+		}
+	}
+	if t.Name == "" || strings.EqualFold(t.Name, "AUTO") {
+		return Tray{}, false
+	}
+	if level != "" {
+		n, err := strconv.Atoi(level)
+		if err != nil {
+			return Tray{}, false
+		}
+		t.Level = n
+	}
+	if status != "" {
+		n, err := strconv.Atoi(status)
+		if err != nil {
+			return Tray{}, false
+		}
+		t.Status = n
+	}
+	return t, true
+}
+
+// splitEscaped splits s at sep, leaving a character after a backslash inside
+// its field.
+func splitEscaped(s string, sep byte) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == sep {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
+}
+
+// cutEscaped splits s at the first unescaped sep.
+func cutEscaped(s string, sep byte) (before, after string, ok bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == sep {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
+}
+
+// unescapeTray removes the backslash before an escaped character.
+func unescapeTray(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // fetch sends Get-Printer-Attributes to an ipp:// or ipps:// URI and returns
