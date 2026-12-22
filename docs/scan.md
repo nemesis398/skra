@@ -21,9 +21,9 @@ edge of the sheet, and straightens and crops the page to it. When it is not
 sure, it leaves the page whole and says so. White paper on the white lid is the
 hard case, and a dark sheet behind the paper helps.
 
-The pages of a PDF join a scan with `add a PDF`, or by dropping the file on the
-pages. Each one is drawn as a picture, so its text layer is lost, and the page
-says so. This needs Poppler.
+The pages of a PDF join a scan with `add a PDF`, or by dropping one or more
+files on the pages. Each page is drawn as a picture, so its text layer is lost,
+and the page says so. A scan holds at most 200 pages. This needs Poppler.
 
 `copy` scans and prints at once, with the print preset picked beside it: whole
 pages, with nothing cropped or left out, and the scan is discarded once CUPS

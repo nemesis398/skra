@@ -142,6 +142,7 @@ if (scanButton("pdf")) {
   const input = document.createElement("input");
   input.type = "file";
   input.accept = "application/pdf,.pdf";
+  input.multiple = true;
   input.hidden = true;
   document.body.append(input);
   input.addEventListener("change", () => {
