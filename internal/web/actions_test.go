@@ -16,6 +16,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -417,7 +418,7 @@ func TestPrintStreamsTheFileToCUPS(t *testing.T) {
 		t.Errorf("Print got %+v", got)
 	}
 	want := cups.JobOptions{Sides: "two-sided-long-edge", Color: "monochrome", Hold: true}
-	if got.o != want {
+	if !reflect.DeepEqual(got.o, want) {
 		t.Errorf("options = %+v, want %+v", got.o, want)
 	}
 	if got.doc != pdf {
@@ -1007,7 +1008,7 @@ func TestPrintPassesCopiesQualityPaper(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
 	}
-	if want := (cups.JobOptions{Copies: 2, Quality: 3, Media: "iso_a5_148x210mm"}); got != want {
+	if want := (cups.JobOptions{Copies: 2, Quality: 3, Media: "iso_a5_148x210mm"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("CUPS was given %+v, want %+v", got, want)
 	}
 	// Empty fields are not sent: the queue's own defaults apply.
@@ -1015,7 +1016,7 @@ func TestPrintPassesCopiesQualityPaper(t *testing.T) {
 	if rec = printWith(s, h, [2]string{"copies", ""}, [2]string{"quality", ""}, [2]string{"paper", ""}); rec.Code != 200 {
 		t.Fatalf("empty fields: status %d, body %q", rec.Code, rec.Body.String())
 	}
-	if want := (cups.JobOptions{}); got != want {
+	if want := (cups.JobOptions{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("empty fields gave %+v, want %+v", got, want)
 	}
 }
@@ -1071,7 +1072,7 @@ func TestPrintWithoutOptionsStaysAsToday(t *testing.T) {
 	if rec := printWith(s, h, [2]string{"sides", "one-sided"}); rec.Code != 200 {
 		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
 	}
-	if want := (cups.JobOptions{Sides: "one-sided"}); got != want {
+	if want := (cups.JobOptions{Sides: "one-sided"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("CUPS was given %+v, want %+v", got, want)
 	}
 }
