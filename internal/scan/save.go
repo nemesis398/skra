@@ -286,21 +286,8 @@ func savePlan(title, ext string, perPage bool, docs [][]Page, names []string, no
 		return nil, errNoPages
 	}
 	if len(docs) == 1 {
-		base := dated(cleanTitle(title, now, ext), now)
-		if !perPage {
-			return []saveFile{{doc: 0, base: base}}, nil
-		}
-		plan := make([]saveFile, len(docs[0]))
-		for j := range docs[0] {
-			tail := ""
-			if len(docs[0]) > 1 {
-				tail = " " + strconv.Itoa(j+1)
-			}
-			plan[j] = saveFile{doc: 0, page: j, base: base, tail: tail}
-		}
-		return plan, nil
-	}
-	if len(names) == 0 {
+		names = []string{dated(cleanTitle(title, now, ext), now)}
+	} else if len(names) == 0 {
 		var err error
 		names, err = SplitNames("", title, ext, docs, now)
 		if err != nil {

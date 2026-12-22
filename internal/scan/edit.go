@@ -262,26 +262,9 @@ func sampleClamped(pix []byte, area image.Rectangle, w, h int, u, v float64) uin
 	x, y := u-0.5, v-0.5
 	x0, y0 := int(math.Floor(x)), int(math.Floor(y))
 	tx, ty := x-float64(x0), y-float64(y0)
-	clampX := func(i int) int {
-		if i < 0 {
-			return 0
-		}
-		if i >= w {
-			return w - 1
-		}
-		return i
-	}
-	clampY := func(i int) int {
-		if i < 0 {
-			return 0
-		}
-		if i >= h {
-			return h - 1
-		}
-		return i
-	}
-	x0, x1 := clampX(x0), clampX(x0+1)
-	y0, y1 := clampY(y0), clampY(y0+1)
+	clamp := func(i, n int) int { return max(0, min(i, n-1)) }
+	x0, x1 := clamp(x0, w), clamp(x0+1, w)
+	y0, y1 := clamp(y0, h), clamp(y0+1, h)
 	at := func(x, y int) float64 {
 		return float64(pix[(y-area.Min.Y)*area.Dx()+x-area.Min.X])
 	}

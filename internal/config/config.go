@@ -197,7 +197,7 @@ func Load(path string) (Config, error) {
 		}
 	}
 	if cfg.TitleAI != nil && cfg.TitleAI.TokenFile != "" {
-		if cfg.TitleAI.TokenFile, err = titleTokenFile(cfg.TitleAI.TokenFile); err != nil {
+		if cfg.TitleAI.TokenFile, err = tokenFile(cfg.TitleAI.TokenFile); err != nil {
 			return Config{}, fmt.Errorf("title_ai.token_file: %w", err)
 		}
 	}
@@ -240,20 +240,8 @@ func scanFolders(cfg *Config, data []byte) error {
 	if len(cfg.ScanFolders) == 0 {
 		return errors.New("scan_folders: empty; list at least one folder, such as {\"name\":\"Scans\",\"path\":\"~/Nextcloud/Documents/Scans\"}")
 	}
-	seen := make(map[string]bool, len(cfg.ScanFolders))
-	for i, f := range cfg.ScanFolders {
-		if strings.TrimSpace(f.Name) == "" {
-			return fmt.Errorf("scan_folders[%d]: no name", i)
-		}
-		if seen[f.Name] {
-			return fmt.Errorf("scan_folders[%d]: the name %q comes twice", i, f.Name)
-		}
-		seen[f.Name] = true
-		dir, err := scanFolder(f.Path)
-		if err != nil {
-			return fmt.Errorf("scan_folders[%d] (%s): %w", i, f.Name, err)
-		}
-		cfg.ScanFolders[i].Path = dir
+	if err := checkFolders("scan_folders", cfg.ScanFolders); err != nil {
+		return err
 	}
 	cfg.ScanFolder = cfg.ScanFolders[0].Path
 	return nil
@@ -278,20 +266,26 @@ func folderRoots(cfg *Config, data []byte) error {
 	if cfg.FolderRoots == nil {
 		return errors.New(`folder_roots: null; list folders as {"name":"Home","path":"~/"} or [] to turn the picker off`)
 	}
-	seen := make(map[string]bool, len(cfg.FolderRoots))
-	for i, f := range cfg.FolderRoots {
+	return checkFolders("folder_roots", cfg.FolderRoots)
+}
+
+// checkFolders requires every folder of the list under key to have a name of
+// its own and a path scanFolder accepts, and puts the expanded path in place.
+func checkFolders(key string, folders []Folder) error {
+	seen := make(map[string]bool, len(folders))
+	for i, f := range folders {
 		if strings.TrimSpace(f.Name) == "" {
-			return fmt.Errorf("folder_roots[%d]: no name", i)
+			return fmt.Errorf("%s[%d]: no name", key, i)
 		}
 		if seen[f.Name] {
-			return fmt.Errorf("folder_roots[%d]: the name %q comes twice", i, f.Name)
+			return fmt.Errorf("%s[%d]: the name %q comes twice", key, i, f.Name)
 		}
 		seen[f.Name] = true
 		dir, err := scanFolder(f.Path)
 		if err != nil {
-			return fmt.Errorf("folder_roots[%d] (%s): %w", i, f.Name, err)
+			return fmt.Errorf("%s[%d] (%s): %w", key, i, f.Name, err)
 		}
-		cfg.FolderRoots[i].Path = dir
+		folders[i].Path = dir
 	}
 	return nil
 }
@@ -312,34 +306,13 @@ func scanFolder(dir string) (string, error) {
 	return filepath.Clean(dir), nil
 }
 
-// tokenFile expands a leading ~/ and requires an absolute path, the way
-// scanFolder does. The path comes back cleaned.
+// tokenFile is scanFolder for the file that holds an API token. Load passes
+// an empty path only for Paperless, whose message names it.
 func tokenFile(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("empty; name the file that holds the Paperless API token")
 	}
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		path = filepath.Join(os.Getenv("HOME"), rest)
-	}
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("%q is not an absolute path; write it as /… or ~/…", path)
-	}
-	return filepath.Clean(path), nil
-}
-
-// titleTokenFile expands a leading ~/ and requires an absolute path for the
-// title model's token file, as tokenFile does for Paperless.
-func titleTokenFile(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("empty; name the file that holds the title model's API token")
-	}
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		path = filepath.Join(os.Getenv("HOME"), rest)
-	}
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("%q is not an absolute path; write it as /… or ~/…", path)
-	}
-	return filepath.Clean(path), nil
+	return scanFolder(path)
 }
 
 func validate(cfg Config) error {

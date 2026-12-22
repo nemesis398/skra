@@ -245,7 +245,7 @@ func abs(path string) (string, error) {
 	return filepath.Abs(path)
 }
 
-// tesseractLang is the language argument for Tesseract. It is asked once per
+// langCache holds the language argument for Tesseract, asked once per
 // program path with --list-langs.
 var (
 	langMu    sync.Mutex
@@ -418,8 +418,8 @@ func parseUpright(out []byte) (rotate int, confidence float64, ok bool) {
 	return rotate, confidence, ok
 }
 
-// formatArgs is the -formats list of every format ZXingReader's own help
-// names. It is asked once per program path.
+// formatCache holds the -formats list of every format ZXingReader's own help
+// names, asked once per program path.
 var (
 	formatMu    sync.Mutex
 	formatCache = map[string]string{}

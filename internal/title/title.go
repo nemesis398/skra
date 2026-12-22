@@ -465,23 +465,13 @@ func collapse(s string) string {
 // breaks and slashes with spaces, collapses white space and trims stray
 // signs from the ends.
 func clean(s string) string {
-	var b strings.Builder
-	pending := false
-	for _, r := range s {
-		if r == '/' || r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) ||
-			unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
-			if b.Len() > 0 {
-				pending = true
-			}
-			continue
+	s = strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' {
+			return ' '
 		}
-		if pending {
-			b.WriteRune(' ')
-			pending = false
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimFunc(b.String(), isStrayEdge)
+		return r
+	}, s)
+	return strings.TrimFunc(collapse(s), isStrayEdge)
 }
 
 func isStrayEdge(r rune) bool {

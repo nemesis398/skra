@@ -209,6 +209,19 @@ type Document struct {
 	ASN   int
 }
 
+// filed is a Document from the fields Paperless answers with. A page count or
+// serial number it has not set, or one below zero, is 0.
+func filed(id int, title string, pages, asn *int) Document {
+	doc := Document{ID: id, Title: title}
+	if pages != nil {
+		doc.Pages = max(0, *pages)
+	}
+	if asn != nil {
+		doc.ASN = max(0, *asn)
+	}
+	return doc
+}
+
 // ByASN is the filed document whose archive serial number is asn.
 func (c *Client) ByASN(ctx context.Context, asn int) (Document, bool, error) {
 	var p struct {
@@ -227,14 +240,7 @@ func (c *Client) ByASN(ctx context.Context, asn int) (Document, bool, error) {
 		if d.ArchiveSerialNumber != nil && *d.ArchiveSerialNumber != asn {
 			continue
 		}
-		doc := Document{ID: d.ID, Title: d.Title}
-		if d.PageCount != nil {
-			doc.Pages = max(0, *d.PageCount)
-		}
-		if d.ArchiveSerialNumber != nil {
-			doc.ASN = max(0, *d.ArchiveSerialNumber)
-		}
-		return doc, true, nil
+		return filed(d.ID, d.Title, d.PageCount, d.ArchiveSerialNumber), true, nil
 	}
 	return Document{}, false, nil
 }
@@ -288,14 +294,7 @@ func (c *Client) FindByFileName(ctx context.Context, name string) ([]Document, e
 		if !strings.EqualFold(d.OriginalName, name) {
 			continue
 		}
-		doc := Document{ID: d.ID, Title: d.Title}
-		if d.PageCount != nil {
-			doc.Pages = max(0, *d.PageCount)
-		}
-		if d.ArchiveSerialNumber != nil {
-			doc.ASN = max(0, *d.ArchiveSerialNumber)
-		}
-		docs = append(docs, doc)
+		docs = append(docs, filed(d.ID, d.Title, d.PageCount, d.ArchiveSerialNumber))
 	}
 	slices.SortFunc(docs, func(a, b Document) int { return cmp.Compare(a.ID, b.ID) })
 	return docs, nil
