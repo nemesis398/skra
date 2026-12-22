@@ -193,6 +193,8 @@ td.ja .btn + .btn { margin-left:6px; }
 .folderpick .crumbs a { color:var(--accent); }
 .folderpick .frow { grid-template-columns:auto minmax(0, 1fr) auto; }
 .folderpick .dirs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; max-height:12rem; overflow:auto; }
+/* The folder shown has a cancel of its own beside "use this folder". */
+#folder-view:has([data-folder-use]) ~ .row { display:none; }
 [type=checkbox] { appearance:none; width:14px; height:14px; border:1px solid var(--s2); background:var(--base); vertical-align:-2px; margin-right:6px; cursor:pointer; }
 [type=checkbox]:checked { background:var(--accent); border-color:var(--accent); }
 

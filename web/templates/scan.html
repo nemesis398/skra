@@ -120,7 +120,7 @@
 {{- if .ASN}}<div class="pgasn">ASN {{.ASN}}</div>{{end -}}
 {{- if eq .Sheet "found"}}<div class="pgsize">automatic size</div>{{end -}}
 </div>{{end}}
-{{- if and .Pages $idle}}<div class="after">{{if .PDF}}<div class="scanmsg need">This scan began with a PDF file, so a scanner cannot add to it. Add another PDF.</div>{{else}}<button type="button" class="more" data-scan="more">scan more</button>{{end}}{{if .Upright}}<button type="button" class="more" data-scan="upright" title="Turn all pages upright">turn all upright</button>{{end}}</div>{{end -}}
+{{- if and .Pages $idle}}<div class="after">{{if .PDF}}<div class="scanmsg">This scan began with a PDF file, so a scanner cannot add to it. Add another PDF.</div>{{else}}<button type="button" class="more" data-scan="more">scan more</button>{{end}}{{if .Upright}}<button type="button" class="more" data-scan="upright" title="Turn all pages upright">turn all upright</button>{{end}}</div>{{end -}}
 </div>
 </div>{{end}}{{range .Filed}}{{if eq (len .Docs) 1}}{{$d := index .Docs 0}}<div class="filed">In Paperless: {{.Title}} · {{$d.ASNText}}{{if $d.Pages}} · {{$d.PagesText}}{{end}} · <a href="{{$d.URL}}">open</a>{{range .Missing}}<div class="need">{{.}}</div>{{end}}</div>
 {{else}}<details class="filed"><summary>In Paperless: {{.Title}}</summary>{{range .Docs}}<div class="fdoc"><a href="{{.URL}}">{{.Title}}</a> · {{.ASNText}}{{if .Pages}} · {{.PagesText}}{{end}}</div>{{end}}</details>{{range .Missing}}<div class="filed need">{{.}}</div>{{end}}

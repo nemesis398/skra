@@ -88,5 +88,5 @@
 <div class="dirs">{{range .Dirs}}<button type="button" class="btn sm" data-folder-go="{{.Path}}">{{.Name}}</button>{{else}}<div class="empty">No folders here.</div>{{end}}</div>
 {{if .More}}<div class="hint">The list stops at 500 folders. Pick one of these or make a new folder.</div>{{end}}
 <div class="frow"><label class="k" for="folder-new-name">new folder</label><input class="f" id="folder-new-name" type="text" maxlength="200" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-folder-new>new folder</button></div>
-<div class="row wrap"><button type="button" class="btn go" data-folder-use="{{.Path}}">use this folder</button></div>
+<div class="row wrap"><button type="button" class="btn" data-folder="cancel">cancel</button><button type="button" class="btn go" data-folder-use="{{.Path}}">use this folder</button></div>
 {{end}}</div>{{end}}
