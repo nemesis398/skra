@@ -43,6 +43,7 @@ var queueActions = map[string]struct {
 func (s *Server) printerRoutes(mux *http.ServeMux) {
 	s.addRoutes(mux)
 	s.logRoutes(mux)
+	s.sizeRoutes(mux)
 	mux.HandleFunc("GET /printers/{name}/settings", s.settingsPanel)
 	mux.HandleFunc("POST /printers/{name}/settings", s.saveSettings)
 	for act := range queueActions {
@@ -162,7 +163,17 @@ func (s *Server) queueAction(act string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 		defer cancel()
-		p, all, ok := s.resolve(ctx, w, r)
+		// Only a delete waits for its turn: a change of the PPD that came after
+		// it would make the queue again.
+		find := func(ctx context.Context, w http.ResponseWriter, r *http.Request) (cups.Printer, []cups.Printer, func(), bool) {
+			p, all, ok := s.resolve(ctx, w, r)
+			return p, all, func() {}, ok
+		}
+		if act == "delete" {
+			find = s.resolveLocked
+		}
+		p, all, unlock, ok := find(ctx, w, r)
+		defer unlock()
 		if !ok {
 			return
 		}
@@ -417,6 +428,7 @@ type settingsView struct {
 	Media, Policy                                     selView
 
 	Commands []commandView
+	Sizes    sizesView
 }
 
 var (
@@ -434,6 +446,9 @@ func mediaLabel(m string) string {
 	parts := strings.Split(m, "_")
 	if len(parts) < 3 {
 		return m
+	}
+	if size := sizeWords(m); size != m {
+		return size
 	}
 	name := strings.Join(parts[1:len(parts)-1], " ")
 	if paperName.MatchString(name) {
@@ -502,7 +517,14 @@ func (s *Server) settingsPanel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.fragment(w, "settings", settingsFor(p, s.declared(p.Name)), "Could not render the settings.")
+	sv := settingsFor(p, s.declared(p.Name))
+	// The rest of the settings stands without the PPD, so it gets less time.
+	read, stop := context.WithTimeout(ctx, queueOptionsRead)
+	defer stop()
+	ppd, err := s.deps.CUPS.PPD(read, p.Name)
+	sv.Media = selectOf("c-media", "media", offeredMedia(p), ownPaperLabel(cups.ReadOptions(ppd)), p.MediaDefault)
+	sv.Sizes = sizesFor(p.Name, ppd, err)
+	s.fragment(w, "settings", sv, "Could not render the settings.")
 }
 
 func settingsFor(p cups.Printer, declared bool) settingsView {
@@ -520,7 +542,6 @@ func settingsFor(p cups.Printer, declared bool) settingsView {
 		Sides:   segOf("sides", p.SidesSupported, sidesWords.Replace, p.SidesDefault),
 		Color:   segOf("color", p.ColorSupported, colorLabel, p.ColorDefault),
 		Quality: segOf("quality", quality, qualityLabel, strconv.Itoa(p.QualityDefault)),
-		Media:   selectOf("c-media", "media", offeredMedia(p), mediaLabel, p.MediaDefault),
 		Policy:  selectOf("c-policy", "policy", p.ErrorPolicies, policyLabel, p.ErrorPolicy),
 	}
 	if sv.Title == "" {
@@ -538,10 +559,10 @@ func settingsFor(p cups.Printer, declared bool) settingsView {
 }
 
 // offeredMedia is the paper the settings offer: what the queue supports,
-// without the custom sizes, which need a width and a height that the select
-// cannot take. The panel shows these and a post may choose these.
+// without the limits of a queue that takes any size, as the select cannot take a
+// width and a height. A size a person added is one of them. The panel shows these and a post may choose these.
 func offeredMedia(p cups.Printer) []string {
-	return slices.DeleteFunc(slices.Clone(p.MediaSupported), func(m string) bool { return strings.HasPrefix(m, "custom_") })
+	return slices.DeleteFunc(slices.Clone(p.MediaSupported), sizeLimit)
 }
 
 func qualityLabel(v string) string {
@@ -709,7 +730,8 @@ func (s *Server) planSettings(ctx context.Context, p cups.Printer, f url.Values)
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 	defer cancel()
-	p, all, ok := s.resolve(ctx, w, r)
+	p, all, unlock, ok := s.resolveLocked(ctx, w, r)
+	defer unlock()
 	if !ok {
 		return
 	}

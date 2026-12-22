@@ -29,6 +29,8 @@ type CUPS interface {
 	Restart(ctx context.Context, id int) error
 	Move(ctx context.Context, id int, to string) error
 	Options(ctx context.Context, printer string) (cups.QueueOptions, error)
+	PPD(ctx context.Context, printer string) ([]byte, error)
+	SetPPD(ctx context.Context, printer string, ppd []byte) error
 	Print(ctx context.Context, printer, name, format string, o cups.JobOptions, doc io.Reader) (int, error)
 	PrintTestPage(ctx context.Context, printer string, hold bool) (int, error)
 

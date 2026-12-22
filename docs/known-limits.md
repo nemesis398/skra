@@ -22,6 +22,10 @@
   address alone keeps them. Any change to the address saves it without
   them, and that includes writing the scheme in another case, such as
   `IPP://`. Type them back in with the change.
+- **Your own paper sizes live in the queue's PPD.** A queue that is removed
+  and made anew loses them, and so does one that gets another driver. A queue
+  without a PPD takes none. CUPS 3 will have no PPDs, so this will not work
+  there in its present form.
 - **Declarative systems.** On NixOS or another system that declares queues in
   its configuration, those queues come back after a rebuild. List them in
   `declared_queues` so skra shows them read-only.

@@ -25,11 +25,38 @@ async function loadPanel(name) {
       say(text.trim() || `skrá answered ${res.status}.`, true);
       return;
     }
+    // A size typed but not added yet stays when its own queue loads again.
+    const typed = panelFor === name ? $("size-form") : null;
     panel.innerHTML = text;
+    if (typed) $("size-form")?.replaceWith(typed);
     panelFor = name;
     markSelected();
   } catch (err) {
     if (mine === panelAsked) say("Could not reach skrá. Is it still running?", true);
+  }
+}
+
+// reloadSizes shows what a change of the paper sizes did: their list and the
+// default papers. Everything else in the panel may hold what was typed and not
+// saved, so it stays, and so does a default paper picked but not saved.
+async function reloadSizes(name) {
+  const mine = ++panelAsked;
+  try {
+    const res = await fetch(`/printers/${encodeURIComponent(name)}/settings`, { cache: "no-store" });
+    const text = await res.text();
+    if (mine !== panelAsked || panelFor !== name || !res.ok) return;
+    const fresh = document.createElement("template");
+    fresh.innerHTML = text;
+    const list = fresh.content.getElementById("size-list");
+    if (list) $("size-list")?.replaceWith(list);
+    const was = $("c-media");
+    const media = fresh.content.getElementById("c-media");
+    if (!was || !media) return;
+    if (was.value !== was.dataset.was && [...media.options].some((o) => o.value === was.value)) media.value = was.value;
+    was.replaceWith(media);
+  } catch (err) {
+    // The answer of the change stands in the footer; the list is old until
+    // the panel is opened again.
   }
 }
 
@@ -81,6 +108,17 @@ async function queueAction(b) {
       if (await send(`${base}/settings`, form, b)) await loadPanel(q);
       return;
     }
+    case "size-add": {
+      const root = $("size-form");
+      if (!root || !(await send(`${base}/sizes/add`, addForm(root), b))) return;
+      for (const el of root.querySelectorAll("input")) el.value = "";
+      root.querySelector('[data-pick="no"]')?.click();
+      await reloadSizes(q);
+      return;
+    }
+    case "size-remove":
+      if (await send(`${base}/sizes/remove`, new URLSearchParams({ size: b.dataset.size }), b)) await reloadSizes(q);
+      return;
     case "remove":
     case "cancel-all": {
       if (!(await confirmBox(b.dataset.confirmTitle, b.dataset.confirm, b.dataset.confirmLabel, b.dataset.keep, restore))) return;
@@ -209,7 +247,7 @@ document.addEventListener("change", (e) => {
   if (e.target.id === "a-make") loadDrivers();
 });
 
-// addForm reads every field of the add panel: the fields by name and the
+// addForm reads every field of the add panel or of the form for a paper size: the fields by name and the
 // button rows by group.
 function addForm(root) {
   const form = new URLSearchParams();

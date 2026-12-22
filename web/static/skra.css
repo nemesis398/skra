@@ -80,6 +80,7 @@ main { flex:1; }
 /* a form: a label, its field, a word about it */
 .frow { display:grid; grid-template-columns:22ch minmax(0, 56ch) 1fr; gap:14px; align-items:center; min-height:2.3rem; padding:2px 8px; }
 .frow .k { color:var(--sub0); }
+#sizes .k { overflow-wrap:anywhere; }
 .frow .hint, .frow .src { color:var(--o1); font-size:.9rem; }
 .frow .hint .src:not(:empty) { margin-left:10px; }
 .frow .hint:not(:has(> :not(.src, .note, [hidden], :empty))) .src { margin-left:0; }

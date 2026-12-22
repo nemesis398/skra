@@ -9,7 +9,7 @@
 // job.move, print.file, print.testpage, printer.add, printer.modify,
 // printer.delete, printer.default, printer.accept, printer.reject,
 // printer.pause, printer.resume, printer.cancelall, printer.moveall,
-// printer.command and cups.loglevel.
+// printer.command, printer.addsize, printer.removesize and cups.loglevel.
 package store
 
 import (

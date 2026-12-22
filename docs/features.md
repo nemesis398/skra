@@ -12,7 +12,9 @@
   driverless queue or with a driver CUPS has, and remove one. A queue's
   settings cover description, location, address, paused or running, accepting
   jobs, sharing, default sides, color, quality and paper, and what to do when
-  printing fails. Maintenance commands the printer offers, such as cleaning
+  printing fails. A paper size the printer does not list, such as a gift card,
+  can be added there under a name of your own. It then stands with the other
+  papers in the print row and in presets. Maintenance commands the printer offers, such as cleaning
   the print heads, sit beside them.
 - **CUPS log:** the last lines of the `cups.service` journal, with a switch for
   the log level (warn, info or debug). Changing the level asks for your login

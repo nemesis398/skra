@@ -55,6 +55,14 @@ type fakeCUPS struct {
 	optionsFn   func(ctx context.Context, printer string) (cups.QueueOptions, error)
 	optionCalls map[string]int
 
+	// The PPD of each queue that has one. While a queue has one, Options reads
+	// it. ppdErr is what reading one answers, setErr what writing one answers,
+	// and ppdHook runs in every PPD call outside of the lock.
+	ppds    map[string][]byte
+	ppdErr  error
+	setErr  error
+	ppdHook func()
+
 	// Adding printers: what the search finds (and the timeout it was given and
 	// the time its context had left), the drivers by device id and maker, and
 	// the queues Add was asked for.
@@ -98,6 +106,9 @@ func (f *fakeCUPS) Options(ctx context.Context, printer string) (cups.QueueOptio
 	}
 	f.optionCalls[printer]++
 	fn, opt, err := f.optionsFn, f.options[printer], f.optionsErr
+	if ppd := f.ppds[printer]; ppd != nil {
+		opt = cups.ReadOptions(ppd)
+	}
 	f.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, printer)

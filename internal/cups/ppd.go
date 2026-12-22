@@ -34,10 +34,16 @@ type Size struct {
 
 // QueueOptions are the choices the queue's PPD offers. Trays and Types are the
 // InputSlot and MediaType choices, the default first. Borderless are the page
-// sizes that print to the edge of the sheet.
+// sizes that print to the edge of the sheet. Own are the sizes a person added,
+// in the order of the PPD.
 type QueueOptions struct {
 	Trays, Types []Choice
 	Borderless   []Size
+	Own          []Size
+
+	// brought are the sizes the PPD had before, read only when there are own
+	// ones: CUPS gives a size of the printer its keyword first.
+	brought []Size
 }
 
 // BorderlessFor is the name of the borderless page size for a paper by its
@@ -49,13 +55,59 @@ func (o QueueOptions) BorderlessFor(media string) string {
 	if !ok {
 		return ""
 	}
-	for _, s := range o.Borderless {
-		if math.Abs(min(s.Width, s.Height)-min(w, h)) <= sizeSlack &&
-			math.Abs(max(s.Width, s.Height)-max(w, h)) <= sizeSlack {
-			return s.Name
+	// The size the same way round comes first: a person can add 99 x 210 and
+	// 210 x 99, and the two print differently.
+	for _, turned := range []bool{false, true} {
+		if turned {
+			w, h = h, w
+		}
+		for _, s := range o.Borderless {
+			if s.apart(w, h) <= sizeSlack {
+				return s.Name
+			}
 		}
 	}
 	return ""
+}
+
+// apart is how far a size is from a width and a height, in millimeters.
+func (s Size) apart(w, h float64) float64 {
+	return max(math.Abs(s.Width-w), math.Abs(s.Height-h))
+}
+
+// OwnFor finds the size a person added that CUPS lists under a media keyword.
+// CUPS knows nothing of the name the person gave. It names a size by its
+// dimensions, custom_99x210mm_99x210mm or iso_dl_110x220mm, and only when that
+// keyword is taken, by a size of the printer or an earlier own one, by the name
+// in the PPD, where it adds dashes: om_skra-99x-210.borderless_99x210mm.
+func (o QueueOptions) OwnFor(media string) (Size, bool) {
+	w, h, ok := mediaSize(media)
+	if !ok || len(o.Own) == 0 {
+		return Size{}, false
+	}
+	plain := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, "-", "")) }
+	_, name, _ := strings.Cut(media[:strings.LastIndexByte(media, '_')], "_")
+	if name = plain(name); strings.HasPrefix(name, plain(ownPrefix)) {
+		for _, s := range o.Own {
+			if plain(OwnKey(s)) == name {
+				return s, true
+			}
+		}
+		return Size{}, false
+	}
+	var found Size
+	best := math.Inf(1)
+	for _, s := range o.Own {
+		if d := s.apart(w, h); d <= sizeSlack && d < best {
+			found, best = s, d
+		}
+	}
+	for _, s := range o.brought {
+		if s.apart(w, h) <= best {
+			return Size{}, false
+		}
+	}
+	return found, !math.IsInf(best, 1)
 }
 
 // mediaSize reads the width and height at the end of a media keyword, in
@@ -118,7 +170,22 @@ func (c *Client) Options(ctx context.Context, printer string) (QueueOptions, err
 	if err != nil {
 		return QueueOptions{}, err
 	}
-	return queueOptionsFromPPD(string(data)), nil
+	return ReadOptions(data), nil
+}
+
+// ReadOptions reads the choices from the text of a PPD, as Options does.
+func ReadOptions(ppd []byte) QueueOptions {
+	out := queueOptionsFromPPD(string(ppd))
+	if out.Own = OwnSizes(ppd); len(out.Own) == 0 {
+		out.Own = nil
+		return out
+	}
+	for _, s := range pageSizes(ppd) {
+		if !strings.HasPrefix(s.Name, ownPrefix) {
+			out.brought = append(out.brought, s)
+		}
+	}
+	return out
 }
 
 // sizeSlack is how far a page size may be from the size a media keyword
@@ -313,6 +380,134 @@ func validLength(v float64) bool {
 // margins.
 const ownPrefix = "skra-"
 
+// sizeGroups are the parts of a PPD that a page size stands in, and the limits
+// it gives for one.
+type sizeGroups struct {
+	pageSize, pageRegion, imageable, paperDim ppdGroup
+	width, height                             ppdLimit
+	marginPt                                  float64
+	hasMargin                                 bool
+}
+
+// readSizeGroups finds them, or says what the PPD lacks for a size of a
+// person's own.
+func readSizeGroups(ls []parsedPPDLine) (sizeGroups, error) {
+	var g sizeGroups
+	var okPS, okPR, okIA, okPD bool
+	g.pageSize, okPS = findOpenGroup(ls, "PageSize")
+	g.pageRegion, okPR = findOpenGroup(ls, "PageRegion")
+	g.imageable, okIA = findFlatGroup(ls, "ImageableArea")
+	g.paperDim, okPD = findFlatGroup(ls, "PaperDimension")
+	for _, have := range []struct {
+		name string
+		ok   bool
+	}{{"PageSize", okPS}, {"PageRegion", okPR}, {"ImageableArea", okIA}, {"PaperDimension", okPD}} {
+		if !have.ok {
+			return g, fmt.Errorf("the PPD has no %s group; skrá will not guess", have.name)
+		}
+	}
+
+	for _, p := range ls {
+		if !p.ok {
+			continue
+		}
+		switch p.key {
+		case "ParamCustomPageSize":
+			mn, mx, ok := parseLimit(p.value)
+			if !ok {
+				continue
+			}
+			switch p.opt {
+			case "Width":
+				g.width = ppdLimit{mn, mx, true}
+			case "Height":
+				g.height = ppdLimit{mn, mx, true}
+			}
+		case "HWMargins":
+			if pt, ok := parseHWMargins(p.value); ok {
+				g.marginPt, g.hasMargin = pt, true
+			}
+		}
+	}
+	if !g.width.ok || !g.height.ok {
+		return g, errors.New("the PPD gives no ParamCustomPageSize limits for width and height; skrá will not guess")
+	}
+	return g, nil
+}
+
+// Limits is what a PPD allows for a size a person adds, in millimeters. Margin
+// is the widest white edge the printer itself needs, or 0.
+type Limits struct {
+	MinWidth, MaxWidth, MinHeight, MaxHeight, Margin float64
+}
+
+// SizeLimits reads what AddSize allows, or gives the reason why the PPD takes
+// no size of a person's own.
+func SizeLimits(ppd []byte) (Limits, error) {
+	g, err := readSizeGroups(parsePPDLines(ppd))
+	if err != nil {
+		return Limits{}, err
+	}
+	return Limits{
+		MinWidth: ptToMM(g.width.min), MaxWidth: ptToMM(g.width.max),
+		MinHeight: ptToMM(g.height.min), MaxHeight: ptToMM(g.height.max),
+		Margin: ptToMM(g.marginPt),
+	}, nil
+}
+
+// pageSizes lists every size of the PPD by its name there, in its order. Of
+// the margins only the first is read, so one of 0 means borderless as in
+// OwnSizes.
+func pageSizes(ppd []byte) []Size {
+	var names []string
+	dims, margins := map[string][2]float64{}, map[string]float64{}
+	for _, p := range parsePPDLines(ppd) {
+		if !p.ok || p.opt == "" {
+			continue
+		}
+		switch p.key {
+		case "PageSize":
+			names = append(names, p.opt)
+		case "PaperDimension":
+			if w, h, ok := parseDimension(p.value); ok {
+				dims[p.opt] = [2]float64{ptToMM(w), ptToMM(h)}
+			}
+		case "ImageableArea":
+			if f := strings.Fields(p.value); len(f) == 4 {
+				if v, err := strconv.ParseFloat(f[0], 64); err == nil {
+					margins[p.opt] = ptToMM(v)
+				}
+			}
+		}
+	}
+	var out []Size
+	for _, n := range names {
+		if d, ok := dims[n]; ok {
+			out = append(out, Size{Name: n, Width: d[0], Height: d[1], Margin: margins[n]})
+		}
+	}
+	return out
+}
+
+// SameSize finds a paper the PPD has already that is as large as s and has
+// white edges when s has them. Sizes within sizeSlack count as the same, since
+// a job names its paper by the dimensions alone. The name is the one in the
+// PPD, or the one a person gave.
+func SameSize(ppd []byte, s Size) (name string, ok bool) {
+	for _, have := range pageSizes(ppd) {
+		if have.apart(s.Width, s.Height) > sizeSlack || (have.Margin == 0) != (s.Margin == 0) {
+			continue
+		}
+		for _, own := range OwnSizes(ppd) {
+			if OwnKey(own) == have.Name && own.Name != "" {
+				return own.Name, true
+			}
+		}
+		return have.Name, true
+	}
+	return "", false
+}
+
 // AddSize returns the PPD with one entry for s in PageSize, PageRegion,
 // ImageableArea and PaperDimension. Everything else stays as it was. The
 // size is refused when it is outside the ParamCustomPageSize limits, when a
@@ -331,46 +526,12 @@ func AddSize(ppd []byte, s Size) ([]byte, error) {
 	s.Width, s.Height = roundTenth(s.Width), roundTenth(s.Height)
 
 	ls := parsePPDLines(ppd)
-	pageSize, okPS := findOpenGroup(ls, "PageSize")
-	pageRegion, okPR := findOpenGroup(ls, "PageRegion")
-	imageable, okIA := findFlatGroup(ls, "ImageableArea")
-	paperDim, okPD := findFlatGroup(ls, "PaperDimension")
-	for _, g := range []struct {
-		name string
-		ok   bool
-	}{{"PageSize", okPS}, {"PageRegion", okPR}, {"ImageableArea", okIA}, {"PaperDimension", okPD}} {
-		if !g.ok {
-			return nil, fmt.Errorf("the PPD has no %s group; skrá will not guess", g.name)
-		}
+	g, err := readSizeGroups(ls)
+	if err != nil {
+		return nil, err
 	}
-
-	var wlim, hlim ppdLimit
-	ownMarginPt, hasOwnMargin := 0.0, false
-	for _, p := range ls {
-		if !p.ok {
-			continue
-		}
-		switch p.key {
-		case "ParamCustomPageSize":
-			mn, mx, ok := parseLimit(p.value)
-			if !ok {
-				continue
-			}
-			switch p.opt {
-			case "Width":
-				wlim = ppdLimit{mn, mx, true}
-			case "Height":
-				hlim = ppdLimit{mn, mx, true}
-			}
-		case "HWMargins":
-			if pt, ok := parseHWMargins(p.value); ok {
-				ownMarginPt, hasOwnMargin = pt, true
-			}
-		}
-	}
-	if !wlim.ok || !hlim.ok {
-		return nil, errors.New("the PPD gives no ParamCustomPageSize limits for width and height; skrá will not guess")
-	}
+	pageSize, pageRegion, imageable, paperDim := g.pageSize, g.pageRegion, g.imageable, g.paperDim
+	wlim, hlim, ownMarginPt, hasOwnMargin := g.width, g.height, g.marginPt, g.hasMargin
 
 	const ptSlack = 1e-6
 	wpt, hpt := mmToPt(s.Width), mmToPt(s.Height)
@@ -392,7 +553,7 @@ func AddSize(ppd []byte, s Size) ([]byte, error) {
 		}
 	}
 
-	key := ownKey(s)
+	key := OwnKey(s)
 	have := 0
 	for _, entries := range [][]int{pageSize.entries, pageRegion.entries, imageable.entries, paperDim.entries} {
 		if hasPPDEntry(ls, entries, key) {
@@ -470,7 +631,7 @@ func AddSize(ppd []byte, s Size) ([]byte, error) {
 // RemoveSize returns the PPD without the entries of s. A size that is the
 // queue's default cannot be removed.
 func RemoveSize(ppd []byte, s Size) ([]byte, error) {
-	key := ownKey(s)
+	key := OwnKey(s)
 	ls := parsePPDLines(ppd)
 	for _, p := range ls {
 		if p.ok && p.key == "DefaultPageSize" && optionName(p.value) == key {
@@ -564,7 +725,8 @@ func OwnSizes(ppd []byte) []Size {
 	return out
 }
 
-func ownKey(s Size) string {
+// OwnKey is the name in the PPD of a size a person added.
+func OwnKey(s Size) string {
 	suffix := ""
 	if s.Margin == 0 {
 		suffix = ".Borderless"
@@ -596,6 +758,8 @@ func parseOwnKey(name string) (w, h float64, borderless, ok bool) {
 func formatMM(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 func mmToPt(v float64) float64 { return v * 72 / 25.4 }
+
+func ptToMM(v float64) float64 { return v * 25.4 / 72 }
 
 func fmtPt(v float64) string {
 	if v == 0 {

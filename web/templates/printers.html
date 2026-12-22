@@ -22,8 +22,10 @@
 {{/* One queue's settings. Each field is named like its form field and
      carries what it was loaded with in data-was, so printers.js posts only the
      fields that were changed here. Nothing
-     here acts at once except the maintenance buttons: the rest waits for
-     "save changes", so no action can throw away what was typed. */}}
+     here acts at once except the maintenance buttons and the paper sizes: the
+     rest waits for "save changes", so no action can throw away what was typed.
+     The sizes are a panel of their own, which a save does not read, and after
+     a change printers.js swaps only their list and the default paper. */}}
 {{define "settings"}}<div class="panel" id="cfg" data-q="{{.Name}}">
   <h3>{{.Title}}<span>{{.Name}}</span></h3>
   <div class="frow"><label class="k" for="c-info">description</label><span><input class="f" id="c-info" name="info" data-was="{{.Info}}" value="{{.Info}}"></span><span class="hint">the name shown everywhere</span></div>
@@ -39,7 +41,18 @@
   {{if .Policy.Choices}}<div class="frow"><label class="k" for="c-policy">when printing fails</label><span>{{template "sel" .Policy}}</span><span class="hint"></span></div>{{end}}
   <div class="row"><button type="button" class="btn" data-act="close" data-q="{{.Name}}">close</button><button type="button" class="btn go" data-act="save" data-q="{{.Name}}">save changes</button></div>
   {{if .Commands}}<div class="frow"><span class="k">maintenance</span><span class="btns">{{range .Commands}}<button type="button" class="btn sm" data-act="command" data-q="{{$.Name}}" data-command="{{.Name}}"{{if .ConfirmText}} data-keep="{{.Keep}}" data-confirm-title="{{.ConfirmTitle}}" data-confirm="{{.ConfirmText}}" data-confirm-label="{{.ConfirmLabel}}"{{end}}>{{.Label}}</button>{{end}}</span><span class="hint">sent to the printer as a job</span></div>{{end}}
-</div>{{end}}
+</div>
+{{with .Sizes}}<div class="panel" id="sizes" data-q="{{.Queue}}">
+  <h3>own paper sizes</h3>
+  <div id="size-list">{{range .List}}<div class="frow"><span class="k">{{.Name}}</span><span>{{.Text}}</span><span class="btns"><button type="button" class="btn sm" data-act="size-remove" data-q="{{$.Name}}" data-size="{{.Key}}" aria-label="remove {{.Name}}">remove</button></span></div>{{end}}</div>
+  {{if .Why}}<div class="frow"><span class="k">new size</span><span class="wait">{{.Why}}</span><span class="hint"></span></div>{{else}}<div id="size-form">
+    <div class="frow"><label class="k" for="z-name">name</label><span><input class="f" id="z-name" name="name" maxlength="40" autocomplete="off"></span><span class="hint">stands with the papers when you print</span></div>
+    <div class="frow"><label class="k" for="z-width">width in mm</label><span><input class="f" id="z-width" name="width" inputmode="decimal" autocomplete="off"></span><span class="hint">{{.Limits}}</span></div>
+    <div class="frow"><label class="k" for="z-height">height in mm</label><span><input class="f" id="z-height" name="height" inputmode="decimal" autocomplete="off"></span><span class="hint"></span></div>
+    <div class="frow"><span class="k">borderless</span><span>{{template "seg" .Borderless}}</span><span class="hint">only when the printer can print to the edge</span></div>
+    <div class="row"><button type="button" class="btn go" data-act="size-add" data-q="{{.Queue}}">add size</button></div>
+  </div>{{end}}
+</div>{{end}}{{end}}
 
 
 {{/* The log section, which printers.js loads from /printers/log when the tab opens

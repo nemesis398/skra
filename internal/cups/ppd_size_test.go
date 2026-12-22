@@ -292,3 +292,111 @@ func TestSizeOutsideTheLimits(t *testing.T) {
 		}
 	}
 }
+
+// sizedPPD is driverlessPPD with the lines that make A6.Borderless a whole
+// size, and the own sizes on top.
+func sizedPPD(t *testing.T, own ...Size) []byte {
+	t.Helper()
+	ppd := []byte(strings.NewReplacer(
+		"*ImageableArea A6:", "*ImageableArea A6.Borderless: \"0 0 297.637795275591 419.527559055118\"\n*ImageableArea A6:",
+		"*PaperDimension A6:", "*PaperDimension A6.Borderless: \"297.637795275591 419.527559055118\"\n*PaperDimension A6:",
+	).Replace(driverlessPPD))
+	for _, s := range own {
+		var err error
+		if ppd, err = AddSize(ppd, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ppd
+}
+
+// The keywords here are the ones libcups 2.4.19 made for these PPD sizes.
+func TestOwnFor(t *testing.T) {
+	plain := Size{Name: "Card", Width: 99, Height: 210, Margin: 12}
+	edge := Size{Name: "Strip", Width: 99, Height: 210}
+	turned := Size{Name: "Wide", Width: 210, Height: 127, Margin: 12}
+	tenth := Size{Name: "Odd", Width: 210.4, Height: 297, Margin: 12}
+	envelope := Size{Name: "Envelope", Width: 110, Height: 220, Margin: 12}
+	// The printer has 105 x 148 itself, so its keyword is never the own one.
+	small := Size{Name: "Small", Width: 105.4, Height: 148, Margin: 12}
+
+	qo := ReadOptions(sizedPPD(t, plain, edge, turned, tenth, envelope, small))
+	for media, want := range map[string]string{
+		"custom_99x210mm_99x210mm":            "Card",
+		"om_skra-99x-210.borderless_99x210mm": "Strip",
+		"custom_210x127mm_210x127mm":          "Wide",
+		"om_skra-210.-4x-297_210.4x297mm":     "Odd",
+		"iso_dl_110x220mm":                    "Envelope",
+		"custom_105.4x148mm_105.4x148mm":      "Small",
+		"iso_a6_105x148mm":                    "",
+		"custom_127x210mm_127x210mm":          "",
+		"om_skra-1x2_99x210mm":                "",
+		"custom_min_88.9x127mm":               "",
+		"na_letter_8.5x11in":                  "",
+		"":                                    "",
+		"_":                                   "",
+	} {
+		if got, ok := qo.OwnFor(media); got.Name != want || ok != (want != "") {
+			t.Errorf("OwnFor(%q) = %q, %v, want %q", media, got.Name, ok, want)
+		}
+	}
+	// The one that is alone has the plain keyword, borderless or not.
+	if got, _ := ReadOptions(sizedPPD(t, edge)).OwnFor("custom_99x210mm_99x210mm"); got.Name != "Strip" {
+		t.Errorf("alone: %q", got.Name)
+	}
+	if _, ok := ReadOptions(sizedPPD(t)).OwnFor("custom_99x210mm_99x210mm"); ok {
+		t.Error("a PPD without own sizes has one")
+	}
+}
+
+// A size and the same one turned are two papers, and each has its own
+// borderless entry.
+func TestBorderlessForTurned(t *testing.T) {
+	qo := ReadOptions(sizedPPD(t, Size{Name: "Wide", Width: 210, Height: 127}, Size{Name: "High", Width: 127, Height: 210}))
+	for media, want := range map[string]string{
+		"custom_210x127mm_210x127mm": "skra-210x127.Borderless",
+		"custom_127x210mm_127x210mm": "skra-127x210.Borderless",
+		"om_turned_148x105mm":        "A6.Borderless",
+	} {
+		if got := qo.BorderlessFor(media); got != want {
+			t.Errorf("BorderlessFor(%q) = %q, want %q", media, got, want)
+		}
+	}
+}
+
+func TestSizeLimits(t *testing.T) {
+	l, err := SizeLimits([]byte(driverlessPPD))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]float64{{l.MinWidth, 88.9}, {l.MaxWidth, 297}, {l.MinHeight, 127}, {l.MaxHeight, 1200}, {l.Margin, 12}} {
+		if d := c[0] - c[1]; d > 1e-6 || d < -1e-6 {
+			t.Errorf("limits = %+v: %v, want %v", l, c[0], c[1])
+		}
+	}
+	for _, ppd := range []string{"", "*PPD-Adobe: \"4.3\"\n", strings.ReplaceAll(driverlessPPD, "ParamCustomPageSize", "Other")} {
+		if _, err := SizeLimits([]byte(ppd)); err == nil {
+			t.Error("limits from a PPD that gives none")
+		}
+	}
+}
+
+func TestSameSize(t *testing.T) {
+	ppd := sizedPPD(t, Size{Name: "Card", Width: 99, Height: 210, Margin: 12})
+	for _, c := range []struct {
+		s    Size
+		want string
+	}{
+		{Size{Width: 99, Height: 210, Margin: 12}, "Card"},
+		{Size{Width: 99.4, Height: 209.6, Margin: 5}, "Card"},
+		{Size{Width: 99, Height: 210}, ""},
+		{Size{Width: 210, Height: 99, Margin: 12}, ""},
+		{Size{Width: 99.6, Height: 210, Margin: 12}, ""},
+		{Size{Width: 105, Height: 148, Margin: 12}, "A6"},
+		{Size{Width: 105, Height: 148}, "A6.Borderless"},
+	} {
+		if got, ok := SameSize(ppd, c.s); got != c.want || ok != (c.want != "") {
+			t.Errorf("SameSize(%+v) = %q, %v, want %q", c.s, got, ok, c.want)
+		}
+	}
+}

@@ -318,9 +318,20 @@ func printQueueOptions(o *optPrinter, p cups.Printer, qo cups.QueueOptions) {
 	}
 	o.Trays = choices(qo.Trays)
 	o.Types = choices(qo.Types)
+	// A size a person added has the name they gave. One that prints to the edge
+	// does so without being asked, so the row has no switch for it.
+	edge := func(media string) bool {
+		own, ok := qo.OwnFor(media)
+		return ok && own.Margin == 0
+	}
+	for _, m := range o.Media {
+		if own, ok := qo.OwnFor(m); ok && own.Name != "" {
+			o.Words[m] = own.Name
+		}
+	}
 	seen := map[string]bool{}
 	add := func(media string) {
-		if !seen[media] && qo.BorderlessFor(media) != "" {
+		if !seen[media] && !edge(media) && qo.BorderlessFor(media) != "" {
 			seen[media] = true
 			o.Borderless = append(o.Borderless, media)
 		}
@@ -328,7 +339,7 @@ func printQueueOptions(o *optPrinter, p cups.Printer, qo cups.QueueOptions) {
 	for _, m := range p.MediaSupported {
 		add(m)
 	}
-	if p.MediaDefault != "" && qo.BorderlessFor(p.MediaDefault) != "" {
+	if p.MediaDefault != "" && !edge(p.MediaDefault) && qo.BorderlessFor(p.MediaDefault) != "" {
 		// The row's empty paper is the queue's default paper.
 		if !seen[""] {
 			seen[""] = true

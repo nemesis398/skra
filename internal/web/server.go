@@ -51,6 +51,12 @@ type Server struct {
 	optsMu sync.Mutex
 	opts   map[string]*queueOptionsEntry
 
+	// turnsMu guards turns, which holds one place for each queue that was
+	// changed: a change of its settings or its PPD waits for the one before
+	// (resolveLocked).
+	turnsMu sync.Mutex
+	turns   map[string]chan struct{}
+
 	// who says who a request comes from: always the configured user, as there
 	// is no sign-in.
 	who func(*http.Request) Person
@@ -107,6 +113,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		making:    map[string]*deskMaking{},
 		scanCaps:  map[string]escl.Caps{},
 		opts:      map[string]*queueOptionsEntry{},
+		turns:     map[string]chan struct{}{},
 		now:       time.Now,
 		born:      time.Now(),
 	}

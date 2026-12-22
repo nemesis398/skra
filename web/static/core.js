@@ -239,7 +239,7 @@ async function testPage(b) {
 }
 
 document.addEventListener("click", (e) => {
-  const pick = e.target.closest("#cfg [data-pick], #add [data-pick]");
+  const pick = e.target.closest("#cfg [data-pick], #sizes [data-pick], #add [data-pick]");
   if (pick) {
     for (const x of pick.parentElement.children) {
       x.classList.toggle("on", x === pick);

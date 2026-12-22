@@ -2,7 +2,11 @@
 
 package web
 
-import "strconv"
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
 
 // paperNames are the readable names of the paper keywords people meet most.
 var paperNames = map[string]string{
@@ -30,7 +34,8 @@ var qualityNames = map[string]string{
 
 // words is the readable name of a print option's value, for the print row and
 // the Settings tab alike. key is "paper" (a media keyword), "sides",
-// "color" or "quality" (an IPP enum or the word a preset keeps). Any value it has no
+// "color" or "quality" (an IPP enum or the word a preset keeps). A paper that is
+// named by nothing but its size reads as that size. Any other value it has no
 // name for, and any other key, comes back as it is.
 func words(key, value string) string {
 	var table map[string]string
@@ -47,7 +52,31 @@ func words(key, value string) string {
 	if w, ok := table[value]; ok {
 		return w
 	}
+	if key == "paper" {
+		return sizeWords(value)
+	}
 	return value
+}
+
+var paperDims = regexp.MustCompile(`^([\d.]+)x([\d.]+)(mm|in)$`)
+
+// sizeWords is the size in words of a paper that CUPS names by its size,
+// custom_99x210mm_99x210mm, or by skrá's name for it in the PPD,
+// om_skra-99x-210.borderless_99x210mm. Any other keyword comes back as it is.
+// The name a person gave such a paper is not in the keyword; printQueueOptions
+// knows it from the PPD.
+func sizeWords(media string) string {
+	_, rest, _ := strings.Cut(media, "_")
+	name, dims, _ := strings.Cut(rest, "_")
+	d := paperDims.FindStringSubmatch(dims)
+	if d == nil || name != dims && !strings.HasPrefix(name, "skra-") {
+		return media
+	}
+	text := d[1] + " × " + d[2] + " " + d[3]
+	if strings.HasSuffix(name, ".borderless") {
+		text += ", borderless"
+	}
+	return text
 }
 
 // qualityKey is the key of an IPP quality enum in the words of an optPrinter.
