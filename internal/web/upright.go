@@ -67,20 +67,28 @@ func (s *Server) uprightScan(w http.ResponseWriter, r *http.Request) {
 
 // turnAllUpright turns the pages of sess that go out and are not yet upright
 // with the helper, and returns how many of them it turned and how many were
-// considered. A page left out, as blank or by hand, needs no turn. A missing
+// considered. A page left out, as blank or by hand, needs no turn; a blank one
+// that was kept goes out and is turned like any other. A missing
 // or failing Tesseract leaves a page as it was and does not stop the others.
 func (d *desk) turnAllUpright(ctx context.Context, sess *scan.Session) (turned, total int) {
+	was := map[string]int{} // by file
+	for _, p := range sess.PageList() {
+		was[p.File] = p.Rotate
+	}
 	// Let a look that already waits on a page finish first, so no page is
-	// turned twice.
+	// turned twice. What it turns meanwhile counts as turned.
 	if !d.waitLook(ctx, sess) {
 		return 0, 0
 	}
 	for _, p := range sess.PageList() {
-		if p.Skip || p.Blank {
+		if p.Skip {
 			continue
 		}
 		total++
 		if p.Turn == turnUpright && p.Turned {
+			if p.Rotate != was[p.File] {
+				turned++
+			}
 			continue
 		}
 		turn, sure, err := d.uprightTurn(ctx, sess, p)

@@ -15,7 +15,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -92,10 +91,10 @@ func needsCodes(d *desk, _ string, p scan.Page) bool {
 }
 
 // needsTurn reports whether the page still waits for the turn its scan asked
-// for. A page that is left out needs none: its look marks it done without
-// asking Tesseract.
+// for. A page that is left out needs none, but its wish stays open for when
+// somebody takes it back.
 func needsTurn(_ *desk, _ string, p scan.Page) bool {
-	return p.Turn != "" && !p.Turned
+	return p.Turn != "" && !p.Turned && !p.Skip
 }
 
 // lookEdge finds the edge of an automatic-size page and stores the crop and
@@ -158,15 +157,14 @@ func applyEdge(q *scan.Page, straighten float64, crop scan.Rect, sure bool) {
 }
 
 // lookTurn turns the page as its scan asked, after the edge of the sheet is
-// found. A page that is left out or blank needs no turn, and one that somebody
-// turned by hand in the meantime stays as they left it; the wish is marked done
-// without asking the helper.
+// found. A page that somebody turned by hand in the meantime stays as they left
+// it; the wish is marked done without asking the helper.
 //
 // Upright asks Tesseract, whose answer is a clockwise turn of the picture that
 // OpenPage gives, which leaves out the quarter turn of the page. A missing or failing Tesseract leaves the page as
 // it was and marks the wish done, so it holds up no other look and no send.
 func lookTurn(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) error {
-	if p.Skip || p.Blank || p.Rotate != 0 {
+	if p.Rotate != 0 {
 		return markTurned(sess, p)
 	}
 	switch p.Turn {
@@ -200,7 +198,7 @@ func lookTurn(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) err
 // page that was changed while it was looked at is left for another look.
 func turnPage(sess *scan.Session, p scan.Page, deg int) error {
 	return setPageFields(sess, p.File, func(q *scan.Page) {
-		if q.Turn != p.Turn || q.Turned || q.Skip || q.Blank {
+		if q.Turn != p.Turn || q.Turned || q.Skip {
 			return
 		}
 		if q.EditKey() != p.EditKey() {
@@ -551,17 +549,35 @@ func shownPicture(sess *scan.Session, p scan.Page, most int) (path string, dpi i
 	if err != nil {
 		return "", 0, func() {}, err
 	}
-	dir, err := os.MkdirTemp("", "skra-shown-")
+	path, remove, err := lookCopy(sess, func(w io.Writer) error {
+		return writeJPEG(w, scan.Turn(img, p.Rotate))
+	})
 	if err != nil {
 		return "", 0, func() {}, err
 	}
-	remove := func() { _ = os.RemoveAll(dir) }
-	out := filepath.Join(dir, "page.jpg")
-	if err := writeJPEG(out, scan.Turn(img, p.Rotate)); err != nil {
-		remove()
-		return "", 0, func() {}, err
+	return path, dpi, remove, nil
+}
+
+// lookCopy writes a picture for a helper with write and returns its path and
+// what removes it. It lies in the directory of the scan, not in the system's
+// temp folder: it may show what a black box covers later, and there it goes
+// with the scan, or with its next load after a crash.
+func lookCopy(sess *scan.Session, write func(io.Writer) error) (string, func(), error) {
+	f, err := sess.TempFile()
+	if err != nil {
+		return "", func() {}, err
 	}
-	return out, dpi, remove, nil
+	path := f.Name()
+	remove := func() { _ = os.Remove(path) }
+	werr := write(f)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		remove()
+		return "", func() {}, werr
+	}
+	return path, remove, nil
 }
 
 // lookPicture returns the picture of p as it goes out, scaled down to dpi
@@ -580,14 +596,14 @@ func lookPicture(sess *scan.Session, p scan.Page, dpi int) (string, func(), erro
 			return f.Name(), func() {}, nil
 		}
 	}
-	dir, err := os.MkdirTemp("", "skra-look-")
-	if err != nil {
-		return "", func() {}, err
-	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	out := filepath.Join(dir, "page.jpg")
-	if rc == nil {
-		err := sess.WithPicture(p, func(img image.Image, np scan.Page) error {
+	return lookCopy(sess, func(out io.Writer) error {
+		if rc != nil {
+			if _, err := io.Copy(out, rc); err != nil {
+				return fmt.Errorf("scan: %s: %w", p.File, err)
+			}
+			return nil
+		}
+		return sess.WithPicture(p, func(img image.Image, np scan.Page) error {
 			w, h := np.Width, np.Height
 			if w <= 0 || h <= 0 {
 				w, h = img.Bounds().Dx(), img.Bounds().Dy()
@@ -597,42 +613,15 @@ func lookPicture(sess *scan.Session, p scan.Page, dpi int) (string, func(), erro
 			nh := max(1, int(math.Round(float64(h)*scale)))
 			return writeJPEG(out, resize(img, nw, nh))
 		})
-		if err != nil {
-			cleanup()
-			return "", func() {}, err
-		}
-		return out, cleanup, nil
-	}
-	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		cleanup()
-		return "", func() {}, err
-	}
-	_, cerr := io.Copy(f, rc)
-	if closeErr := f.Close(); cerr == nil {
-		cerr = closeErr
-	}
-	if cerr != nil {
-		cleanup()
-		return "", func() {}, fmt.Errorf("scan: %s: %w", p.File, cerr)
-	}
-	return out, cleanup, nil
+	})
 }
 
-func writeJPEG(path string, img image.Image) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+func writeJPEG(w io.Writer, img image.Image) error {
+	bw := bufio.NewWriterSize(w, 64<<10)
+	if err := jpeg.Encode(bw, img, &jpeg.Options{Quality: 90}); err != nil {
 		return err
 	}
-	bw := bufio.NewWriterSize(f, 64<<10)
-	werr := jpeg.Encode(bw, img, &jpeg.Options{Quality: 90})
-	if werr == nil {
-		werr = bw.Flush()
-	}
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	return werr
+	return bw.Flush()
 }
 
 // resize scales src to w by h pixels, sampling bilinearly.

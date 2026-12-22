@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -557,5 +558,60 @@ func TestOnePageThatFailsHoldsUpNoOther(t *testing.T) {
 	pages := sess.PageList()
 	if pages[0].CodesRead || pages[1].ASN != 5 || pages[2].ASN != 5 {
 		t.Errorf("pages = %+v, want the second and third read", pages)
+	}
+}
+
+// TestLookPicturesGoWithTheScan: the picture a helper reads may show what a
+// black box covers later, so a kill during a look must leave it nowhere but in
+// the scan's own directory, where the next load of the scan removes it.
+func TestLookPicturesGoWithTheScan(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	rig := newScanRig(t, 1, nil)
+	var sess *scan.Session
+	killed := func(what, picture string) {
+		if ents, err := os.ReadDir(temp); err != nil || len(ents) != 0 {
+			t.Errorf("%s: the temp folder holds %v (%v), want nothing", what, ents, err)
+		}
+		page, err := sess.PagePath(1)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		dir := filepath.Dir(page)
+		if filepath.Dir(picture) != dir {
+			t.Errorf("%s: the picture is %s, want it in %s", what, picture, dir)
+		}
+		if picture == page {
+			t.Errorf("%s: the helper got the page itself, want a copy", what)
+		}
+		// Another store on the same directory is the service after a kill.
+		st, err := scan.Open(filepath.Dir(filepath.Dir(dir)))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := st.Get(sess.ID); err != nil {
+			t.Errorf("%s: loading the scan again: %v", what, err)
+		}
+		if _, err := os.Stat(picture); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: %s is still there after a load: %v", what, picture, err)
+		}
+	}
+	fake := &fakeCodes{
+		next:    func(_ int, picture string) ([]helper.Code, error) { killed("codes", picture); return nil, nil },
+		upright: func(_ int, picture string) (int, bool, error) { killed("upright", picture); return 90, true, nil },
+		words:   func(_ int, picture string, _ int) ([]helper.Word, error) { killed("words", picture); return nil, nil },
+	}
+	rig.s.deps.Helpers = fake
+	sess = turnSession(t, rig, 600, [][2]int{{21, 30}}, scan.Wants{Turn: "upright"})
+	own(rig.s).adopt(sess)
+	waitTurned(t, sess)
+	waitCodesRead(t, sess)
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/title", nil); rec.Code != http.StatusOK {
+		t.Errorf("title: %d %q", rec.Code, rec.Body.String())
+	}
+	if fake.count() != 1 || fake.uprightCount() != 1 || fake.wordsCount() != 1 {
+		t.Errorf("helpers called %d, %d and %d times, want once each", fake.count(), fake.uprightCount(), fake.wordsCount())
 	}
 }

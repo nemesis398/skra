@@ -262,3 +262,25 @@ func TestSearchablePreset(t *testing.T) {
 		t.Errorf("bad searchable: %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// TestNoBoxDuringASearchableSave: the words of a page go into the file with the
+// picture they were read from, as the scan is held until the save is done.
+func TestNoBoxDuringASearchableSave(t *testing.T) {
+	rig, _ := newSaveRig(t, nil)
+	sess := rig.session(t, 1)
+	rig.s.deps.Helpers = &fakeCodes{words: func(int, string, int) ([]helper.Word, error) {
+		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black", url.Values{
+			"file": {sess.PageList()[0].File}, "view": {viewOf(sess, 1)},
+			"x": {"0.1"}, "y": {"0.1"}, "w": {"0.5"}, "h": {"0.2"}})
+		if rec.Code != http.StatusConflict || rec.Body.String() != scanBusyText {
+			t.Errorf("a box during the save: %d %q, want 409 %q", rec.Code, rec.Body.String(), scanBusyText)
+		}
+		return nil, nil
+	}}
+	own(rig.s).adopt(sess)
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{
+		"title": {"Held"}, "format": {"pdf"}, "searchable": {"true"}})
+	if rec.Code != http.StatusOK {
+		t.Errorf("save: %d %q", rec.Code, rec.Body.String())
+	}
+}

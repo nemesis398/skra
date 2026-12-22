@@ -265,6 +265,26 @@ func TestFindRoute(t *testing.T) {
 		}
 	})
 
+	t.Run("covered while read", func(t *testing.T) {
+		rig := newScanRig(t, 1, nil)
+		sess := lookSession(t, rig, 0, 300)
+		p := addImagePage(t, sess, 400, 500, func(int, int) uint8 { return 230 })
+		view := viewOf(sess, 1)
+		rig.s.deps.Helpers = &findFake{words: func(int, string, int) ([]helper.Word, error) {
+			rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black", url.Values{
+				"file": {p.File}, "view": {view}, "x": {"0"}, "y": {"0"}, "w": {"0.5"}, "h": {"0.1"}})
+			if rec.Code != http.StatusOK {
+				t.Errorf("black: %d %s", rec.Code, rec.Body.String())
+			}
+			return []helper.Word{{Text: "86095742719", Box: image.Rect(10, 10, 100, 30), Line: 1}}, nil
+		}}
+		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/find",
+			url.Values{"file": {p.File}, "view": {view}})
+		if rec.Code != http.StatusConflict || rec.Body.String() != changedPageText {
+			t.Errorf("covered page: %d %q, want 409 %q", rec.Code, rec.Body.String(), changedPageText)
+		}
+	})
+
 	t.Run("without tesseract", func(t *testing.T) {
 		rig := newScanRig(t, 1, nil)
 		sess := lookSession(t, rig, 0, 300)

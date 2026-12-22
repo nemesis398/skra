@@ -677,3 +677,27 @@ func TestPageImageIsOfTheFileAskedFor(t *testing.T) {
 		t.Errorf("a page by its number alone: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestRawPictureKeepsItsBoxes: the picture the crop tool draws on is whole, but
+// no address gives what a black box covers.
+func TestRawPictureKeepsItsBoxes(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 0)
+	addImagePage(t, sess, 80, 120, func(int, int) uint8 { return 230 })
+	if err := sess.Update(1, "", func(p *scan.Page) error {
+		p.Crop = &scan.Rect{X: 0, Y: 0, W: 0.5, H: 0.5}
+		p.Boxes = []scan.Quad{{{X: 0.5, Y: 0.5}, {X: 1, Y: 0.5}, {X: 1, Y: 1}, {X: 0.5, Y: 1}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"?raw=1", "?raw=1&straighten=1", "?raw=1&straighten=0"} {
+		img := fetchImage(t, rig.h, "/scan/"+sess.ID+"/page/1"+query)
+		if b := img.Bounds(); b.Dx() != 80 || b.Dy() != 120 {
+			t.Errorf("%s: %v, want the whole 80x120", query, b)
+		}
+		if !isDark(img, 0.75, 0.75) || !nearShade(img, 0.25, 0.25, 230, 20) {
+			t.Errorf("%s: %d under the box and %d beside it, want black and 230", query, shade(img, 0.75, 0.75), shade(img, 0.25, 0.25))
+		}
+	}
+}

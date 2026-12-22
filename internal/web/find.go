@@ -53,7 +53,7 @@ type findView struct {
 // findPage reads the page as it is shown and answers the numbers on it whose
 // check digits match, with boxes in fractions of the shown page. It holds no
 // scan lock, as a save does: a person may look at a page while a scan runs,
-// and the view key it answers under says whether the page changed meanwhile.
+// and a page that changed meanwhile is refused.
 func (s *Server) findPage(w http.ResponseWriter, r *http.Request) {
 	if !s.uprightAvailable() {
 		scanReply(w, http.StatusConflict, (&helper.Missing{Program: "tesseract"}).Error(), "need")
@@ -113,7 +113,9 @@ func (s *Server) findPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pages = sess.PageList()
-	if n > len(pages) || pages[n-1].File != p.File || pages[n-1].ViewKey() != view {
+	// The view key leaves out the black boxes, and one of them may cover a
+	// number by now, so the edits are compared too.
+	if n > len(pages) || pages[n-1].File != p.File || pages[n-1].ViewKey() != view || pages[n-1].EditKey() != p.EditKey() {
 		scanReply(w, http.StatusConflict, changedPageText, "need")
 		return
 	}
