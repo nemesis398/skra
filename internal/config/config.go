@@ -47,6 +47,9 @@ type Config struct {
 	// Paperless is the Paperless-ngx scans are sent to. Nil when the key is
 	// absent.
 	Paperless *Paperless `json:"paperless"`
+	// TitleAI is the language model that suggests a title from a page's text.
+	// Nil when the key is absent, which is off.
+	TitleAI *TitleAI `json:"title_ai"`
 	// ASNRange is the range of archive serial numbers this skrá prints on
 	// labels. Nil when the key is absent, and then the Settings tab has no
 	// label section.
@@ -106,6 +109,15 @@ func (c Config) Folder(name string) (Folder, bool) {
 // the file that holds its API token.
 type Paperless struct {
 	URL       string `json:"url"`
+	TokenFile string `json:"token_file"`
+}
+
+// TitleAI is the OpenAI-compatible chat/completions address of a model that
+// suggests a title from a page's text, its model name and the optional file
+// that holds its API token.
+type TitleAI struct {
+	URL       string `json:"url"`
+	Model     string `json:"model"`
 	TokenFile string `json:"token_file"`
 }
 
@@ -182,6 +194,11 @@ func Load(path string) (Config, error) {
 	if cfg.Paperless != nil {
 		if cfg.Paperless.TokenFile, err = tokenFile(cfg.Paperless.TokenFile); err != nil {
 			return Config{}, fmt.Errorf("paperless.token_file: %w", err)
+		}
+	}
+	if cfg.TitleAI != nil && cfg.TitleAI.TokenFile != "" {
+		if cfg.TitleAI.TokenFile, err = titleTokenFile(cfg.TitleAI.TokenFile); err != nil {
+			return Config{}, fmt.Errorf("title_ai.token_file: %w", err)
 		}
 	}
 	if err := validate(cfg); err != nil {
@@ -310,6 +327,21 @@ func tokenFile(path string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
+// titleTokenFile expands a leading ~/ and requires an absolute path for the
+// title model's token file, as tokenFile does for Paperless.
+func titleTokenFile(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("empty; name the file that holds the title model's API token")
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		path = filepath.Join(os.Getenv("HOME"), rest)
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%q is not an absolute path; write it as /… or ~/…", path)
+	}
+	return filepath.Clean(path), nil
+}
+
 func validate(cfg Config) error {
 	if err := requireLoopback(cfg.Listen); err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -322,6 +354,11 @@ func validate(cfg Config) error {
 	if cfg.Paperless != nil {
 		if err := checkPaperlessURL(cfg.Paperless.URL); err != nil {
 			return fmt.Errorf("paperless.url: %w", err)
+		}
+	}
+	if cfg.TitleAI != nil {
+		if err := checkTitleAI(*cfg.TitleAI); err != nil {
+			return err
 		}
 	}
 	if cfg.ASNRange != nil {
@@ -372,6 +409,46 @@ func checkPaperlessURL(raw string) error {
 		return fmt.Errorf("%q has a query or fragment; give only the host, such as https://paperless.example", raw)
 	}
 	return nil
+}
+
+// checkTitleAI checks the title model's address, model and optional token
+// file. The address is https, or plain http only to this machine, never
+// carries a user name or password, and the page text would be sent there, so
+// a redirect is refused by the client as well.
+func checkTitleAI(t TitleAI) error {
+	if strings.TrimSpace(t.URL) == "" {
+		return errors.New("title_ai.url: empty; name the model's address, such as https://api.example/v1")
+	}
+	if strings.TrimSpace(t.Model) == "" {
+		return errors.New("title_ai.model: empty; name the model to ask")
+	}
+	u, err := url.Parse(t.URL)
+	if err != nil {
+		return fmt.Errorf("title_ai.url: %w", err)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("title_ai.url: %q is not an https address", t.URL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("title_ai.url: %q carries a user name or password", t.URL)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("title_ai.url: no host in %q", t.URL)
+	}
+	if u.Scheme == "http" && !isLoopbackHost(host) {
+		return fmt.Errorf("title_ai.url: %q is plain http to %s, which is not this machine; use https or a loopback address", t.URL, host)
+	}
+	return nil
+}
+
+// isLoopbackHost reports whether host is localhost or a loopback address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // checkScanner accepts a scanner with a name and an http or https URL that

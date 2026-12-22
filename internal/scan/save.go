@@ -43,7 +43,8 @@ var errNoPages = errors.New("scan: there is nothing to save, as the scan has no 
 // title is made safe for a file name: slashes and control characters become
 // spaces, runs of spaces become one, leading dots go, and it is cut to fit
 // maxStemRunes. Umlauts and emoji stay. An empty title gives "Scan 09-41",
-// with the time of now.
+// with the time of now. A title that begins with a date of its own gets no
+// second one, and one that ends in the extension does not get it twice.
 func FileName(title string, now time.Time, ext string) string {
 	return stemName(title, now, ext, "", "") + "." + ext
 }
@@ -52,8 +53,7 @@ func FileName(title string, now time.Time, ext string) string {
 // " (2)" or " (2) 3", and counts toward the length. widest is the longest tail
 // in a set of names, so every name in the set is cut at the same place.
 func stemName(title string, now time.Time, ext, tail, widest string) string {
-	base := now.Format("2006-01-02") + " " + cleanTitle(title, now)
-	return cutStem(base, ext, tail, widest)
+	return cutStem(dated(cleanTitle(title, now, ext), now), ext, tail, widest)
 }
 
 // cutStem cuts base to fit maxStemRunes and maxNameBytes with room for tail
@@ -77,6 +77,16 @@ func cutStem(base, ext, tail, widest string) string {
 	return strings.TrimRight(base[:end], " .") + tail
 }
 
+// dated puts the date of now in front of name, unless name begins with a date
+// of its own, as YYYY-MM-DD.
+func dated(name string, now time.Time) string {
+	day, _, _ := strings.Cut(name, " ")
+	if _, err := time.Parse(time.DateOnly, day); err == nil {
+		return name
+	}
+	return now.Format(time.DateOnly) + " " + name
+}
+
 // cleanName makes text fit for a file name: slashes, control characters and
 // spaces become one space, runs of spaces become one, leading dots and spaces
 // go, and the end loses spaces. An empty text gives an empty string.
@@ -98,13 +108,34 @@ func cleanName(text string) string {
 	return strings.TrimRight(t, " ")
 }
 
-// cleanTitle makes a title fit for a file name, as FileName describes. An
-// empty title becomes the time of now.
-func cleanTitle(title string, now time.Time) string {
-	if t := cleanName(title); t != "" {
+// cleanTitle makes a title fit for a file name, as FileName describes. One
+// ending that is the format's own is dropped, in any case. An empty title
+// becomes the time of now.
+func cleanTitle(title string, now time.Time, ext string) string {
+	if t := cleanName(dropTitleEnding(strings.TrimSpace(title), ext)); t != "" {
 		return t
 	}
 	return "Scan " + now.Format("15-04")
+}
+
+// dropTitleEnding removes one ending that equals the extension's own, in any
+// case. A JPEG title may end in .jpg or .jpeg.
+func dropTitleEnding(t, ext string) string {
+	var endings []string
+	switch strings.ToLower(ext) {
+	case "pdf":
+		endings = []string{".pdf"}
+	case "jpg", "jpeg":
+		endings = []string{".jpg", ".jpeg"}
+	case "png":
+		endings = []string{".png"}
+	}
+	for _, suffix := range endings {
+		if len(t) >= len(suffix) && strings.EqualFold(t[len(t)-len(suffix):], suffix) {
+			return t[:len(t)-len(suffix)]
+		}
+	}
+	return t
 }
 
 // formatExt is the file extension of a format to save in, and whether it
@@ -174,7 +205,7 @@ func CheckSplitName(pattern string) error {
 // the date in front, as FileName does. {asn} is the archive serial number of
 // the document with five digits, or empty. Two documents that would have the
 // same name get the document number added.
-func SplitNames(pattern, title string, docs [][]Page, now time.Time) ([]string, error) {
+func SplitNames(pattern, title, ext string, docs [][]Page, now time.Time) ([]string, error) {
 	if strings.TrimSpace(pattern) == "" {
 		pattern = "{title} {n}"
 	}
@@ -189,7 +220,7 @@ func SplitNames(pattern, title string, docs [][]Page, now time.Time) ([]string, 
 		}
 	}
 	day := now.Format("2006-01-02")
-	clean := cleanTitle(title, now)
+	clean := cleanTitle(title, now, ext)
 	bases := make([]string, len(docs))
 	for i, doc := range docs {
 		asn := ""
@@ -208,11 +239,10 @@ func SplitNames(pattern, title string, docs [][]Page, now time.Time) ([]string, 
 				b.WriteString(vals[part.Name])
 			}
 		}
-		raw := b.String()
+		bases[i] = cleanName(b.String())
 		if !hasDate {
-			raw = day + " " + raw
+			bases[i] = cleanName(dated(bases[i], now))
 		}
-		bases[i] = cleanName(raw)
 		if bases[i] == "" {
 			bases[i] = day
 		}
@@ -256,7 +286,7 @@ func savePlan(title, ext string, perPage bool, docs [][]Page, names []string, no
 		return nil, errNoPages
 	}
 	if len(docs) == 1 {
-		base := now.Format("2006-01-02") + " " + cleanTitle(title, now)
+		base := dated(cleanTitle(title, now, ext), now)
 		if !perPage {
 			return []saveFile{{doc: 0, base: base}}, nil
 		}
@@ -272,7 +302,7 @@ func savePlan(title, ext string, perPage bool, docs [][]Page, names []string, no
 	}
 	if len(names) == 0 {
 		var err error
-		names, err = SplitNames("", title, docs, now)
+		names, err = SplitNames("", title, ext, docs, now)
 		if err != nil {
 			return nil, err
 		}
@@ -610,7 +640,7 @@ func encodePage(w io.Writer, f io.Reader, p Page, format string) error {
 		return fmt.Errorf("scan: %s: %w", p.File, err)
 	}
 	if p.Rotate != 0 {
-		img = turn(img, p.Rotate)
+		img = Turn(img, p.Rotate)
 		// The page as decoded is garbage now. Collect it before encoding:
 		// the png encoder makes garbage as it goes, which the collector
 		// lets grow to the size of what was live when it last ran.
@@ -703,11 +733,11 @@ func ratioOf(fx, fy int) (image.YCbCrSubsampleRatio, bool) {
 	return 0, false
 }
 
-// turn returns img turned clockwise by deg, 0, 90, 180 or 270, in its own
+// Turn returns img turned clockwise by deg, 0, 90, 180 or 270, in its own
 // color model: a gray page stays an *image.Gray and a YCbCr page an
 // *image.YCbCr, never four bytes a pixel. Anything else, which the JPEG
 // decoder gives only for RGB and CMYK files, is turned as RGBA.
-func turn(img image.Image, deg int) image.Image {
+func Turn(img image.Image, deg int) image.Image {
 	if deg == 0 {
 		return img
 	}

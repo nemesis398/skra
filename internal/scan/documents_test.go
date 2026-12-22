@@ -119,14 +119,14 @@ func TestDocuments(t *testing.T) {
 
 func TestSplitNames(t *testing.T) {
 	docs := [][]Page{{{ASN: 12}}, {{}}}
-	names, err := SplitNames("{title}", "Same", [][]Page{{}, {}}, saveNow)
+	names, err := SplitNames("{title}", "Same", "pdf", [][]Page{{}, {}}, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"2026-11-14 Same 1", "2026-11-14 Same 2"}; !slices.Equal(names, want) {
 		t.Errorf("equal names = %q, want %q", names, want)
 	}
-	names, err = SplitNames("{title} {asn}", "Rechnung für Müller", docs, saveNow)
+	names, err = SplitNames("{title} {asn}", "Rechnung für Müller", "pdf", docs, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestSplitNames(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("umlauts = %q, want %q", names, want)
 	}
-	names, err = SplitNames("", "", [][]Page{{}, {}}, saveNow)
+	names, err = SplitNames("", "", "pdf", [][]Page{{}, {}}, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,28 +142,35 @@ func TestSplitNames(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("empty title = %q, want %q", names, want)
 	}
-	names, err = SplitNames("{date} {title}", "Title", [][]Page{{}}, saveNow)
+	names, err = SplitNames("{date} {title}", "Title", "pdf", [][]Page{{}}, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"2026-11-14 Title"}; !slices.Equal(names, want) {
 		t.Errorf("date part = %q, want %q", names, want)
 	}
-	names, err = SplitNames("{title}/{n}", ".x", [][]Page{{}, {}}, saveNow)
+	names, err = SplitNames("{title}/{n}", ".x", "pdf", [][]Page{{}, {}}, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"2026-11-14 x 1", "2026-11-14 x 2"}; !slices.Equal(names, want) {
 		t.Errorf("cleaned = %q, want %q", names, want)
 	}
-	names, err = SplitNames("{title} {asn}", "X", [][]Page{{}, {}}, saveNow)
+	names, err = SplitNames("{title} {asn}", "X", "pdf", [][]Page{{}, {}}, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"2026-11-14 X 1", "2026-11-14 X 2"}; !slices.Equal(names, want) {
 		t.Errorf("empty asn = %q, want %q", names, want)
 	}
-	_, err = SplitNames("{foo}", "X", docs, saveNow)
+	names, err = SplitNames("", "2025-01-02 Brief.pdf", "pdf", [][]Page{{}, {}}, saveNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"2025-01-02 Brief 1", "2025-01-02 Brief 2"}; !slices.Equal(names, want) {
+		t.Errorf("a date and an ending of its own = %q, want %q", names, want)
+	}
+	_, err = SplitNames("{foo}", "X", "pdf", docs, saveNow)
 	const unknown = "{foo} is not a part of a name. Use {title}, {date}, {n} or {asn}."
 	if err == nil || err.Error() != unknown {
 		t.Errorf("unknown part: %v, want %q", err, unknown)
@@ -180,7 +187,7 @@ func TestSaveSplit(t *testing.T) {
 	if len(docs) != 2 || len(docs[0]) != 2 || len(docs[1]) != 1 {
 		t.Fatalf("Documents = %v, want a document of 2 pages and one of 1", docFiles(docs))
 	}
-	names, err := SplitNames("", "Title", docs, saveNow)
+	names, err := SplitNames("", "Title", "pdf", docs, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +257,7 @@ func TestSplitAllOrNone(t *testing.T) {
 	if len(docs) != 2 {
 		t.Fatalf("%d documents, want 2", len(docs))
 	}
-	names, err := SplitNames("", "Title", docs, saveNow)
+	names, err := SplitNames("", "Title", "pdf", docs, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +308,7 @@ func TestSplitLongTitle(t *testing.T) {
 	for _, format := range []string{"pdf", "png"} {
 		folder := t.TempDir()
 		docs := s.Documents()
-		names, err := SplitNames("", title, docs, saveNow)
+		names, err := SplitNames("", title, "pdf", docs, saveNow)
 		if err != nil {
 			t.Fatal(err)
 		}
