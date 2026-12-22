@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"os/exec"
@@ -91,8 +92,9 @@ func TestMatrixKnown(t *testing.T) {
 	}
 }
 
-// TestSheetReads writes a whole sheet, draws it at 300 dpi, shrinks it to
-// 250 dpi and asks ZXingReader to read every label.
+// TestSheetReads writes a whole sheet, draws it at 600 dpi, lets its ink run
+// by 0.08 mm as on an inkjet print, shrinks it to the 250 dpi that Paperless
+// reads at, and asks ZXingReader to read every label.
 func TestSheetReads(t *testing.T) {
 	zxing, err := exec.LookPath("ZXingReader")
 	if err != nil {
@@ -113,8 +115,8 @@ func TestSheetReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prefix := filepath.Join(dir, "sheet300")
-	cmd := exec.Command(pdftoppm, "-r", "300", "-png", "-singlefile", pdfPath, prefix)
+	prefix := filepath.Join(dir, "sheet600")
+	cmd := exec.Command(pdftoppm, "-r", "600", "-png", "-singlefile", pdfPath, prefix)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("pdftoppm: %v\n%s", err, out)
 	}
@@ -126,8 +128,10 @@ func TestSheetReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gray := image.NewGray(src.Bounds())
+	draw.Draw(gray, gray.Bounds(), src, src.Bounds().Min, draw.Src)
 	smallPath := filepath.Join(dir, "sheet250.png")
-	if err := writePNG(smallPath, shrink(src, 250, 300)); err != nil {
+	if err := writePNG(smallPath, shrink(spread(gray, 2), 250, 600)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -176,9 +180,29 @@ func fiveDigits(n int) string {
 	return string(b)
 }
 
+// spread returns src with everything dark grown by r pixels on each side.
+func spread(src *image.Gray, r int) *image.Gray {
+	b := src.Bounds()
+	dst := image.NewGray(b)
+	copy(dst.Pix, src.Pix)
+	for dy := -r; dy <= r; dy++ {
+		for dx := -r; dx <= r; dx++ {
+			if dx*dx+dy*dy > r*r {
+				continue
+			}
+			for y := r; y < b.Dy()-r; y++ {
+				from, to := src.Pix[(y+dy)*src.Stride:], dst.Pix[y*dst.Stride:]
+				for x := r; x < b.Dx()-r; x++ {
+					to[x] = min(to[x], from[x+dx])
+				}
+			}
+		}
+	}
+	return dst
+}
+
 // shrink returns src drawn at the smaller resolution, averaging the source
-// pixels that fall into each target pixel. That is close to what a printer
-// does to the 300 dpi sheet.
+// pixels that fall into each target pixel.
 func shrink(src image.Image, toDPI, fromDPI int) image.Image {
 	b := src.Bounds()
 	w := (b.Dx()*toDPI + fromDPI/2) / fromDPI
