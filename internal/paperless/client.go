@@ -207,6 +207,33 @@ type Document struct {
 	Pages int
 }
 
+// ByASN is the filed document whose archive serial number is asn.
+func (c *Client) ByASN(ctx context.Context, asn int) (Document, bool, error) {
+	var p struct {
+		Results []struct {
+			ID                  int    `json:"id"`
+			Title               string `json:"title"`
+			PageCount           *int   `json:"page_count"`
+			ArchiveSerialNumber *int   `json:"archive_serial_number"`
+		} `json:"results"`
+	}
+	q := url.Values{"archive_serial_number": {strconv.Itoa(asn)}, "fields": {"id,title,page_count,archive_serial_number"}}
+	if err := c.getJSON(ctx, "/api/documents/", q, &p); err != nil {
+		return Document{}, false, err
+	}
+	for _, d := range p.Results {
+		if d.ArchiveSerialNumber != nil && *d.ArchiveSerialNumber != asn {
+			continue
+		}
+		doc := Document{ID: d.ID, Title: d.Title}
+		if d.PageCount != nil {
+			doc.Pages = max(0, *d.PageCount)
+		}
+		return doc, true, nil
+	}
+	return Document{}, false, nil
+}
+
 // FindByFileName is every filed document whose original file name is name,
 // ignoring case, lowest id first. Paperless gives each part of a split stack
 // the upload's file name, so a send of one file can be several documents. A

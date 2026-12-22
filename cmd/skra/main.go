@@ -15,6 +15,7 @@ import (
 	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/helper"
 	"github.com/nemesis398/skra/internal/paperless"
 	"github.com/nemesis398/skra/internal/presets"
 	"github.com/nemesis398/skra/internal/printer"
@@ -77,7 +78,8 @@ func run() error {
 			}
 			return c, nil
 		},
-		Scans: scans,
+		Scans:   scans,
+		Helpers: helper.Find(),
 	}
 	// The presets sit next to the config. The built-ins are written when the
 	// file is missing; a file that cannot be written is no reason not to run,

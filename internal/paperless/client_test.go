@@ -736,3 +736,17 @@ func TestUploadSizeMustMatch(t *testing.T) {
 		})
 	}
 }
+
+func TestByASN(t *testing.T) {
+	f := newFake(t)
+	id := f.AddDocument("Beitrag", 123)
+	f.AddDocument("Andere", 456)
+	c := newClient(t, f)
+	doc, ok, err := c.ByASN(t.Context(), 123)
+	if err != nil || !ok || doc.ID != id || doc.Title != "Beitrag" || doc.Pages != 1 {
+		t.Fatalf("ByASN(123) = %+v, %v, %v; want id %d", doc, ok, err, id)
+	}
+	if doc, ok, err := c.ByASN(t.Context(), 999); err != nil || ok || doc != (Document{}) {
+		t.Fatalf("ByASN(999) = %+v, %v, %v; want none", doc, ok, err)
+	}
+}

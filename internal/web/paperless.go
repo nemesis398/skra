@@ -199,6 +199,16 @@ func sendDetail(title string, n int, id string) string {
 	return title + " · " + plural(n, "page", "pages") + " · scan " + id
 }
 
+// sendQuestions is every question a send asks before it goes out, answered
+// by sure=yes. Each is a need text.
+func (s *Server) sendQuestions(d *desk, sess *scan.Session) []string {
+	var qs []string
+	for _, n := range d.codeNeeds(sess) {
+		qs = append(qs, n.Text)
+	}
+	return qs
+}
+
 // sendScan sends the scan to Paperless as one PDF and starts the wait for
 // the document. The claim holds the scan for the upload only; the send in
 // the session locks it after that. A send refused before anything could
@@ -229,6 +239,16 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	if !ok1 || !ok2 {
 		scanReply(w, http.StatusBadRequest, badIDText, "need")
 		return
+	}
+	if !d.waitLook(r.Context(), sess) {
+		return
+	}
+	if r.PostFormValue("sure") != "yes" {
+		if qs := s.sendQuestions(d, sess); len(qs) > 0 {
+			w.Header().Set("X-Skra-Question", "1")
+			scanReply(w, http.StatusConflict, strings.Join(qs, " "), "need")
+			return
+		}
 	}
 	if name := cutRunes(strings.TrimSpace(r.PostFormValue("correspondent_new")), paperlessMaxRunes); name != "" && corr == 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), paperlessTimeout)
