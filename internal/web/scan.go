@@ -1765,7 +1765,7 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := scan.FileName("", s.now(), "pdf")
+	name := scan.FileName(r.PostForm.Get("title"), s.now(), "pdf")
 	f, _, err := sess.SendPDF()
 	if err != nil {
 		log.Printf("skra: building the PDF of scan %s: %v", sess.ID, err)

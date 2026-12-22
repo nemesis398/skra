@@ -188,7 +188,7 @@ func TestASNSettingsSection(t *testing.T) {
 	f.AddDocument("Doc", 500)
 	rig := newASNRig(t, t.TempDir(), f, &config.ASNRange{From: 1, To: 9999, Printed: 189}, false)
 	body := html.UnescapeString(get(rig.h, "/settings").Body.String())
-	for _, want := range []string{"ASN labels", "189", `Print it at actual size, never "fit to page".`, "make the next sheet"} {
+	for _, want := range []string{"ASN labels", "189", `Print the sheet at actual size, never "fit to page".`, "make the next sheet"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the Settings tab lacks %q:\n%s", want, body)
 		}
