@@ -98,7 +98,7 @@
      Each page is its picture, turned by a class, with its number under it,
      and a click on it opens the viewer; turn and drop show while no scan
      runs. */}}
-{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-docs="{{.Docs}}" data-split="{{if .SplitPoints}}true{{end}}" data-marks="{{if .HandMarks}}true{{end}}" data-complete="{{.Complete}}" data-busy="{{.Busy}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-docs="{{.Docs}}" data-split="{{if .SplitPoints}}true{{end}}" data-marks="{{if .HandMarks}}true{{end}}" data-complete="{{.Complete}}" data-busy="{{.Busy}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 {{range .Needs}}<div class="scanmsg need">{{.Text}}{{if .URL}} <a href="{{.URL}}">open</a>{{end}}</div>
 {{end}}<div class="strip">
