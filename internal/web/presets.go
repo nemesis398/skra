@@ -1396,7 +1396,7 @@ func (s *Server) printValues(ctx context.Context, f, has url.Values, all bool) (
 	case "true", "false":
 		out["hold"] = json.RawMessage(f.Get("hold"))
 	default:
-		return bad("Pick print now or hold first.")
+		return bad("Pick whether the job waits in the queue.")
 	}
 	return out, nil
 }

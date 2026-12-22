@@ -1188,7 +1188,7 @@ func TestSaveAndUpdatePrintPresetRefusals(t *testing.T) {
 		"stale":      {"/presets/print/save", printRow(url.Values{"stamp": {"1.2.3"}}), 409, "The presets changed since you opened this."},
 		"gone":       {"/presets/print/update", url.Values{"p": {"Nothing"}, "stamp": {stamp}, "copies": {"2"}}, 404, "That preset is gone"},
 		"empty":      {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}}, 400, "Nothing was changed."},
-		"hold":       {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}, "hold": {"maybe"}}, 400, "Pick print now or hold first."},
+		"hold":       {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}, "hold": {"maybe"}}, 400, "Pick whether the job waits in the queue."},
 		"color":      {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}, "color": {"sepia"}}, 400, "Pick color or gray."},
 		"zerocopies": {"/presets/print/update", url.Values{"p": {"Draft"}, "stamp": {stamp}, "copies": {"0"}}, 400, "Copies are 1 to 99."},
 	} {

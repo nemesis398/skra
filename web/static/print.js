@@ -113,11 +113,11 @@ function renderOpts() {
     ...(colors.includes("color") ? [seg("color", [["color", "color"], ["monochrome", "gray"]])] : []),
     ...(offer.quality ? [seg("quality", qualities.map((q) => [q, words[q] || q]))] : []),
     ...(offer.paper ? [paperSelect(media, words)] : []),
-    ...(offer.borderless ? [borderlessField()] : []),
+    ...(offer.borderless ? [checkField("borderless", "borderless")] : []),
     ...(offer.borderless && opts.borderless ? [borderlessHint(borderlessNote)] : []),
     ...(edge && sideChoices.length > 1 ? [borderlessHint(edgeNote)] : []),
     copiesField(),
-    seg("hold", [[false, "print now"], [true, "hold first"]]),
+    checkField("hold", "wait in the queue until released"),
     moreOptions(trays, types),
   );
   wasSides = opts.sides;
@@ -128,15 +128,16 @@ function renderOpts() {
   if (typeof renderHeldSheets === "function") renderHeldSheets();
 }
 
-function borderlessField() {
+// checkField is an option that is on or off. Two buttons beside each other would
+// read as things to do, and nothing would happen on a press.
+function checkField(key, text) {
   const label = document.createElement("label");
   label.className = "chk";
   const input = document.createElement("input");
   input.type = "checkbox";
-  input.checked = Boolean(opts.borderless);
-  input.dataset.field = "borderless";
-  input.setAttribute("aria-label", "Borderless");
-  label.append(input, " borderless");
+  input.checked = Boolean(opts[key]);
+  input.dataset.field = key;
+  label.append(input, ` ${text}`);
   return label;
 }
 
@@ -278,6 +279,7 @@ document.addEventListener("change", (e) => {
     renderOpts();
     return;
   }
+  if (f === "hold") opts.hold = e.target.checked;
   if (["tray", "type", "pages", "per_sheet"].includes(f)) {
     opts[f] = e.target.value;
     refreshMore();
