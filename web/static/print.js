@@ -117,7 +117,7 @@ function renderOpts() {
   // A printer switch or a swap of the row must not lose which fields still
   // hold what a preset gave.
   if (presetCtx.kind === "print") refreshSources();
-  if (typeof renderHeldRows === "function") renderHeldRows();
+  if (typeof renderHeldSheets === "function") renderHeldSheets();
 }
 
 function borderlessField() {

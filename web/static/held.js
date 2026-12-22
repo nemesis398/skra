@@ -227,7 +227,7 @@ function pageInRange(n, parsed) {
   return parsed.ranges.some(([lo, hi]) => n >= lo && n <= hi);
 }
 
-function renderHeldRows() {
+function renderHeldSheets() {
   const e = heldEls();
   const h = held;
   if (!e.pages || !h?.id) return;
@@ -251,19 +251,13 @@ function renderHeldRows() {
   }
   for (const tile of included) tile.el.classList.remove("pale");
   for (let i = 0; i < included.length; i += per) {
-    const row = document.createElement("div");
-    row.className = `held-row n${per}`;
-    row.dataset.sheet = String(i / per + 1);
-    for (const tile of included.slice(i, i + per)) row.append(tile.el);
-    e.pages.append(row);
+    const sheet = document.createElement("div");
+    sheet.className = `held-sheet n${per}`;
+    for (const tile of included.slice(i, i + per)) sheet.append(tile.el);
+    e.pages.append(sheet);
   }
-  if (outside.length) {
-    // Outside the range is pale but stands in no sheet.
-    const row = document.createElement("div");
-    row.className = "held-pale";
-    for (const tile of outside) row.append(tile.el);
-    e.pages.append(row);
-  }
+  // A page outside the range is pale and stands on no sheet.
+  for (const tile of outside) e.pages.append(tile.el);
   if (h.pages > maxHeldThumbs) {
     const rest = h.pages - maxHeldThumbs;
     const more = document.createElement("div");
@@ -286,7 +280,7 @@ function renderHeld() {
   }
   buildHeldTiles();
   heldDrawn = "";
-  renderHeldRows();
+  renderHeldSheets();
   e.print.disabled = false;
   showHeldPanel(true);
   e.print.focus();
@@ -334,5 +328,5 @@ document.addEventListener("keydown", (e) => {
 });
 
 // Loaded after print.js, so opts holds the choice when these run.
-document.addEventListener("input", renderHeldRows);
-document.addEventListener("change", renderHeldRows);
+document.addEventListener("input", renderHeldSheets);
+document.addEventListener("change", renderHeldSheets);
