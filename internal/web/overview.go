@@ -273,6 +273,9 @@ type optPrinter struct {
 	Trays      []optChoice `json:"trays,omitempty"`
 	Types      []optChoice `json:"types,omitempty"`
 	Borderless []string    `json:"borderless,omitempty"`
+	// Edge lists the papers that are borderless themselves, in the same way.
+	// They have no switch, and like a borderless print they take one side only.
+	Edge []string `json:"edge,omitempty"`
 }
 
 // printOptions fills the quality and paper part of an optPrinter.
@@ -328,11 +331,11 @@ func printQueueOptions(o *optPrinter, p cups.Printer, qo cups.QueueOptions) {
 	o.Types = choices(qo.Types)
 	// A size a person added has the name they gave. One that prints to the edge
 	// does so without being asked, so the row has no switch for it.
-	edge := func(media string) bool {
-		own, ok := qo.OwnFor(media)
-		return ok && own.Margin == 0
-	}
+	edge := func(media string) bool { return edgePaper(qo, media) }
 	for _, m := range o.Media {
+		if edge(m) || m == "" && edge(p.MediaDefault) {
+			o.Edge = append(o.Edge, m)
+		}
 		if own, ok := qo.OwnFor(m); ok && own.Name != "" {
 			o.Words[m] = own.Name
 		}

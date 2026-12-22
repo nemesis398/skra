@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/presets"
 	"github.com/nemesis398/skra/internal/scan"
 )
@@ -109,8 +111,47 @@ type settingsTreeView struct {
 	Rows     []settingsRow
 }
 
-// factWords is a value in the short form of the tree.
-func factWords(key string, raw json.RawMessage) string {
+// paperQueues reads the PPD choices of the queues that print presets name
+// beside a paper, as only these know the names of own paper sizes. The function
+// it gives has the choices for one preset: none when it names no paper, no
+// printer or one that is not here. It waits no longer than a page does.
+func (s *Server) paperQueues(ctx context.Context, lists ...[]presets.Resolved) func([]presets.Resolved) cups.QueueOptions {
+	all := s.known().Printers
+	queueOf := func(rs []presets.Resolved) (cups.Printer, bool) {
+		var printer, paper string
+		for _, rf := range rs {
+			switch rf.Key {
+			case "printer":
+				printer, _ = resolvedText(rf)
+			case "paper":
+				paper, _ = resolvedText(rf)
+			}
+		}
+		if printer == "" || paper == "" {
+			return cups.Printer{}, false
+		}
+		return findQueue(all, printer)
+	}
+	var named []cups.Printer
+	for _, rs := range lists {
+		if p, ok := queueOf(rs); ok {
+			named = append(named, p)
+		}
+	}
+	s.warmQueueOptions(ctx, named)
+	return func(rs []presets.Resolved) cups.QueueOptions {
+		p, ok := queueOf(rs)
+		if !ok {
+			return cups.QueueOptions{}
+		}
+		qo, _ := s.readQueueOptions(p.Name)
+		return qo
+	}
+}
+
+// factWords is a value in the short form of the tree. qo are the choices of the
+// queue the preset names, for the name of an own paper size.
+func factWords(key string, raw json.RawMessage, qo cups.QueueOptions) string {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
 		switch {
@@ -124,6 +165,8 @@ func factWords(key string, raw json.RawMessage) string {
 			return "automatic"
 		case key == "turn":
 			return turnLabel(text)
+		case key == "paper":
+			return paperWords(qo, text)
 		}
 		return words(key, text)
 	}
@@ -147,13 +190,13 @@ func factWords(key string, raw json.RawMessage) string {
 }
 
 // shortFacts lists the values an entry sets itself.
-func shortFacts(rs []presets.Resolved) string {
+func shortFacts(rs []presets.Resolved, qo cups.QueueOptions) string {
 	var parts, cleared []string
 	for _, rf := range rs {
 		switch {
 		case !rf.Own:
 		case rf.Value != nil:
-			parts = append(parts, factWords(rf.Key, rf.Value))
+			parts = append(parts, factWords(rf.Key, rf.Value, qo))
 		case rf.Warning == "":
 			cleared = append(cleared, strings.ReplaceAll(rf.Key, "_", " ")+": default")
 		}
@@ -182,7 +225,14 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 		v.ReadOnly = d.notWritable()
 		entries := f.Entries(tree)
 		below := countBelow(entries)
-		for _, e := range entries {
+		values := make([][]presets.Resolved, len(entries))
+		for i, e := range entries {
+			if e.Problem == "" {
+				values[i], _ = f.Resolve(e.Ref) // nil when it cannot be resolved
+			}
+		}
+		queueOf := s.paperQueues(r.Context(), values...)
+		for i, e := range entries {
 			row := settingsRow{Folder: e.Folder, Problem: e.Problem, Note: strings.Join(e.Warnings, "; ")}
 			n := len(e.Ref.Path)
 			if n == 0 {
@@ -202,8 +252,8 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 			}
 			if e.Problem != "" {
 				row.Problem += " Fix it in presets.json."
-			} else if rs, err := f.Resolve(e.Ref); err == nil {
-				row.Facts = shortFacts(rs)
+			} else {
+				row.Facts = shortFacts(values[i], queueOf(values[i]))
 			}
 			v.Rows = append(v.Rows, row)
 		}
@@ -328,6 +378,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 	if tree == presets.Print {
 		fields = presets.PrintFields
 	}
+	qo := s.paperQueues(r.Context(), resolved)(resolved)
 	for i, fd := range fields {
 		rf := resolved[i]
 		row := editRow{
@@ -338,7 +389,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		case presets.Enum:
 			row.Kind = "enum"
 			for _, a := range fd.Allowed {
-				row.Choices = append(row.Choices, presetOption{a, factWords(fd.Key, jsonText(a))})
+				row.Choices = append(row.Choices, presetOption{a, factWords(fd.Key, jsonText(a), qo)})
 			}
 		case presets.Int:
 			row.Kind = "int"
@@ -353,7 +404,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		if rf.Value != nil {
 			row.Value = valueText(rf.Value)
-			row.Shown = factWords(fd.Key, rf.Value)
+			row.Shown = factWords(fd.Key, rf.Value, qo)
 		}
 		switch {
 		case rf.Own:

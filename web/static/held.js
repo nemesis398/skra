@@ -304,7 +304,7 @@ async function printHeld() {
     e.print.disabled = false;
     if (held?.id !== id) return;
     if (presetFailed) {
-      say(`"${held.name}" was not printed, because the preset did not load. Press print again to print it as the form stands.`, true);
+      say(`"${held.name}" was not printed, because ${presetMissed()}. Press print again to print it as the form stands.`, true);
       return;
     }
   }

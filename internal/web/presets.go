@@ -273,10 +273,14 @@ type presetField struct {
 	Own   bool    `json:"own,omitempty"`
 }
 
+// presetPicked is the answer to a pick. Gone is the printer a print preset
+// names when there is no such queue: the row can still take the other values,
+// but nothing may be printed on another printer without the person.
 type presetPicked struct {
 	Fields map[string]presetField `json:"fields"`
 	Notes  []string               `json:"notes"`
 	Stamp  string                 `json:"stamp"`
+	Gone   string                 `json:"gone,omitempty"`
 }
 
 // isPreset says the path names a preset, not a folder.
@@ -1036,6 +1040,7 @@ func (s *Server) printPresetAt(ctx context.Context, d *desk, path []string, fall
 			target, haveTarget = p, true
 			ans.Fields["printer"] = field(values["printer"], p.Name)
 		} else {
+			ans.Gone = t
 			note("%s names the printer %q, which is not here.", name, t)
 		}
 	}
@@ -1093,7 +1098,12 @@ func (s *Server) printPresetAt(ctx context.Context, d *desk, path []string, fall
 			}
 		case "paper":
 			if set && haveTarget && !slices.Contains(target.MediaSupported, t) {
-				unlisted(words("paper", t) + " paper")
+				// Only the queue the preset names is known to have meant this size.
+				var named cups.QueueOptions
+				if _, ok := ans.Fields["printer"]; ok {
+					named = qo
+				}
+				unlisted(paperWords(named, t) + " paper")
 				ans.Fields["paper"] = field(presets.Resolved{}, "")
 				continue
 			}
@@ -1121,10 +1131,12 @@ func (s *Server) printPresetAt(ctx context.Context, d *desk, path []string, fall
 				ans.Fields["borderless"] = field(presets.Resolved{}, "")
 			case t != "true":
 				ans.Fields["borderless"] = field(rf, "false")
+			case edgePaper(qo, paper): // is borderless without being asked
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
 			case haveTarget && qo.BorderlessFor(paper) == "":
 				note("%s asks for borderless, which %s cannot print on that paper. The default stays.", name, labels[target.Name])
 				ans.Fields["borderless"] = field(presets.Resolved{}, "")
-			case strings.HasPrefix(sidesVal, "two-sided"):
+			case twoSided(sidesVal):
 				note("%s asks for borderless on both sides, which %s cannot print. The default stays.", name, labels[target.Name])
 				ans.Fields["borderless"] = field(presets.Resolved{}, "")
 			default:
@@ -1156,6 +1168,10 @@ func (s *Server) printPresetAt(ctx context.Context, d *desk, path []string, fall
 		default: // copies, hold
 			ans.Fields[rf.Key] = field(rf, t)
 		}
+	}
+	if twoSided(sidesVal) && edgePaper(qo, paper) {
+		note("%s asks for %s on a borderless paper, which %s cannot print. It prints on one side.", name, words("sides", sidesVal), labels[target.Name])
+		ans.Fields["sides"] = field(presets.Resolved{}, "")
 	}
 	return ans, target, haveTarget, all, nil
 }
@@ -1311,11 +1327,15 @@ func (s *Server) printValues(ctx context.Context, f, has url.Values, all bool) (
 		}
 		return has.Get(key)
 	}
+	paper := cmp.Or(will("paper"), target.MediaDefault)
+	if (f.Has("paper") || f.Has("sides")) && twoSided(will("sides")) && edgePaper(qo, paper) {
+		return bad(borderlessSidesText)
+	}
 	if b := will("borderless"); (b == "true" || b == "yes") && (f.Has("borderless") || f.Has("paper") || f.Has("sides")) {
-		if strings.HasPrefix(will("sides"), "two-sided") {
+		if twoSided(will("sides")) {
 			return bad(borderlessSidesText)
 		}
-		if haveTarget && qo.BorderlessFor(cmp.Or(will("paper"), target.MediaDefault)) == "" {
+		if haveTarget && qo.BorderlessFor(paper) == "" {
 			return bad(borderlessText)
 		}
 	}

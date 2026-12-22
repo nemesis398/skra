@@ -16,6 +16,7 @@ const opts = {
 const offer = { quality: false, paper: false, tray: false, type: false, borderless: false };
 const perSheetChoices = ["1", "2", "4", "6", "9", "16"];
 const borderlessNote = "Borderless prints come out about 2 % larger, so the edges fall off the sheet. Keep text away from them.";
+const edgeNote = "This paper is borderless, and the printer cannot print borderless on both sides.";
 const maxUpload = 200 * 1024 * 1024;
 let wasSides = "";
 let wasBorderless = false;
@@ -23,14 +24,19 @@ let wasBorderless = false;
 // While a preset is on its way into the form, nothing may start with the values
 // that are in it: presetBusy is true from the pick until it is in, failed or
 // was dropped, and holds the buttons. A file that comes meanwhile waits for the
-// end of it, and is not printed when the preset did not load.
+// end of it, and is not printed when the preset did not load or its printer is
+// gone: the row then shows another one.
 let presetBusy = false;
-let presetFailed = false; // the newest pick ended without its values in the form
+let presetFailed = false; // the newest pick ended, and no file that waited for it may print
+let presetGone = ""; // the printer the newest pick names, when it is not here
 let presetWaiters = [];
 
 async function presetSettled() {
   while (presetBusy) await new Promise((done) => presetWaiters.push(done));
 }
+
+// presetMissed says why a file that waited for a preset was not printed.
+const presetMissed = () => (presetGone ? `the preset names the printer "${presetGone}", which is not here` : "the preset did not load");
 
 function seg(key, choices) {
   const group = document.createElement("div");
@@ -77,9 +83,10 @@ function renderOpts() {
   if (!media.includes(opts.paper)) opts.paper = media.includes(p.mediaDefault) ? p.mediaDefault : media[0] || "";
 
   // Borderless and 2-sided exclude each other: a new pick of one clears the
-  // other.
+  // other. A paper that is borderless itself has no switch and stays 1-sided.
+  const edge = (p.edge || []).includes(opts.paper);
   const two = opts.sides.startsWith("two-sided");
-  if (opts.borderless && !wasBorderless && two) {
+  if (two && (edge || (opts.borderless && !wasBorderless))) {
     opts.sides = sideChoices.some(([v]) => v === "one-sided") ? "one-sided" : "";
   } else if (two && !wasSides.startsWith("two-sided")) {
     opts.borderless = false;
@@ -107,7 +114,8 @@ function renderOpts() {
     ...(offer.quality ? [seg("quality", qualities.map((q) => [q, words[q] || q]))] : []),
     ...(offer.paper ? [paperSelect(media, words)] : []),
     ...(offer.borderless ? [borderlessField()] : []),
-    ...(offer.borderless && opts.borderless ? [borderlessHint()] : []),
+    ...(offer.borderless && opts.borderless ? [borderlessHint(borderlessNote)] : []),
+    ...(edge && sideChoices.length > 1 ? [borderlessHint(edgeNote)] : []),
     copiesField(),
     seg("hold", [[false, "print now"], [true, "hold first"]]),
     moreOptions(trays, types),
@@ -132,11 +140,11 @@ function borderlessField() {
   return label;
 }
 
-function borderlessHint() {
+function borderlessHint(text) {
   const hint = document.createElement("span");
   hint.className = "hint";
   hint.id = "borderless-hint";
-  hint.textContent = borderlessNote;
+  hint.textContent = text;
   return hint;
 }
 
@@ -291,7 +299,7 @@ async function printFile(file) {
     say(`"${file.name}" waits for the preset.`, false, true);
     await presetSettled();
     if (presetFailed) {
-      say(`"${file.name}" was not printed, because the preset did not load. Drop it again to print it as the form stands.`, true);
+      say(`"${file.name}" was not printed, because ${presetMissed()}. Drop it again to print it as the form stands.`, true);
       return;
     }
   }

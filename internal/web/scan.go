@@ -1744,6 +1744,12 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 			scanReply(w, ref.Status, ref.Text, class)
 			return
 		}
+		// On another printer than the preset's the labels it is for would be
+		// missing, and a copy would be gone after it.
+		if ans.Gone != "" {
+			scanReply(w, http.StatusNotFound, fmt.Sprintf("%s names the printer %q, which is not here. Nothing was printed. Pick another preset or printer.", preset, ans.Gone), "need")
+			return
+		}
 		notes = ans.Notes
 		form = printFieldsOf(ans)
 		all = queues

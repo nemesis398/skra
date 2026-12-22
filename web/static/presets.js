@@ -287,6 +287,7 @@ function holdForPreset(on) {
 function dropPreset() {
   presetAsked++;
   presetFailed = false;
+  presetGone = "";
   wantPreset("");
   forgetPreset();
   holdForPreset(false);
@@ -352,14 +353,16 @@ async function pickPreset(value, saved = false) {
   const mine = ++presetAsked;
   presetWant = value;
   presetFailed = false;
+  presetGone = "";
   holdForPreset(true);
   try {
     await loadPreset(value, mine, saved);
   } finally {
     // After a newer pick the select and the buttons are that one's.
     if (mine === presetAsked) {
-      presetFailed = presetValue !== value;
-      if (presetFailed) {
+      const missing = presetValue !== value;
+      presetFailed = missing || Boolean(presetGone);
+      if (missing) {
         // The select goes back to the preset whose values are in the form. A
         // pick that was replaced halfway may have left values that belong to
         // none.
@@ -393,6 +396,7 @@ async function loadPreset(value, mine, saved) {
     if (mine === presetAsked) say("Could not reach skrá. Is it still running?", true);
     return;
   }
+  presetGone = ans.gone ?? "";
   const notes = saved ? [] : [...(ans.notes ?? [])]; // a form just saved has nothing to be told about itself
   if (!(await c.fill({ mine, fields: ans.fields ?? {}, notes, name, saved }))) return;
   presetValue = value;
@@ -510,7 +514,10 @@ async function fillPrint({ fields, notes, name }) {
     if (printers.some((p) => p.name === want)) {
       opts.printer = want;
       src.printer = "own";
-    } else notes.push(`${name} names a printer that this page does not know yet. Reload the page.`);
+    } else {
+      presetGone = want; // the row stays on another printer
+      notes.push(`${name} names a printer that this page does not know yet. Reload the page.`);
+    }
   }
   const asked = {};
   for (const key of printKeys) {

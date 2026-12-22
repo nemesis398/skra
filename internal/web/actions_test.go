@@ -1164,14 +1164,15 @@ func TestPrintPassesTheNewOptions(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("CUPS was given %+v, want %+v", got, want)
 	}
-	// Without a picked paper, borderless uses the queue's default paper, and
-	// fit to page and one page per sheet send no value.
+	// Without a picked paper, borderless uses the queue's default paper,
+	// without picked sides it is one-sided, and fit to page and one page per
+	// sheet send no value.
 	got = cups.JobOptions{}
 	rec = printWith(s, h, [2]string{"borderless", "true"}, [2]string{"per_sheet", "1"}, [2]string{"scaling", "fit"})
 	if rec.Code != 200 {
 		t.Fatalf("borderless on the default paper: status %d, body %q", rec.Code, rec.Body.String())
 	}
-	if want := (cups.JobOptions{PageSize: "A4.Borderless"}); !reflect.DeepEqual(got, want) {
+	if want := (cups.JobOptions{Sides: "one-sided", PageSize: "A4.Borderless"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("CUPS was given %+v, want %+v", got, want)
 	}
 }
@@ -1413,7 +1414,7 @@ func TestWords(t *testing.T) {
 		{"sides", `"two-sided-long-edge"`, "2-sided, long edge"},
 		{"quality", `"high"`, "high"},
 	} {
-		if got := factWords(tc.key, json.RawMessage(tc.raw)); got != tc.want {
+		if got := factWords(tc.key, json.RawMessage(tc.raw), cups.QueueOptions{}); got != tc.want {
 			t.Errorf("factWords(%q, %s) = %q, want %q", tc.key, tc.raw, got, tc.want)
 		}
 	}
