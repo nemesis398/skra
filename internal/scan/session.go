@@ -61,6 +61,9 @@ var (
 	// ErrMoved is the refusal of a change that names a page that is no
 	// longer the one it named.
 	ErrMoved = errors.New("The pages have moved since. Look at them again.")
+	// ErrNoInside is the refusal of a folded split when the page after the
+	// outside is not there to be its inside.
+	ErrNoInside = errors.New("A folded sheet needs its inside too. Scan both sides, or split this page alone.")
 
 	errBadPage = errors.New("scan: there is no such page")
 	errBadTurn = errors.New("scan: a page turns by 90 or -90 degrees")
@@ -954,6 +957,179 @@ func (s *Session) Drop(n int) error {
 	// an orphan, which the next load removes.
 	if err := os.Remove(filepath.Join(s.dir, dropped.File)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("scan: %w", err)
+	}
+	return nil
+}
+
+// splitHalf maps a rectangle of the page as shown to the crop of the
+// straightened picture where the crop is kept. The quarter turn and the
+// mirrors apply, but the straightening does not, as the crop is already in
+// the straightened picture.
+func (p Page) splitHalf(x, y, w, h float64) Rect {
+	q := p
+	q.Straighten = 0
+	first := q.ToSource(Point{X: x, Y: y})
+	minX, maxX, minY, maxY := first.X, first.X, first.Y, first.Y
+	for _, pt := range [3]Point{{X: x + w, Y: y}, {X: x + w, Y: y + h}, {X: x, Y: y + h}} {
+		v := q.ToSource(pt)
+		minX, maxX = min(minX, v.X), max(maxX, v.X)
+		minY, maxY = min(minY, v.Y), max(maxY, v.Y)
+	}
+	return Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
+}
+
+// splitPages cuts p in the middle of its longer side as it is shown into two
+// pages with firstFile and secondFile. The first half is the left one, or the
+// top one when the page is taller than wide. The turn, mirrors, straightening
+// and boxes stay, and the codes are forgotten.
+func splitPages(p Page, firstFile, secondFile string) (Page, Page, error) {
+	w, h := p.Size()
+	sw, sh := w, h
+	if p.Rotate == 90 || p.Rotate == 270 {
+		sw, sh = sh, sw
+	}
+	var firstRect, secondRect Rect
+	if sw >= sh {
+		firstRect = p.splitHalf(0, 0, 0.5, 1)
+		secondRect = p.splitHalf(0.5, 0, 0.5, 1)
+	} else {
+		firstRect = p.splitHalf(0, 0, 1, 0.5)
+		secondRect = p.splitHalf(0, 0.5, 1, 0.5)
+	}
+	first, second := clonePage(p), clonePage(p)
+	first.File, second.File = firstFile, secondFile
+	first.Crop, second.Crop = &firstRect, &secondRect
+	for _, q := range []*Page{&first, &second} {
+		q.ASN, q.CodeBroken, q.Separator, q.CodesRead = 0, false, false, false
+		q.Sheet = ""
+	}
+	if err := checkPage(first); err != nil {
+		return Page{}, Page{}, err
+	}
+	if err := checkPage(second); err != nil {
+		return Page{}, Page{}, err
+	}
+	return first, second, nil
+}
+
+// copyPageFile copies the page file from to the new file to in the session
+// directory. A failed copy leaves no file behind.
+func (s *Session) copyPageFile(from, to string) error {
+	src, err := os.Open(filepath.Join(s.dir, from))
+	if err != nil {
+		return fmt.Errorf("scan: %w", err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(filepath.Join(s.dir, to), os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	if err != nil {
+		return fmt.Errorf("scan: %w", err)
+	}
+	path := dst.Name()
+	_, werr := io.Copy(dst, src)
+	if werr == nil {
+		werr = dst.Sync()
+	}
+	if cerr := dst.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("scan: %w", werr)
+	}
+	return nil
+}
+
+// Split cuts page n, counted from 1, in the middle of its longer side as it
+// is shown into two pages, the first half first: the left half, or the top
+// half when the page is taller than wide. The first half stays under page n's
+// file and the other gets a copy of the picture under the next page number.
+// Each half is a crop on top of the crop that is there; the straightening,
+// boxes, mirror and turn stay, and the codes are read again.
+//
+// With folded, page n is the outside of a folded sheet and page n+1 its
+// inside. The outside splits into pages 4 and 1 and the inside into 2 and 3,
+// and the four pages stand as 1, 2, 3, 4. The inside is refused with
+// ErrNoInside when page n+1 is missing. A non-empty file must name page n as
+// it still is, or Split refuses with ErrMoved. On any error the scan is as it
+// was.
+func (s *Session) Split(n int, file string, folded bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked() {
+		return ErrSending
+	}
+	i, err := s.page(n)
+	if err != nil {
+		return err
+	}
+	p := s.Pages[i]
+	if file != "" && p.File != file {
+		return ErrMoved
+	}
+	added := 1
+	var inside Page
+	if folded {
+		if n >= len(s.Pages) {
+			return ErrNoInside
+		}
+		inside = s.Pages[n]
+		added = 2
+	}
+	if len(s.Pages)+s.pending+added > maxPages || s.next+added-1 > maxPageNumber {
+		return ErrTooManyPages
+	}
+	base := s.next
+	copyName := fmt.Sprintf("%03d.jpg", base)
+	var newPages []Page
+	var copies []struct{ from, to string }
+	if !folded {
+		first, second, err := splitPages(p, p.File, copyName)
+		if err != nil {
+			return err
+		}
+		newPages = make([]Page, 0, len(s.Pages)+1)
+		newPages = append(newPages, s.Pages[:i]...)
+		newPages = append(newPages, first, second)
+		newPages = append(newPages, s.Pages[i+1:]...)
+		copies = append(copies, struct{ from, to string }{p.File, copyName})
+	} else {
+		outFirst, outSecond, err := splitPages(p, p.File, copyName)
+		if err != nil {
+			return err
+		}
+		inCopyName := fmt.Sprintf("%03d.jpg", base+1)
+		inFirst, inSecond, err := splitPages(inside, inside.File, inCopyName)
+		if err != nil {
+			return err
+		}
+		// The outside holds pages 4 and 1, the inside 2 and 3; the result
+		// stands as 1, 2, 3, 4.
+		newPages = make([]Page, 0, len(s.Pages)+2)
+		newPages = append(newPages, s.Pages[:i]...)
+		newPages = append(newPages, outSecond, inFirst, inSecond, outFirst)
+		newPages = append(newPages, s.Pages[i+2:]...)
+		copies = append(copies,
+			struct{ from, to string }{p.File, copyName},
+			struct{ from, to string }{inside.File, inCopyName})
+	}
+	for k, c := range copies {
+		if err := s.copyPageFile(c.from, c.to); err != nil {
+			for _, made := range copies[:k] {
+				_ = os.Remove(filepath.Join(s.dir, made.to))
+			}
+			return err
+		}
+	}
+	oldPages, oldNext := s.Pages, s.next
+	undo := s.changing()
+	s.Pages, s.next = newPages, base+added
+	if err := s.save(); err != nil {
+		s.Pages, s.next = oldPages, oldNext
+		undo()
+		for _, c := range copies {
+			_ = os.Remove(filepath.Join(s.dir, c.to))
+		}
+		return err
 	}
 	return nil
 }

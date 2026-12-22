@@ -80,7 +80,7 @@ function showToolButtons() {
     b.setAttribute("aria-pressed", String(on));
     b.disabled = scanRunning || scanHeld;
   }
-  for (const b of tools.querySelectorAll('[data-edit="edge"]')) {
+  for (const b of tools.querySelectorAll('[data-edit="edge"], [data-edit="split"]')) {
     b.disabled = scanRunning || scanHeld || active;
   }
   const cropOpen = viewerTool === "crop";
@@ -571,6 +571,25 @@ async function findEdge() {
   }
 }
 
+// splitPage asks how to cut the shown page, into two pages or the outside and
+// inside of a folded sheet, and posts it. The view stays on the first half,
+// which is page n still.
+async function splitPage() {
+  const page = editPageNow();
+  if (!page) return;
+  const imgs = document.querySelectorAll("#scan-job .pg .th img");
+  const next = imgs[page.n];
+  const inside = next ? new URL(next.getAttribute("src") || "", location.href).searchParams.get("f") ?? "" : "";
+  const how = await confirmBox("Split the page?", "Split it into two pages, or the outside and inside of a folded sheet?",
+    "split", "keep it whole", '[data-edit="split"]', [["two", "two pages"], ["folded", "folded sheet"]], "go");
+  if (!how) return;
+  const folded = how === "folded";
+  const fields = new URLSearchParams({ file: page.file, folded: String(folded) });
+  if (folded) fields.set("inside", inside);
+  if (!(await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/split`, fields))) return;
+  drawViewer();
+}
+
 // sendBox posts a new box, or one to remove. Only one is on its way at a time,
 // and nothing stays selected meanwhile, so a second press removes no second box.
 async function sendBox(fields) {
@@ -678,6 +697,7 @@ if ($("viewer-tools")) {
         drawViewer();
       } else startBlack();
     } else if (act === "edge") findEdge();
+    else if (act === "split") splitPage();
     else if (act === "apply") applyCrop();
     else if (act === "whole") applyCrop(true);
     else if (act === "unblack") removeBox(selectedBox);
