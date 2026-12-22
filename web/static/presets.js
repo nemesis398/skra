@@ -683,7 +683,7 @@ document.addEventListener("click", (e) => {
     dropPreset(); // the form comes back with its defaults
     loadScanners();
   } else if (act === "view") openViewer(Number(b.dataset.n));
-  else if (act === "rotate" || act === "drop") editPage(b);
+  else if (act === "rotate" || act === "drop" || act === "mirror") editPage(b);
   else if (act === "save") saveScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
