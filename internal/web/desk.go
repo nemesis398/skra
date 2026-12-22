@@ -57,6 +57,9 @@ type desk struct {
 	scanMu   sync.Mutex
 	scanJobs map[string]*scanJob
 
+	// findLock holds the one search for numbers a person may run at a time.
+	findLock chan struct{}
+
 	// codesOff is set once a helper program is missing, so code work does
 	// not hold up the finding of the edges of later pages.
 	codesOff atomic.Bool
@@ -90,6 +93,7 @@ func newDesk(s *Server, p Person, dd DeskDeps) *desk {
 		roots:     dd.Roots,
 		s:         s,
 		scanJobs:  map[string]*scanJob{},
+		findLock:  make(chan struct{}, 1),
 		waiting:   map[string]bool{},
 		asn:       map[string]map[int]asnLookup{},
 		news:      map[chan struct{}]struct{}{},

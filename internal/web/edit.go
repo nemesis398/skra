@@ -174,6 +174,7 @@ func (s *Server) editRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/crop", s.cropPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/straighten", s.straightenPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/black", s.blackPage)
+	mux.HandleFunc("POST /scan/{id}/page/{n}/find", s.findPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/edge", s.edgePage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/split", s.splitPage)
 }

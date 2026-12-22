@@ -912,6 +912,8 @@ type scanPageView struct {
 	// Picker says there is a folder root: the save row offers another folder
 	// and the page has its panel.
 	Picker bool
+	// FindNumbers says Tesseract is there to find numbers on a page.
+	FindNumbers bool
 }
 
 // folderView is one scan folder to pick: its name, its path with ~ for the
@@ -934,9 +936,10 @@ type unsavedView struct {
 // the event stream's scan fragment.
 func (s *Server) scanPage(d *desk) *scanPageView {
 	v := &scanPageView{
-		Format:  segFirst("format", slices.Clone(saveFormats), "pdf"),
-		Presets: d.presets != "",
-		Picker:  len(d.roots) > 0,
+		Format:      segFirst("format", slices.Clone(saveFormats), "pdf"),
+		Presets:     d.presets != "",
+		Picker:      len(d.roots) > 0,
+		FindNumbers: s.uprightAvailable(),
 	}
 	if v.Presets {
 		v.CopyPresets, _, v.CopyPresetsProblem = d.printPresetList()
