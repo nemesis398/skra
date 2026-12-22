@@ -71,15 +71,16 @@ func WritePDF(w io.Writer, pages []Page, open func(Page) (io.ReadCloser, error))
 		if dpi <= 0 {
 			dpi = defaultDPI
 		}
-		wPt := float64(p.Width) * 72 / float64(dpi)
-		hPt := float64(p.Height) * 72 / float64(dpi)
+		width, height := p.Size()
+		wPt := float64(width) * 72 / float64(dpi)
+		hPt := float64(height) * 72 / float64(dpi)
 
 		rc, err := open(p)
 		if err != nil {
 			return fmt.Errorf("scan: %w", err)
 		}
 		begin(img)
-		c.printf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 /Filter /DCTDecode /Length %d 0 R >>\nstream\n", p.Width, p.Height, space, ln)
+		c.printf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 /Filter /DCTDecode /Length %d 0 R >>\nstream\n", width, height, space, ln)
 		start := c.n
 		_, cerr := io.Copy(c, rc)
 		rc.Close()

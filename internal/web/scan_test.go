@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1457,7 +1458,7 @@ func TestEditOfAMovedPageIsRefused(t *testing.T) {
 		}
 	}
 	left := sess.PageList()
-	if len(left) != 2 || left[0] != pages[1] || left[1] != pages[2] {
+	if len(left) != 2 || !reflect.DeepEqual(left[0], pages[1]) || !reflect.DeepEqual(left[1], pages[2]) {
 		t.Errorf("pages = %+v, want the second and the third as they were", left)
 	}
 	if rec := edit("rotate", url.Values{"file": {pages[1].File}, "by": {"90"}}); rec.Code != http.StatusOK {

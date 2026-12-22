@@ -364,11 +364,13 @@ type scanJobView struct {
 type keptView struct{ ID, Title, Text, Pages string }
 
 // pageView is one page of the strip: its number, counted from 1, its turn
-// clockwise in degrees, and its file, which tells the picture's URL apart
-// from that of the page that had the number before a drop.
+// clockwise in degrees, its file, which tells the picture's URL apart from
+// that of the page that had the number before a drop, and its edit key, so
+// an edit shows in the picture at once.
 type pageView struct {
 	N, Rotate int
 	File      string
+	Key       string
 }
 
 // scanViews lists the scans the service knows, oldest first.
@@ -391,7 +393,7 @@ func (s *Server) scanViews() []scanJobView {
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File})
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey()})
 		}
 		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {
 			r.v.Kept = &keptView{ID: r.v.ID, Title: send.Title, Text: unfiledText(send, r.lead), Pages: plural(len(r.v.Pages), "page", "pages")}
@@ -1019,8 +1021,10 @@ func pageNumber(w http.ResponseWriter, r *http.Request, sess *scan.Session) (int
 	return n, true
 }
 
-// pageImage answers the JPEG of a page, for its thumbnail. A cross-site read
-// is refused by the guard, as this is no page another site may open.
+// pageImage answers the JPEG of a page, for its thumbnail, as OpenPage gives
+// it with the page's edits. With raw=1 it gives the scanner's own picture. A
+// cross-site read is refused by the guard, as this is no page another site
+// may open.
 func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.findScan(w, r.PathValue("id"))
 	if !ok {
@@ -1030,20 +1034,46 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	path, err := sess.PagePath(n)
-	var f *os.File
-	if err == nil {
-		f, err = os.Open(path)
+	var rc io.ReadCloser
+	if r.URL.Query().Get("raw") == "1" {
+		path, err := sess.PagePath(n)
+		if err == nil {
+			var f *os.File
+			if f, err = os.Open(path); err == nil {
+				rc = f
+			}
+		}
+		if err != nil { // dropped or discarded since
+			scanReply(w, http.StatusNotFound, noPageText, "need")
+			return
+		}
+	} else {
+		var err error
+		pages := sess.PageList()
+		if n > len(pages) { // dropped since
+			scanReply(w, http.StatusNotFound, noPageText, "need")
+			return
+		}
+		rc, _, err = sess.OpenPage(pages[n-1])
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				scanReply(w, http.StatusNotFound, noPageText, "need")
+				return
+			}
+			log.Printf("skra: showing scan %s, page %d: %v", sess.ID, n, err)
+			scanReply(w, http.StatusInternalServerError, "Could not show the page. Try again.", "bad")
+			return
+		}
 	}
-	if err != nil { // dropped or discarded since
-		scanReply(w, http.StatusNotFound, noPageText, "need")
-		return
-	}
-	defer f.Close()
+	defer rc.Close()
 	h := w.Header()
 	h.Set("Content-Type", "image/jpeg")
 	h.Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, "", time.Time{}, f)
+	if rs, ok := rc.(io.ReadSeeker); ok {
+		http.ServeContent(w, r, "", time.Time{}, rs)
+		return
+	}
+	_, _ = io.Copy(w, rc)
 }
 
 // editPage turns or drops a page with edit and answers done. A failure the
@@ -1163,7 +1193,7 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	paths, err := scan.Names(folder, q.Get("title"), format, len(sess.PageList()), s.now())
+	paths, err := scan.Names(folder, q.Get("title"), format, len(sess.OutPages()), s.now())
 	if err != nil {
 		scanReply(w, http.StatusBadRequest, noPagesText, "need")
 		return
@@ -1188,7 +1218,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n := len(sess.PageList())
+	n := len(sess.OutPages())
 	if n == 0 {
 		scanReply(w, http.StatusBadRequest, noPagesText, "need")
 		return

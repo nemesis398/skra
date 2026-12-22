@@ -182,7 +182,7 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 	if folder == "" {
 		return nil, errors.New("scan: there is no folder to save in")
 	}
-	pages := sess.PageList()
+	pages := sess.OutPages()
 	if len(pages) == 0 {
 		return nil, errNoPages
 	}
@@ -218,7 +218,7 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 			if !perPage {
 				return writePDF(sess, pages, w)
 			}
-			return writeImage(w, filepath.Join(sess.dir, pages[i].File), pages[i], format)
+			return writeImage(w, sess, pages[i], format)
 		})
 		if tmp != "" {
 			temps = append(temps, tmp)
@@ -247,9 +247,13 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 
 // WritePDFOf writes the pages of sess to w as one PDF, the PDF that Save
 // writes for the format pdf: the same pages, in the same order, with the
-// same turns.
+// same turns and edits.
 func WritePDFOf(sess *Session, w io.Writer) error {
-	return writePDF(sess, sess.PageList(), w)
+	pages := sess.OutPages()
+	if len(pages) == 0 {
+		return errNoPages
+	}
+	return writePDF(sess, pages, w)
 }
 
 // SendPDF writes the PDF of sess, as WritePDFOf does, to a file of its own
@@ -281,11 +285,12 @@ func (s *Session) SendPDF() (f *os.File, size int64, err error) {
 	return f, size, nil
 }
 
-// writePDF writes the given pages of sess to w as one PDF, reading the page
-// files out of the session directory.
+// writePDF writes the given pages of sess to w as one PDF, opening each page
+// through OpenPage so an edited page goes in as it was rendered.
 func writePDF(sess *Session, pages []Page, w io.Writer) error {
 	return WritePDF(w, pages, func(p Page) (io.ReadCloser, error) {
-		return os.Open(filepath.Join(sess.dir, p.File))
+		rc, _, err := sess.OpenPage(p)
+		return rc, err
 	})
 }
 
@@ -363,20 +368,21 @@ func writeTemp(dir string, fill func(io.Writer) error) (string, error) {
 }
 
 // writeImage writes one page as a JPEG or PNG. An unturned JPEG page is copied
-// as the scanner sent it. Anything else is decoded, turned and encoded.
-func writeImage(w io.Writer, path string, p Page, format string) error {
-	f, err := os.Open(path)
+// as OpenPage gives it, which is the scanner's own file when the page has no
+// edits. Anything else is decoded, turned and encoded.
+func writeImage(w io.Writer, sess *Session, p Page, format string) error {
+	rc, ep, err := sess.OpenPage(p)
 	if err != nil {
-		return fmt.Errorf("scan: %w", err)
+		return err
 	}
-	defer f.Close()
-	if format == "jpeg" && p.Rotate == 0 {
-		if _, err := io.Copy(w, f); err != nil {
+	defer rc.Close()
+	if format == "jpeg" && ep.Rotate == 0 {
+		if _, err := io.Copy(w, rc); err != nil {
 			return fmt.Errorf("scan: %w", err)
 		}
 		return nil
 	}
-	err = encodePage(w, f, p, format)
+	err = encodePage(w, rc, ep, format)
 	// A decoded page at 600 dpi is about 50 MB, which the process would
 	// otherwise keep from the system long after the save. Collecting here,
 	// once the page is out of reach, also keeps the pages of one save from
