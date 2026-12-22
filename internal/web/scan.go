@@ -56,7 +56,9 @@ const (
 	scanUnreadable    = "skrá cannot read that scan. Reload the page."
 	noPageText        = "There is no such page in this scan. Reload the page."
 	movedPageText     = "The pages moved up since. Look at the page again."
+	changedPageText   = "The page has changed since. Look at it and draw again."
 	noPagesText       = "There are no pages to save."
+	allLeftOutText    = "Every page is left out. Keep one first."
 	noFolderText      = "Scans have no folder to go to. Set scan_folder in the config."
 	pickFormatText    = "Pick PDF, PNG or JPEG."
 )
@@ -72,14 +74,17 @@ const minDPI, maxDPI = 100, 600
 
 // paperSize is a size the form offers, in three-hundredths of an inch rounded
 // down, as eSCL counts. A large size shows only for a scanner that takes it
-// whole; the others are cut to the scanner's largest when it is smaller.
+// whole; the others are cut to the scanner's largest when it is smaller. Auto
+// asks the scanner for the largest area of the chosen source.
 type paperSize struct {
 	Name  string
+	Label string
 	W, H  int
 	Large bool
 }
 
 var scanSizes = []paperSize{
+	{Name: "Auto", Label: "automatic"},
 	{Name: "A4", W: 2480, H: 3507},
 	{Name: "Letter", W: 2550, H: 3300},
 	{Name: "A3", W: 3507, H: 4960, Large: true},
@@ -167,6 +172,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/rotate", s.rotatePage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/drop", s.dropPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/mirror", s.mirrorPage)
+	mux.HandleFunc("POST /scan/{id}/page/{n}/skip", s.skipPage)
 	s.editRoutes(mux)
 	mux.HandleFunc("POST /scan/{id}/order", s.orderPages)
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
@@ -262,8 +268,8 @@ func (s *Server) scannerList(w http.ResponseWriter, r *http.Request) {
 }
 
 type scanFormView struct {
-	Model, Away                     string
-	Source, Color, Resolution, Size segView
+	Model, Away                            string
+	Source, Blank, Color, Resolution, Size segView
 }
 
 // segFirst offers the choices with the first of want on, or the first choice
@@ -315,12 +321,24 @@ func formFor(caps escl.Caps) scanFormView {
 	}
 	for _, p := range scanSizes {
 		if p.offered(caps) {
-			sizes = append(sizes, choice{Value: p.Name, Label: p.Name})
+			label := p.Label
+			if label == "" {
+				label = p.Name
+			}
+			sizes = append(sizes, choice{Value: p.Name, Label: label})
+		}
+	}
+	source := segFirst("source", sources, "Feeder")
+	blankOn := "keep"
+	for _, c := range source.Choices {
+		if c.On && c.Value == "Duplex" {
+			blankOn = "leave-out"
 		}
 	}
 	return scanFormView{
 		Model:      caps.Model,
-		Source:     segFirst("source", sources, "Feeder"),
+		Source:     source,
+		Blank:      segFirst("blank", []choice{{Value: "leave-out", Label: "leave out"}, {Value: "keep", Label: "keep"}}, blankOn),
 		Color:      segFirst("color", colors, "Grayscale8"),
 		Resolution: segFirst("resolution", dpis, dpiOn),
 		Size:       segFirst("size", sizes, "A4"),
@@ -362,6 +380,7 @@ type scanJobView struct {
 	DPI                     int
 	Running, Gone           bool
 	Pages                   []pageView
+	Out                     int // pages that go out, without those left out
 	Needs                   []needView
 	// Kept is set for a scan whose send ended partial or overdue and that no
 	// scan or save holds: the line every tab gets, which scan.js leaves out
@@ -378,10 +397,13 @@ type keptView struct{ ID, Title, Text, Pages string }
 // that of the page that had the number before a drop, and its edit key, so
 // an edit shows in the picture at once.
 type pageView struct {
-	N, Rotate int
-	File      string
-	Key       string
-	ASN       int
+	N, Rotate   int
+	File        string
+	Key         string
+	View        string
+	ASN         int
+	Sheet       string
+	Skip, Blank bool
 }
 
 // scanViews lists the scans the service knows of this desk, oldest first.
@@ -404,9 +426,12 @@ func (d *desk) scanViews() []scanJobView {
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), ASN: p.ASN})
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), View: p.ViewKey(), ASN: p.ASN, Sheet: p.Sheet, Skip: p.Skip, Blank: p.Blank})
+			if !p.Skip {
+				r.v.Out++
+			}
 		}
-		r.v.Needs = d.codeNeeds(r.sess)
+		r.v.Needs = d.scanNeeds(r.sess)
 		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {
 			r.v.Kept = &keptView{ID: r.v.ID, Title: send.Title, Text: unfiledText(send, r.lead), Pages: plural(len(r.v.Pages), "page", "pages")}
 		}
@@ -459,6 +484,7 @@ func (d *desk) scanRunning(id string) bool {
 type scanRequest struct {
 	scanner, source, color string
 	duplex                 bool
+	blank                  string
 	resolution             int
 	size                   paperSize
 }
@@ -480,6 +506,18 @@ func parseScanForm(f url.Values) (scanRequest, string) {
 	if req.duplex && req.source != "Feeder" {
 		return req, "Only the feeder scans both sides."
 	}
+	switch f.Get("blank") {
+	case "leave-out", "keep":
+		req.blank = f.Get("blank")
+	case "":
+		if req.duplex {
+			req.blank = "leave-out"
+		} else {
+			req.blank = "keep"
+		}
+	default:
+		return req, "Pick leave out or keep for blank pages."
+	}
 	if _, ok := scanColorWords[req.color]; !ok {
 		return req, "Pick color, gray or black and white."
 	}
@@ -490,7 +528,7 @@ func parseScanForm(f url.Values) (scanRequest, string) {
 	req.resolution = dpi
 	i := slices.IndexFunc(scanSizes, func(p paperSize) bool { return p.Name == f.Get("size") })
 	if i < 0 {
-		return req, "Pick A4, Letter or A3."
+		return req, "Pick automatic, A4, Letter or A3."
 	}
 	req.size = scanSizes[i]
 	return req, ""
@@ -514,8 +552,18 @@ func scanSettingsFor(req scanRequest, caps escl.Caps) (escl.Settings, string) {
 	case !req.size.offered(caps):
 		return escl.Settings{}, req.size.Name + " is larger than this scanner takes."
 	}
-	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution,
-		Width: req.size.W, Height: req.size.H}
+	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution}
+	if req.size.Name == "Auto" {
+		set.Width, set.Height = caps.MaxArea(req.source)
+		if set.Width <= 0 {
+			set.Width = 2480
+		}
+		if set.Height <= 0 {
+			set.Height = 3507
+		}
+		return set, ""
+	}
+	set.Width, set.Height = req.size.W, req.size.H
 	if caps.MaxWidth > 0 {
 		set.Width = min(set.Width, caps.MaxWidth)
 	}
@@ -660,7 +708,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
-	go s.runScan(jctx, d, j, c, set, s.holdIdle())
+	go s.runScan(jctx, d, j, c, set, scan.Wants{Edge: req.size.Name == "Auto", Blank: req.blank == "leave-out"}, s.holdIdle())
 	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
@@ -685,7 +733,7 @@ func (s *Server) setScan(d *desk, j *scanJob, msg, class string, running bool) {
 // the session one by one, until the scanner has no more, something goes
 // wrong, or ctx ends. The pages that came stay in the session whatever ends
 // it. release lets go of the idle clock once the job has ended.
-func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClient, set escl.Settings, release func()) {
+func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClient, set escl.Settings, want scan.Wants, release func()) {
 	defer release()
 	defer j.cancel()
 	n := 0
@@ -702,7 +750,7 @@ func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClie
 		} else if err != nil {
 			break
 		}
-		_, err = j.session.AddPage(page)
+		_, err = j.session.AddPageFor(page, want)
 		page.Close()
 		if err == nil {
 			n++
@@ -1294,6 +1342,15 @@ func andMore(first string, count int) string {
 // pickFolderText answers a folder path that is not allowed to save to.
 const pickFolderText = "Pick one of the folders in the list."
 
+// noOutText says why a scan has nothing to save or send: it has no pages, or
+// every page of it is left out.
+func noOutText(sess *scan.Session) string {
+	if len(sess.PageList()) > 0 {
+		return allLeftOutText
+	}
+	return noPagesText
+}
+
 // nameFolder resolves the path a save name request names and opens it the
 // same way a save does.
 func (s *Server) nameFolder(w http.ResponseWriter, d *desk, raw string) (pickedFolder, string, *os.File, bool) {
@@ -1338,7 +1395,7 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 	}
 	paths, err := scan.Names(dir, q.Get("title"), format, len(sess.OutPages()), s.now())
 	if err != nil {
-		scanReply(w, http.StatusBadRequest, noPagesText, "need")
+		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
 		return
 	}
 	paths = pickedPaths(paths, folder.path)
@@ -1368,9 +1425,12 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, status, err.Error(), "bad")
 		return
 	}
+	if !d.waitLook(r.Context(), sess) {
+		return
+	}
 	n := len(sess.OutPages())
 	if n == 0 {
-		scanReply(w, http.StatusBadRequest, noPagesText, "need")
+		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
 		return
 	}
 	detail := fmt.Sprintf("%s, %s · scan %s", strings.ToUpper(format), plural(n, "page", "pages"), sess.ID)

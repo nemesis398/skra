@@ -121,7 +121,14 @@ func (c *Client) Print(ctx context.Context, printer, name, format string, o JobO
 		for i, r := range o.Ranges {
 			rs[i] = ipp.Range{Lower: r[0], Upper: r[1]}
 		}
-		req.Job(ipp.RangeOfInteger("page-ranges", rs...))
+		// With several pages on a sheet, page-ranges counts the finished sides:
+		// "1-3" of four per sheet would print twelve pages. input-page-ranges
+		// counts the pages of the document.
+		name := "page-ranges"
+		if o.NumberUp > 1 {
+			name = "input-page-ranges"
+		}
+		req.Job(ipp.RangeOfInteger(name, rs...))
 	}
 	if o.NumberUp != 0 {
 		req.Job(ipp.Int("number-up", o.NumberUp))

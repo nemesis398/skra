@@ -30,6 +30,7 @@ let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
 let lastScanFolder = ""; // the folder the save row held before another folder was opened
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
+let scanWaiting = null; // the scan whose send this tab last said was waiting for Paperless
 const scanEmpty = $("scan-job")?.innerHTML ?? "";
 
 const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
@@ -99,7 +100,7 @@ function showScanButtons() {
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
-  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"]')) b.disabled = scanHeld;
+  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"]')) b.disabled = scanHeld;
   tieScanForm();
   showSaveRow();
   drawViewer();
@@ -203,6 +204,12 @@ function scanEvent(html) {
 function showScans(fresh = false) {
   const t = document.createElement("template");
   t.innerHTML = lastScans;
+  // A send that ended partly no longer waits: its waiting line goes.
+  if (scanWaiting && (t.content.querySelector(`.kept[data-kept="${scanWaiting.id}"]`) ||
+      !t.content.querySelector(`.scanjob[data-session="${scanWaiting.id}"]`))) {
+    if ($("scan-note")?.textContent === scanWaiting.text) scanNote("");
+    scanWaiting = null;
+  }
   showFiled(t.content);
   const jobs = [...t.content.querySelectorAll(".scanjob")];
   if (!scanSession) scanSession = jobs.findLast((j) => j.dataset.running === "true")?.dataset.session ?? "";
@@ -226,14 +233,20 @@ function showScans(fresh = false) {
 // the Scan tab has only with Paperless. A filed scan is gone from the
 // fragment, so its line must not wait for the shown scan. The fragment is the
 // same for every tab, so a line of a kept scan is left out here when this tab
-// shows the scan or has its unsaved row above the form.
+// shows the scan or has its unsaved row above the form. A list of documents
+// that was open stays open over the redraw.
 function showFiled(frag) {
   const slot = $("scan-filed");
   if (!slot) return;
+  const open = new Set([...slot.querySelectorAll("details[open] > summary")].map((s) => s.textContent));
   const lines = [...frag.querySelectorAll(".filed, .kept")].filter((l) => {
     const id = l.dataset.kept;
     return !id || (id !== scanSession && !document.querySelector(`[data-unsaved="${id}"]`));
   });
+  for (const l of lines) {
+    const summary = l.matches("details.filed") ? l.querySelector("summary") : null;
+    if (summary && open.has(summary.textContent)) l.open = true;
+  }
   slot.replaceChildren(...lines);
   slot.hidden = !lines.length;
 }
@@ -256,7 +269,7 @@ function showSaveRow() {
   row.hidden = !job;
   for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || (presetBusy && b.dataset.scan !== "discard");
   showSaveLabel();
-  const key = job ? `${job.dataset.session} ${job.dataset.pages}` : "";
+  const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out}` : "";
   if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
   if (key && key !== scanPathFor) {
     scanPathFor = key;
@@ -359,7 +372,7 @@ function showNewMark() {
 function showSaveLabel() {
   const b = scanButton("save");
   if (!b) return;
-  const n = Number(shownJob()?.dataset.pages ?? 0);
+  const n = Number(shownJob()?.dataset.out ?? 0);
   b.lastChild.textContent = scanDest === "paperless" ? `send ${n} ${n === 1 ? "page" : "pages"}` : "save";
 }
 
@@ -602,6 +615,7 @@ async function saveScan(b) {
     }
     refillPreset();
     if (scanSession === id) forgetScan();
+    if (paperless) scanWaiting = { id, text };
     scanNote(text, paperless ? res.headers.get("X-Skra-Class") ?? "" : ""); // the save row went with the scan
   } catch (err) {
     say("Could not reach skrá. Is it still running?", true);
@@ -688,6 +702,7 @@ function editPage(b) {
   const fields = new URLSearchParams({ file });
   if (b.dataset.scan === "rotate") fields.set("by", b.dataset.by);
   else if (b.dataset.scan === "mirror") fields.set("axis", b.dataset.axis);
+  else if (b.dataset.scan === "skip") fields.set("skip", b.dataset.skip);
   send(url, fields, b);
 }
 

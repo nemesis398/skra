@@ -3,6 +3,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -592,6 +593,26 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 			out["source"] = jsonText("feeder")
 		}
 	}
+	if all || f.Has("blank") {
+		v := f.Get("blank")
+		if v == "" && all {
+			if f.Get("duplex") == "true" {
+				v = "leave-out"
+			} else {
+				v = "keep"
+			}
+		}
+		switch v {
+		case "":
+			if !all {
+				out["blank"] = json.RawMessage("null")
+			}
+		case "leave-out", "keep":
+			out["blank"] = jsonText(v)
+		default:
+			return bad("Pick leave out or keep for blank pages.")
+		}
+	}
 	if all || f.Has("color") {
 		word, ok := colorKey[f.Get("color")]
 		if !ok {
@@ -608,7 +629,7 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 	}
 	if all || f.Has("size") {
 		if !slices.ContainsFunc(scanSizes, func(p paperSize) bool { return p.Name == f.Get("size") }) {
-			return bad("Pick A4, Letter or A3.")
+			return bad("Pick automatic, A4, Letter or A3.")
 		}
 		out["size"] = jsonText(f.Get("size"))
 	}
@@ -695,7 +716,11 @@ func postedForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 // has no folder and no fields that depend on a destination.
 func (s *Server) presetFormValues(ctx context.Context, d *desk, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
 	if tree == presets.Print {
-		return s.printValues(ctx, f, all)
+		var has url.Values
+		if !all {
+			has = d.printPresetHas(f["p"])
+		}
+		return s.printValues(ctx, f, has, all)
 	}
 	return s.presetValues(ctx, d, f, all)
 }
@@ -807,6 +832,47 @@ func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 
 // --- the print row ---
 
+// printPresetHas is what the print preset at path gives, by field, as a form
+// would post it; nothing for one that cannot be read, which the update then
+// says itself.
+func (d *desk) printPresetHas(path []string) url.Values {
+	has := url.Values{}
+	f, _, sentence := d.readPresets()
+	if sentence != "" {
+		return has
+	}
+	resolved, err := f.Resolve(presets.Ref{Tree: presets.Print, Path: path})
+	if err != nil {
+		return has
+	}
+	for _, rf := range resolved {
+		if text, ok := resolvedText(rf); ok {
+			has.Set(rf.Key, text)
+		}
+	}
+	return has
+}
+
+// resolvedText is the value of a preset's field as the row writes it.
+func resolvedText(rf presets.Resolved) (string, bool) {
+	if rf.Value == nil {
+		return "", false
+	}
+	var v any
+	if json.Unmarshal(rf.Value, &v) != nil {
+		return "", false
+	}
+	switch v := v.(type) {
+	case string:
+		return v, true
+	case float64:
+		return strconv.Itoa(int(v)), true
+	case bool:
+		return strconv.FormatBool(v), true
+	}
+	return "", false
+}
+
 // isPrintPreset says the path names a print preset.
 func isPrintPreset(f *presets.File, path []string) bool {
 	if len(path) != 1 {
@@ -861,25 +927,6 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 			ans.Notes = append(ans.Notes, n)
 		}
 	}
-	// text is the value of a field as the row writes it.
-	text := func(rf presets.Resolved) (string, bool) {
-		if rf.Value == nil {
-			return "", false
-		}
-		var v any
-		if json.Unmarshal(rf.Value, &v) != nil {
-			return "", false
-		}
-		switch v := v.(type) {
-		case string:
-			return v, true
-		case float64:
-			return strconv.Itoa(int(v)), true
-		case bool:
-			return strconv.FormatBool(v), true
-		}
-		return "", false
-	}
 	values := map[string]presets.Resolved{}
 	for _, rf := range resolved {
 		values[rf.Key] = rf
@@ -891,7 +938,7 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 	// The queue the row will have: the preset's, or the one it shows now.
 	var target cups.Printer
 	haveTarget := false
-	if t, ok := text(values["printer"]); ok {
+	if t, ok := resolvedText(values["printer"]); ok {
 		if p, found := findQueue(all, t); found {
 			target, haveTarget = p, true
 			ans.Fields["printer"] = field(values["printer"], p.Name)
@@ -918,7 +965,7 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 	sidesVal := ""
 
 	for _, rf := range resolved {
-		t, set := text(rf)
+		t, set := resolvedText(rf)
 		switch rf.Key {
 		case "printer":
 			continue // above
@@ -1028,8 +1075,10 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 // preset: those that are posted and not empty, each checked against the queue
 // the row shows (queue) or names (printer) when the page says which. An empty
 // paper is the printer's default: a save leaves it out, and an update (not
-// all) clears the paper the preset had.
-func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (presets.Values, *presetRefusal) {
+// all) clears the paper the preset had. has is what the preset holds before an
+// update, which posts only what changed: borderless depends on the paper and
+// the sides, and these may be the preset's.
+func (s *Server) printValues(ctx context.Context, f, has url.Values, all bool) (presets.Values, *presetRefusal) {
 	out := presets.Values{}
 	bad := func(text string) (presets.Values, *presetRefusal) { return nil, refuse(http.StatusBadRequest, text) }
 
@@ -1125,24 +1174,23 @@ func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (prese
 				out["borderless"] = json.RawMessage("null")
 			}
 		case "true", "false", "yes", "no":
-			on := v == "true" || v == "yes"
-			if on {
-				if strings.HasPrefix(f.Get("sides"), "two-sided") {
-					return bad(borderlessSidesText)
-				}
-				if haveTarget {
-					paper := strings.TrimSpace(f.Get("paper"))
-					if paper == "" {
-						paper = target.MediaDefault
-					}
-					if qo.BorderlessFor(paper) == "" {
-						return bad(borderlessText)
-					}
-				}
-			}
-			out["borderless"] = json.RawMessage(strconv.FormatBool(on))
+			out["borderless"] = json.RawMessage(strconv.FormatBool(v == "true" || v == "yes"))
 		default:
 			return bad("Pick borderless yes or no.")
+		}
+	}
+	will := func(key string) string { // what the preset holds after this
+		if f.Has(key) {
+			return strings.TrimSpace(f.Get(key))
+		}
+		return has.Get(key)
+	}
+	if b := will("borderless"); (b == "true" || b == "yes") && (f.Has("borderless") || f.Has("paper") || f.Has("sides")) {
+		if strings.HasPrefix(will("sides"), "two-sided") {
+			return bad(borderlessSidesText)
+		}
+		if haveTarget && qo.BorderlessFor(cmp.Or(will("paper"), target.MediaDefault)) == "" {
+			return bad(borderlessText)
 		}
 	}
 	if f.Has("pages") {

@@ -204,7 +204,10 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .strip .pgbar button { color:var(--o1); padding:2px 8px; }
 .strip .pgbar button:hover { background:var(--s0); color:var(--text); }
 .strip .pgbar button:disabled { color:var(--o0); cursor:default; background:none; }
-.strip .pg .pgasn { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
+.strip .pg[data-left-out="true"] .th img { opacity:.35; }
+.strip .pgskip { color:var(--o0); font-size:.85rem; text-align:center; padding:2px 0; }
+.strip .pgact { display:flex; justify-content:center; padding:0 0 4px; }
+.strip .pg .pgasn, .strip .pg .pgsize { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
 .scanmsg a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
 .scanmsg a:hover { text-decoration-color:var(--accent); }
 .strip .more { aspect-ratio:210 / 297; background:var(--s0); color:var(--sub0); }
@@ -220,6 +223,7 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .varea { flex:1; min-height:0; overflow:auto; display:flex; padding:14px; }
 .vpage { position:relative; flex:none; margin:auto; cursor:zoom-in; }
 .vpage.big { cursor:zoom-out; }
+.th img, .vpage img { image-orientation:none; } /* the server reads the picture without its orientation tag */
 .vpage img { position:absolute; left:50%; top:50%; transform:translate(-50%, -50%); }
 .vpage img.turn90 { transform:translate(-50%, -50%) rotate(90deg); }
 .vpage img.turn180 { transform:translate(-50%, -50%) rotate(180deg); }
@@ -227,6 +231,7 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .vpage.loading img { opacity:.35; }
 .vtools { display:flex; align-items:center; gap:8px; padding:6px 16px; background:var(--base); border-bottom:1px solid var(--s0); flex-wrap:wrap; }
 .vtools .spacer { flex:1; }
+.vtools .btn.on { background:var(--s1); color:var(--text); font-weight:700; }
 .vtools .scanmsg { padding:0; }
 .vangle { display:flex; align-items:center; gap:4px; }
 #viewer-angle { width:7ch; min-height:1.8rem; text-align:right; padding:2px 6px; }
@@ -244,8 +249,8 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .crop-handle[data-handle="sw"] { left:0; top:100%; cursor:nesw-resize; }
 .crop-handle[data-handle="w"] { left:0; top:50%; cursor:ew-resize; }
 .blackbox { position:absolute; padding:0; background:transparent; border:2px dashed var(--sub0); cursor:pointer; touch-action:none; }
-.blackbox.selected { border-color:var(--accent); background:rgba(203, 166, 247, .18); }
-.blackdrag { position:absolute; border:2px dashed var(--accent); background:rgba(203, 166, 247, .2); pointer-events:none; }
+.blackbox.selected { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 18%, transparent); }
+.blackdrag { position:absolute; border:2px dashed var(--accent); background:color-mix(in srgb, var(--accent) 20%, transparent); pointer-events:none; }
 #scan-save { margin-top:10px; }
 #scan-save .path { grid-column:2 / 4; overflow-wrap:anywhere; }
 #paperless-new { color:var(--peach); }
@@ -254,6 +259,9 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .unsaved { display:flex; justify-content:space-between; align-items:center; gap:14px; }
 .filed a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
 .filed a:hover { text-decoration-color:var(--accent); }
+details.filed summary { cursor:pointer; }
+.filed .fdoc { margin-top:4px; }
+.filed .need { color:var(--peach); }
 
 /* the settings tab: the presets, their rows and the panels under them */
 .phead .btns { align-self:center; }

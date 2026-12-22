@@ -48,6 +48,7 @@
      A scanner that does not answer says so in Overlay0. */}}
 {{define "scanform"}}{{if .Away}}<div class="frow"><span class="k"></span><span class="wait away">{{.Away}}</span><span class="hint"></span></div>
 {{else}}<div class="frow"><span class="k">source</span><span>{{template "seg" .Source}}</span><span class="hint"><span>{{.Model}}</span><span class="src" data-from="source"></span></span></div>
+<div class="frow"><span class="k">blank pages</span><span>{{template "seg" .Blank}}</span><span class="hint"><span class="src" data-from="blank"></span></span></div>
 <div class="frow"><span class="k">color</span><span>{{template "seg" .Color}}</span><span class="hint"><span class="src" data-from="color"></span></span></div>
 <div class="frow"><span class="k">resolution</span><span>{{template "seg" .Resolution}}</span><span class="hint"><span>dots per inch</span><span class="src" data-from="resolution"></span></span></div>
 <div class="frow"><span class="k">size</span><span>{{template "seg" .Size}}</span><span class="hint"><span class="src" data-from="size"></span></span></div>
@@ -65,9 +66,11 @@
   <div class="vtools" id="viewer-tools">
     <button type="button" class="btn sm" data-edit="crop" aria-pressed="false">crop</button>
     <button type="button" class="btn sm" data-edit="black" aria-pressed="false">black out</button>
+    <button type="button" class="btn sm" data-edit="edge" title="Find the edge of the sheet and crop the page">find the edge</button>
     <span class="vangle"><button type="button" class="btn sm" data-edit="angle" data-by="-0.1" aria-label="Straighten left by 0.1 degrees">−</button><input class="f" id="viewer-angle" type="number" step="0.1" min="-15" max="15" value="0" aria-label="Straighten angle in degrees"><button type="button" class="btn sm" data-edit="angle" data-by="0.1" aria-label="Straighten right by 0.1 degrees">+</button></span>
     <span class="spacer"></span>
     <span class="scanmsg" id="viewer-edit-note" hidden></span>
+    <button type="button" class="btn" data-edit="unblack" hidden>remove the box</button>
     <button type="button" class="btn" data-edit="whole" title="Remove the crop and the straightening" hidden>whole page</button>
     <button type="button" class="btn go" data-edit="apply" hidden>apply</button>
     <button type="button" class="btn" data-edit="cancel" hidden>cancel</button>
@@ -85,25 +88,29 @@
      Each page is its picture, turned by a class, with its number under it,
      and a click on it opens the viewer; turn and drop show while no scan
      runs. */}}
-{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 {{range .Needs}}<div class="scanmsg need">{{.Text}}{{if .URL}} <a href="{{.URL}}">open</a>{{end}}</div>
 {{end}}<div class="strip">
-{{- range .Pages}}<div class="pg" draggable="true">
+{{- range .Pages}}<div class="pg" draggable="true"{{if .Skip}} data-left-out="true"{{end}}>
 {{- /* the picture opens the large view */ -}}
-<button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" alt="page {{.N}}"></button>
+<button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" data-view="{{.View}}" alt="page {{.N}}"></button>
 {{- ""}}<div class="pgbar">
 {{- if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="-90" title="Turn page {{.N}} to the left" aria-label="Turn page {{.N}} to the left"><i>&#xF0465;</i></button>{{end -}}
 <span class="n">{{.N}}</span>
 {{- if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="90" title="Turn page {{.N}} to the right" aria-label="Turn page {{.N}} to the right"><i>&#xF0467;</i></button>
 {{- ""}}<button type="button" data-scan="drop" data-n="{{.N}}" title="Drop page {{.N}}" aria-label="Drop page {{.N}}"><i>&#xF0156;</i></button>{{end -}}
 </div>
+{{- if .Skip}}<div class="pgskip">{{if .Blank}}blank, left out{{else}}left out{{end}}</div>{{end -}}
+{{- if not $running}}<div class="pgact"><button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
 {{- if .ASN}}<div class="pgasn">ASN {{.ASN}}</div>{{end -}}
+{{- if eq .Sheet "found"}}<div class="pgsize">automatic size</div>{{end -}}
 </div>{{end}}
 {{- if and .Pages (not .Running)}}<button type="button" class="more" data-scan="more">scan more</button>{{end -}}
 </div>
-</div>{{end}}{{range .Filed}}<div class="filed">In Paperless: {{.Title}} · <a href="{{.URL}}">open</a></div>
-{{end}}{{range .Jobs}}{{with .Kept}}<div class="unsaved kept" data-kept="{{.ID}}"><span>{{.Title}}: {{.Text}}</span>{{template "keptbtns" .}}</div>
+</div>{{end}}{{range .Filed}}{{if eq (len .Docs) 1}}{{$d := index .Docs 0}}<div class="filed">In Paperless: {{.Title}} · {{$d.ASNText}}{{if $d.Pages}} · {{$d.PagesText}}{{end}} · <a href="{{$d.URL}}">open</a>{{range .Missing}}<div class="need">{{.}}</div>{{end}}</div>
+{{else}}<details class="filed"><summary>In Paperless: {{.Title}}</summary>{{range .Docs}}<div class="fdoc"><a href="{{.URL}}">{{.Title}}</a> · {{.ASNText}}{{if .Pages}} · {{.PagesText}}{{end}}</div>{{end}}</details>{{range .Missing}}<div class="filed need">{{.}}</div>{{end}}
+{{end}}{{end}}{{range .Jobs}}{{with .Kept}}<div class="unsaved kept" data-kept="{{.ID}}"><span>{{.Title}}: {{.Text}}</span>{{template "keptbtns" .}}</div>
 {{end}}{{end}}</div>{{end}}
 
 {{/* The preset select of the Scan tab or the print row (.Kind), or why there
