@@ -135,6 +135,7 @@ main { flex:1; }
 #held .row.held-actions { justify-content:flex-start; align-items:center; margin-top:10px; padding:0; }
 .opts label.num { color:var(--sub0); }
 .opts label.num input { width:calc(3ch + 18px); text-align:right; appearance:textfield; }
+.opts label.num input[data-field="pages"] { width:calc(9ch + 18px); text-align:left; }
 .pr .top { display:flex; justify-content:space-between; align-items:baseline; gap:14px; margin-top:2px; }
 .pr .pn { font-size:1.2rem; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pr .st { flex:none; text-align:right; white-space:nowrap; }
