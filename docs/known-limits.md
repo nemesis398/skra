@@ -63,5 +63,6 @@
   600 dpi on A4, and twice that on A3. skrá does this for one page at a time
   and gives the memory back afterwards. A PDF and a JPEG without edits are
   copied as the scanner sent them and take next to nothing. The programs
-  that read text and codes and draw a PDF count as well, so the unit caps
-  the service at 1 GB (`MemoryMax=1G`).
+  that read text and codes and draw a PDF count as well. An A3 page in color
+  at 600 dpi took 665 MB at its peak, measured with Tesseract on 2026-12-22,
+  so the unit caps the service at 1 GB (`MemoryMax=1G`).
