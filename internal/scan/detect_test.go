@@ -836,3 +836,125 @@ func TestFindSheetLeavesPrintWhole(t *testing.T) {
 		})
 	}
 }
+
+// drawGlass draws what a flatbed of A3 sends at 150 dpi for a sheet put into the
+// corner of the glass, 1 mm of which it does not see: a white lid, a black line
+// along the top where no sheet covers the glass, and dirt on the glass. ink
+// draws the sheet by the shade at a place on it in mm, or says that it is as
+// white as the lid. Such a sheet shows by the thin line of shadow on its right.
+func drawGlass(widthMM, heightMM, deg float64, ink func(u, v float64) (uint8, bool)) *image.Gray {
+	const ppm = 150 / 25.4
+	w, h := int(math.Round(295*ppm)), int(math.Round(430*ppm))
+	g := image.NewGray(image.Rect(0, 0, w, h))
+	rad := deg * math.Pi / 180
+	c, sn := math.Cos(rad), math.Sin(rad)
+	for y := range h {
+		for x := range w {
+			// The sheet turns about the corner of the glass.
+			px, py := (float64(x)+.5)/ppm+1, (float64(y)+.5)/ppm+1
+			u, v := c*px+sn*py, -sn*px+c*py
+			shade := 255.0
+			if u <= widthMM && v <= heightMM {
+				if s, ok := ink(u, v); ok {
+					shade = float64(s)
+				}
+			} else {
+				if y < 4 {
+					shade = 3 + 60*float64(y)
+				}
+				if d := u - widthMM; d < 0.25 && v < heightMM {
+					shade -= 9
+				}
+			}
+			g.Pix[y*g.Stride+x] = uint8(shade)
+		}
+	}
+	dirt := func(xMM, yMM, wMM, hMM float64, by int) {
+		for y := int(yMM * ppm); y < int((yMM+hMM)*ppm); y++ {
+			for x := int(xMM * ppm); x < int((xMM+wMM)*ppm); x++ {
+				g.Pix[y*g.Stride+x] = uint8(max(0, int(g.Pix[y*g.Stride+x])-by))
+			}
+		}
+	}
+	dirt(274, 33, 1, 0.4, 160)   // dust
+	dirt(222, 249, 1.4, 1.1, 90) // a crumb
+	dirt(290, 420, 0.8, 0.8, 100)
+	for i := range 28 { // a hair, faint and long
+		dirt(244+float64(i)*0.05, 400+float64(i)*0.5, 0.35, 0.5, 18)
+	}
+	return g
+}
+
+func white(_, _ float64) (uint8, bool) { return 0, false }
+
+// TestFindSheetInTheCorner: a sheet in the corner of the glass is found although
+// the scanner draws a black line along the top and the glass is not clean.
+func TestFindSheetInTheCorner(t *testing.T) {
+	text := func(w, h float64) func(u, v float64) (uint8, bool) {
+		return func(u, v float64) (uint8, bool) {
+			on := u > 12 && u < w-12 && v > 15 && v < h-30 && math.Mod(v, 5) < 2 && math.Mod(u, 1.6) < 1
+			return 40, on
+		}
+	}
+	for _, c := range []struct {
+		name string
+		w, h float64
+		deg  float64
+		ink  func(u, v float64) (uint8, bool)
+	}{
+		{"a photo", 101, 151, 0, func(u, v float64) (uint8, bool) { return uint8(40 + int(u+v)%60), true }},
+		{"a card", 149, 149, 0, func(u, v float64) (uint8, bool) { return 110, true }},
+		{"a white A4", 210, 297, 0, white},
+		{"a turned white A4", 210, 297, -0.4, white},
+		{"a letter", 210, 297, 0, text(210, 297)},
+		{"a turned letter", 210, 297, -0.5, text(210, 297)},
+		{"a receipt", 80, 190, 0, text(80, 190)},
+		{"a white card with a dark end", 99, 208, 0, func(u, v float64) (uint8, bool) { return 40, v > 145 }},
+		{"a white card with a dark start", 99, 208, 0, func(u, v float64) (uint8, bool) { return 40, v < 64 }},
+		{"a form with a line down its middle", 210, 297, 0, func(u, v float64) (uint8, bool) {
+			row := u > 15 && u < 195 && v > 20 && v < 250 && math.Mod(v, 8) < 2 && math.Mod(u, 2) < 1.2
+			return 90, row && math.Abs(u-103) > 4 || math.Abs(u-103) < 0.2 && v < 110
+		}},
+		{"a strip with a white rim", 99, 210, 0, func(u, v float64) (uint8, bool) {
+			return 200, u > 3 && u < 95 && v > 2 && v < 206 && !(u > 13 && u < 85 && v > 12 && v < 196)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			straighten, crop, sure := FindSheet(drawGlass(c.w, c.h, c.deg, c.ink), 150)
+			if !sure {
+				t.Fatal("the sheet was not found")
+			}
+			approx(t, "straighten", straighten, -c.deg, 0.1)
+			approx(t, "left", crop.X*295, 0, 0.7)
+			approx(t, "top", crop.Y*430, 0, 0.7)
+			// The sheet turns about the corner and the picture about its middle,
+			// which moves a turned sheet by a few millimeters.
+			tol := 1.2 + 4*math.Abs(c.deg)
+			approx(t, "right", (crop.X+crop.W)*295, c.w-1, tol)
+			approx(t, "bottom", (crop.Y+crop.H)*430, c.h-1, tol+0.8)
+		})
+	}
+}
+
+// TestFindSheetKeepsWhatLiesBeside: the line of shadow does not cut print away,
+// and a streak down the whole scan is no edge.
+func TestFindSheetKeepsWhatLiesBeside(t *testing.T) {
+	const ppm = 150 / 25.4
+	full := Rect{W: 1, H: 1}
+	img := drawGlass(99, 210, 0, white)
+	drawDigit(img, ppm, '7', 180, 300, 2.5, 40)
+	if _, crop, sure := FindSheet(img, 150); sure || crop != full {
+		t.Errorf("a digit beside the sheet was cut away: %+v", crop)
+	}
+	img = drawGlass(0, 0, 0, white)
+	for y := range img.Rect.Dy() {
+		img.Pix[y*img.Stride+900] = 235
+	}
+	if _, crop, sure := FindSheet(img, 150); sure || crop != full {
+		t.Errorf("a streak was taken for an edge: %+v", crop)
+	}
+	if _, crop, sure := FindSheet(drawGlass(0, 0, 0, white), 150); sure || crop != full {
+		t.Errorf("an empty glass was cropped: %+v", crop)
+	}
+}

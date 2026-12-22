@@ -25,7 +25,16 @@ const (
 	detectSpeckMM = 3.5
 	// detectDustMM is the largest speck that may lie outside the crop in the
 	// picture before smoothing. A digit of small print is larger than this.
-	detectDustMM = 1.5
+	detectDustMM = 1.75
+	// detectFaint is the strongest difference from the lid that a hair or a
+	// scratch on the glass makes, and detectHairMM how wide one is at most in the
+	// smoothed picture. Measured on a flatbed in use: up to 19 levels.
+	detectFaint, detectHairMM = 22.0, 3.0
+	// detectBorderMM is the strip along the borders of a scan that is not looked
+	// at. Scanners draw a black line there where no sheet covers the glass.
+	detectBorderMM = 1.0
+	// detectShadowMM is how far beside a white sheet its shadow reaches.
+	detectShadowMM = 2.0
 	// Dust lies about. Specks of which detectRow lie within detectNearMM of the
 	// next are a dotted line or tiny print.
 	detectRow, detectNearMM = 4, 4.0
@@ -52,6 +61,9 @@ const (
 	detectStepOutMM, detectStepInMM = 1.5, 3.0
 	// detectMaxTilt is the steepest angle Render can straighten.
 	detectMaxTilt = 15.0
+	// detectLongSide is the length from which two sides alone are trusted, in
+	// working pixels.
+	detectLongSide = 100
 	// detectChromaWeight turns Cb/Cr differences into luma-like units.
 	detectChromaWeight = 1.5
 )
@@ -79,6 +91,11 @@ func FindSheet(img image.Image, dpi int) (straighten float64, crop Rect, sure bo
 	if !ok {
 		return 0, whole, false
 	}
+	mmPerWorkPx := detectGlassLongMM / float64(max(w.w, w.h))
+	if dpi > 0 {
+		mmPerWorkPx = 25.4 / float64(dpi) * w.scale
+	}
+	w.cleanBorder(int(math.Ceil(detectBorderMM / mmPerWorkPx)))
 	bgY, bgCb, bgCr, ok := lidColor(w)
 	if !ok {
 		return 0, whole, false
@@ -96,6 +113,31 @@ func FindSheet(img image.Image, dpi int) (straighten float64, crop Rect, sure bo
 	mask := make([]bool, len(diff))
 	for i, v := range diff {
 		mask[i] = v > threshold
+	}
+
+	// A white sheet on a white lid shows by its shadow alone. That comes first, as
+	// the print on it could pass for a sheet of its own.
+	if shadow, ok := newShadowScan(img, mmPerWorkPx/w.scale); ok && bgY >= detectWhiteLid {
+		none, marks := make([]bool, len(mask)), raw.magnitude()
+		// A line of a table looks the same, but has the rest of the page beside it.
+		for from, tries := 0.0, 0; tries < 6; tries++ {
+			phi, crop, at, ok := shadow.whiteSheet(from)
+			if !ok {
+				break
+			}
+			turn := straightened(phi, w.w, w.h, img.Bounds().Dx(), img.Bounds().Dy())
+			place := func(x, y int) Point { return turn(fpt{float64(x), float64(y)}) }
+			// The line of shadow itself is no mark beside the sheet.
+			// Left of the glass and above it there is nothing to leave out.
+			rim := Rect{X: -1, Y: -1,
+				W: 1 + crop.W + detectShadowMM/mmPerWorkPx/float64(w.w),
+				H: 1 + crop.H + detectShadowMM/mmPerWorkPx/float64(w.h)}
+			if !leavesOut(mask, diff, none, w.w, w.h, rim, place, mmPerWorkPx) &&
+				!leavesMarks(marks, none, w.w, w.h, rim, place, mmPerWorkPx, w.scale) {
+				return -phi, crop, true
+			}
+			from = at + 2*w.scale/mmPerWorkPx
+		}
 	}
 
 	comp, area, ok := largestComponent(mask, w.w, w.h)
@@ -119,23 +161,16 @@ func FindSheet(img image.Image, dpi int) (straighten float64, crop Rect, sure bo
 		return 0, whole, false
 	}
 
-	phi := roughAngle(fitPts)
-	var sides [4]sideFit
-	for iter := 0; iter < 2; iter++ {
-		sides = fitSides(fitPts, phi)
-		next, ok := agreeAngle(sides)
-		if !ok {
+	phi, ok := sheetAngle(fitPts, roughAngle(fitPts))
+	if !ok {
+		// Two sides of a sheet in the corner of the glass are no box to guess the
+		// tilt from. The whole outline is.
+		if phi, ok = sheetAngle(fitPts, roughAngle(allBoundary)); !ok {
 			return 0, whole, false
 		}
-		phi = next
 	}
 	if math.Abs(phi) > detectMaxTilt+1e-9 {
 		return 0, whole, false
-	}
-
-	mmPerWorkPx := detectGlassLongMM / float64(max(w.w, w.h))
-	if dpi > 0 {
-		mmPerWorkPx = 25.4 / float64(dpi) * w.scale
 	}
 
 	b := img.Bounds()
@@ -174,7 +209,7 @@ func FindSheet(img image.Image, dpi int) (straighten float64, crop Rect, sure bo
 	rim := grow(reach)
 	turn := straightened(phi, w.w, w.h, srcW, srcH)
 	place := func(x, y int) Point { return turn(fpt{float64(x), float64(y)}) }
-	if leavesOut(mask, comp, w.w, w.h, rim, place, mmPerWorkPx) ||
+	if leavesOut(mask, diff, comp, w.w, w.h, rim, place, mmPerWorkPx) ||
 		leavesMarks(raw.magnitude(), comp, w.w, w.h, rim, place, mmPerWorkPx, w.scale) ||
 		!isPaper(fine.magnitude(), threshold, w.w, w.h, crop, place, mmPerWorkPx) {
 		return 0, whole, false
@@ -453,10 +488,24 @@ func eachSpeck(mask []bool, w, h int, yield func(image.Rectangle) bool) {
 // crop. What was found is then only a part of the sheet, such as a picture on
 // a page as white as the lid, and the rest would be cut away. mask is of the
 // smoothed picture, in which a wide and very faint area shows.
-func leavesOut(mask, comp []bool, w, h int, crop Rect, place func(x, y int) Point, mmPerPx float64) bool {
+func leavesOut(mask []bool, diff []float32, comp []bool, w, h int, crop Rect, place func(x, y int) Point, mmPerPx float64) bool {
 	found := false
-	eachSpeck(outside(mask, comp, w, h, crop, place), w, h, func(box image.Rectangle) bool {
-		found = float64(max(box.Dx(), box.Dy()))*mmPerPx > detectSpeckMM
+	rest := outside(mask, comp, w, h, crop, place)
+	eachSpeck(slices.Clone(rest), w, h, func(box image.Rectangle) bool {
+		if float64(max(box.Dx(), box.Dy()))*mmPerPx <= detectSpeckMM {
+			return true
+		}
+		// A hair or a scratch on the glass is long, but thin and faint.
+		area, peak := 0, float32(0)
+		for y := box.Min.Y; y < box.Max.Y; y++ {
+			for x := box.Min.X; x < box.Max.X; x++ {
+				if i := y*w + x; rest[i] {
+					area, peak = area+1, max(peak, diff[i])
+				}
+			}
+		}
+		thin := float64(area)*mmPerPx <= detectHairMM*float64(max(box.Dx(), box.Dy()))
+		found = !thin || peak > detectFaint
 		return !found
 	})
 	return found
@@ -482,12 +531,23 @@ func leavesMarks(diff []float32, comp []bool, w, h int, crop Rect, place func(x,
 	clearStreaks(mask, diff, comp, w, h, level/2)
 
 	var specks []image.Rectangle
-	found := false
+	found, faint := false, 0
 	rest := outside(mask, comp, w, h, crop, place)
 	for i, v := range outside(touching, make([]bool, len(diff)), w, h, near, place) {
 		rest[i] = rest[i] || v
 	}
 	eachSpeck(rest, w, h, func(box image.Rectangle) bool {
+		peak := float32(0)
+		for y := box.Min.Y; y < box.Max.Y; y++ {
+			peak = max(peak, slices.Max(diff[y*w+box.Min.X:y*w+box.Max.X]))
+		}
+		// Print is dark. What is faint is a hair or a scratch on the glass, or the
+		// soft end of the shadow, unless there is much of it.
+		if peak <= detectFaint {
+			faint++
+			found = faint > 3*blankSpecks
+			return !found
+		}
 		specks = append(specks, box)
 		// So many specks are print that fell apart, as in Blank.
 		found = float64(max(box.Dx(), box.Dy()))*mmPerPx > detectDustMM || len(specks) > blankSpecks
@@ -597,7 +657,12 @@ func isPaper(diff []float32, threshold float32, w, h int, crop Rect, place func(
 			}
 		}
 	}
-	for _, side := range sides {
+	// Where the sheet begins at the border of the glass, nothing can be cut off.
+	atBorder := [4]bool{crop.X*wmm < inner, (1-crop.X-crop.W)*wmm < inner, crop.Y*hmm < inner, (1-crop.Y-crop.H)*hmm < inner}
+	for i, side := range sides {
+		if atBorder[i] {
+			continue
+		}
 		good, all := 0, 0
 		for _, c := range side {
 			if c.all < 4 {
@@ -720,6 +785,40 @@ func reduceImage(img image.Image) (*workPlanes, bool) {
 		}
 	}
 	return wp, true
+}
+
+// cleanBorder gives the outermost n pixels the shade that lies inside of them. It
+// is the median of a few pixels inwards: a speck of dust there does not grow, and
+// a streak that runs to the border stays whole.
+func (w *workPlanes) cleanBorder(n int) {
+	const depth = 5
+	if n <= 0 || 4*(n+depth) >= min(w.w, w.h) {
+		return
+	}
+	for _, p := range [][]float32{w.y, w.cb, w.cr} {
+		if p == nil {
+			continue
+		}
+		// clean writes the n pixels from i on, which step leads inwards.
+		clean := func(i, step int) {
+			var v [depth]float32
+			for k := range v {
+				v[k] = p[i+(n+k)*step]
+			}
+			slices.Sort(v[:])
+			for k := range n {
+				p[i+k*step] = v[depth/2]
+			}
+		}
+		for y := range w.h {
+			clean(y*w.w, 1)
+			clean(y*w.w+w.w-1, -1)
+		}
+		for x := range w.w {
+			clean(x, w.w)
+			clean((w.h-1)*w.w+x, -w.w)
+		}
+	}
 }
 
 // cornerPatch is the size of the patches at the four corners used to find
@@ -1010,40 +1109,48 @@ func boxBlur(in []float32, w, h, r int) []float32 {
 	return out
 }
 
+// quietCorner returns the second lowest of what of says of the four corner
+// patches. A sheet in a corner of the glass, or in two, is then not taken for
+// noise of the lid.
+func quietCorner(w, h int, of func(patch []int) float64) float64 {
+	p := cornerPatch(w, h)
+	var v []float64
+	for _, c := range [4][2]int{{0, 0}, {w - p, 0}, {0, h - p}, {w - p, h - p}} {
+		patch := make([]int, 0, p*p)
+		for y := c[1]; y < c[1]+p; y++ {
+			for x := c[0]; x < c[0]+p; x++ {
+				patch = append(patch, y*w+x)
+			}
+		}
+		v = append(v, of(patch))
+	}
+	slices.Sort(v)
+	return v[1]
+}
+
 // cornerRoughness estimates the smoothed noise level on the lid from the
 // corner patches, so a noisy scan can raise the threshold.
 func cornerRoughness(diff []float32, w, h int) float64 {
-	p := cornerPatch(w, h)
-	var sum float64
-	n := 0
-	for _, c := range [4][2]int{{0, 0}, {w - p, 0}, {0, h - p}, {w - p, h - p}} {
-		for yy := c[1]; yy < c[1]+p; yy++ {
-			for xx := c[0]; xx < c[0]+p; xx++ {
-				sum += float64(diff[yy*w+xx])
-				n++
-			}
+	return quietCorner(w, h, func(patch []int) float64 {
+		var sum float64
+		for _, i := range patch {
+			sum += float64(diff[i])
 		}
-	}
-	if n == 0 {
-		return 0
-	}
-	return sum / float64(n)
+		return sum / float64(len(patch))
+	})
 }
 
-// cornerMedian is the median of diff in the corner patches, which a speck of
-// dust there does not change.
+// cornerMedian is the median of diff in a corner patch, which a speck of dust
+// there does not change.
 func cornerMedian(diff []float32, w, h int) float64 {
-	p := cornerPatch(w, h)
-	var v []float32
-	for y := range h {
-		if y >= p && y < h-p {
-			continue
+	return quietCorner(w, h, func(patch []int) float64 {
+		v := make([]float32, len(patch))
+		for k, i := range patch {
+			v[k] = diff[i]
 		}
-		v = append(v, diff[y*w:y*w+p]...)
-		v = append(v, diff[y*w+w-p:y*w+w]...)
-	}
-	slices.Sort(v)
-	return float64(v[len(v)/2])
+		slices.Sort(v)
+		return float64(v[len(v)/2])
+	})
 }
 
 // largestComponent returns the largest four-connected area of mask.
@@ -1232,6 +1339,19 @@ func roughAngle(pts []fpt) float64 {
 	return bestDeg
 }
 
+// sheetAngle fits the sides of the sheet from a first guess of its tilt and
+// returns the tilt that they agree on.
+func sheetAngle(pts []fpt, phi float64) (float64, bool) {
+	for range 2 {
+		next, ok := agreeAngle(fitSides(pts, phi))
+		if !ok {
+			return 0, false
+		}
+		phi = next
+	}
+	return phi, true
+}
+
 type sideFit struct {
 	ok    bool
 	angle float64 // sheet tilt in degrees, clockwise positive
@@ -1409,6 +1529,12 @@ func agreeAngle(sides [4]sideFit) (float64, bool) {
 	if len(list) < 2 {
 		return 0, false
 	}
+	// Four sides outvote one that is wrong. A sheet in the corner of the glass
+	// shows two, and may be cut a little out of square.
+	apart := 0.3
+	if len(list) == 2 && min(list[0].span, list[1].span) > detectLongSide {
+		apart = 0.8
+	}
 	// Sort by angle with a tiny insertion sort; at most four sides.
 	for i := 1; i < len(list); i++ {
 		e := list[i]
@@ -1425,7 +1551,7 @@ func agreeAngle(sides [4]sideFit) (float64, bool) {
 		count := 0
 		span := 0.0
 		var sum float64
-		for j := i; j < len(list) && list[j].angle-list[i].angle <= 0.3+1e-9; j++ {
+		for j := i; j < len(list) && list[j].angle-list[i].angle <= apart+1e-9; j++ {
 			count++
 			span += list[j].span
 			sum += list[j].angle * list[j].span

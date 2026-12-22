@@ -18,8 +18,10 @@ few seconds, because a sleeping scanner often misses the first call.
 
 With the paper size `automatic`, skrá scans the whole glass, looks for the
 edge of the sheet, and straightens and crops the page to it. When it is not
-sure, it leaves the page whole and says so. White paper on the white lid is the
-hard case, and a dark sheet behind the paper helps.
+sure, it leaves the page whole and says so. Lay the sheet into the corner of the
+glass: of white paper on the white lid only a thin line of shadow shows, and
+skrá looks for it there. A dark sheet behind the paper helps only when it covers
+the whole glass.
 
 The pages of a PDF join a scan with `add a PDF`, or by dropping one or more
 files on the pages. Each page is drawn as a picture, so its text layer is lost,
