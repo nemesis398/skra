@@ -84,6 +84,7 @@ main { flex:1; }
 .frow .hint .src:not(:empty) { margin-left:10px; }
 .frow .hint:not(:has(> :not(.src, .note, [hidden], :empty))) .src { margin-left:0; }
 .frow .hint .note { color:var(--sub0); margin-left:10px; }
+.frow .hint .note.need { color:var(--peach); }
 .frow .btns > .src:empty { display:none; }
 .frow .scanmsg { padding:0; }
 

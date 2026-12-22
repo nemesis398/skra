@@ -189,6 +189,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/order", s.orderPages)
 	mux.HandleFunc("POST /scan/{id}/upright", s.uprightScan)
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
+	mux.HandleFunc("POST /scan/{id}/title", s.suggestTitle)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
 	mux.HandleFunc("POST /scan/{id}/print", s.printScan)
 	mux.HandleFunc("POST /scan/{id}/discard", s.discardScan)
@@ -912,6 +913,9 @@ type scanPageView struct {
 	// Picker says there is a folder root: the save row offers another folder
 	// and the page has its panel.
 	Picker bool
+	// Suggest is the text of the button beside the title, empty without
+	// Tesseract to read the page.
+	Suggest string
 }
 
 // folderView is one scan folder to pick: its name, its path with ~ for the
@@ -937,6 +941,12 @@ func (s *Server) scanPage(d *desk) *scanPageView {
 		Format:  segFirst("format", slices.Clone(saveFormats), "pdf"),
 		Presets: d.presets != "",
 		Picker:  len(d.roots) > 0,
+	}
+	if s.uprightAvailable() {
+		v.Suggest = "suggest"
+		if host := titleAIHost(s.cfg.TitleAI); host != "" {
+			v.Suggest = "suggest with " + host
+		}
 	}
 	if v.Presets {
 		v.CopyPresets, _, v.CopyPresetsProblem = d.printPresetList()

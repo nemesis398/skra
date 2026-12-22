@@ -380,7 +380,7 @@ func TestTurn(t *testing.T) {
 		{180, 3, 2, []uint8{6, 5, 4, 3, 2, 1}},
 		{270, 2, 3, []uint8{3, 6, 2, 5, 1, 4}},
 	} {
-		got := turn(src, tc.deg).(*image.Gray)
+		got := Turn(src, tc.deg).(*image.Gray)
 		if got.Rect.Dx() != tc.w || got.Rect.Dy() != tc.h || !slices.Equal(got.Pix, tc.pix) {
 			t.Errorf("turn %d: %dx%d %v, want %dx%d %v", tc.deg, got.Rect.Dx(), got.Rect.Dy(), got.Pix, tc.w, tc.h, tc.pix)
 		}
@@ -388,7 +388,7 @@ func TestTurn(t *testing.T) {
 	rgba := image.NewRGBA(image.Rect(0, 0, 2, 1))
 	rgba.SetRGBA(0, 0, color.RGBA{R: 1, G: 2, B: 3, A: 255})
 	rgba.SetRGBA(1, 0, color.RGBA{R: 9, G: 8, B: 7, A: 255})
-	got := turn(rgba, 90).(*image.RGBA)
+	got := Turn(rgba, 90).(*image.RGBA)
 	if got.Rect.Dx() != 1 || got.Rect.Dy() != 2 || got.RGBAAt(0, 0) != (color.RGBA{R: 1, G: 2, B: 3, A: 255}) || got.RGBAAt(0, 1) != (color.RGBA{R: 9, G: 8, B: 7, A: 255}) {
 		t.Errorf("rgba turn: %v", got.Pix)
 	}
@@ -655,7 +655,7 @@ func TestTurnKeepsTheColorModel(t *testing.T) {
 			if m, ok := src.(*image.YCbCr); ok {
 				name = fmt.Sprintf("%s %v %v turned %d", "YCbCr", m.SubsampleRatio, m.Rect.Size(), deg)
 			}
-			got := turn(src, deg)
+			got := Turn(src, deg)
 			want := oldTurn(src, deg)
 			if got.Bounds() != want.Bounds() {
 				t.Errorf("%s: bounds %v, want %v", name, got.Bounds(), want.Bounds())
@@ -890,5 +890,32 @@ func TestSendPDFNameIsSwept(t *testing.T) {
 	defer f.Close()
 	if name := filepath.Base(f.Name()); !isTemp(name) {
 		t.Errorf("%q is not swept as a temporary file", name)
+	}
+}
+
+func TestNoDoubledEnding(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, format, want string
+	}{
+		{"pdf ending", "a.pdf", "pdf", "2026-11-14 a.pdf"},
+		{"pdf ending in upper case", "a.PDF", "pdf", "2026-11-14 a.pdf"},
+		{"one ending is dropped, not two", "a.pdf.pdf", "pdf", "2026-11-14 a.pdf.pdf"},
+		{"three endings keep two", "a.pdf.pdf.pdf", "pdf", "2026-11-14 a.pdf.pdf.pdf"},
+		{"only the ending is empty", ".pdf", "pdf", "2026-11-14 Scan 09-41.pdf"},
+		{"jpeg drops jpg", "a.jpg", "jpg", "2026-11-14 a.jpg"},
+		{"jpeg drops jpeg", "a.JPEG", "jpg", "2026-11-14 a.jpg"},
+		{"png drops png", "a.png", "png", "2026-11-14 a.png"},
+		{"another ending stays", "a.pdf", "png", "2026-11-14 a.pdf.png"},
+		{"own date stays in front", "2026-11-14 Muster GmbH Rechnung", "pdf", "2026-11-14 Muster GmbH Rechnung.pdf"},
+		{"own date with ending", "2026-11-14 a.pdf", "pdf", "2026-11-14 a.pdf"},
+		{"a space after the ending", "a.pdf ", "pdf", "2026-11-14 a.pdf"},
+		{"no such day", "2026-13-45 x", "pdf", "2026-11-14 2026-13-45 x.pdf"},
+		{"own date alone", "2026-11-14", "pdf", "2026-11-14.pdf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FileName(tc.title, saveNow, tc.format); got != tc.want {
+				t.Errorf("FileName(%q, %q) = %q, want %q", tc.title, tc.format, got, tc.want)
+			}
+		})
 	}
 }

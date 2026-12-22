@@ -55,7 +55,12 @@ func stemName(title string, now time.Time, ext, tail, widest string) string {
 	if len(widest) < len(tail) {
 		widest = tail
 	}
-	base := now.Format("2006-01-02") + " " + cleanTitle(title, now)
+	t := cleanTitle(title, now, ext)
+	base := now.Format("2006-01-02") + " " + t
+	if startsWithDate(t) {
+		// A title that brings its own date keeps it in front of the name.
+		base = t
+	}
 	runes := maxStemRunes - utf8.RuneCountInString(widest)
 	bytes := maxNameBytes - len(ext) - 1 - len(widest)
 
@@ -71,8 +76,17 @@ func stemName(title string, now time.Time, ext, tail, widest string) string {
 	return strings.TrimRight(base[:end], " .") + tail
 }
 
-// cleanTitle makes a title fit for a file name, as FileName describes.
-func cleanTitle(title string, now time.Time) string {
+// startsWithDate reports whether t begins with a date as YYYY-MM-DD.
+func startsWithDate(t string) bool {
+	day, _, _ := strings.Cut(t, " ")
+	_, err := time.Parse(time.DateOnly, day)
+	return err == nil
+}
+
+// cleanTitle makes a title fit for a file name, as FileName describes. One
+// ending that is the format's own is dropped, in any case; a title that is
+// only the ending is empty.
+func cleanTitle(title string, now time.Time, ext string) string {
 	var b strings.Builder
 	gap := true // so a leading gap is dropped
 	for _, r := range strings.ToValidUTF8(title, " ") {
@@ -86,10 +100,31 @@ func cleanTitle(title string, now time.Time) string {
 		gap = false
 		b.WriteRune(r)
 	}
-	t := strings.TrimLeft(b.String(), ". ")
+	t := dropTitleEnding(strings.TrimRight(b.String(), " "), ext)
+	t = strings.TrimLeft(t, ". ")
 	t = strings.TrimRight(t, " ")
 	if t == "" {
 		return "Scan " + now.Format("15-04")
+	}
+	return t
+}
+
+// dropTitleEnding removes one ending that equals the extension's own, in any
+// case. A JPEG title may end in .jpg or .jpeg.
+func dropTitleEnding(t, ext string) string {
+	var endings []string
+	switch strings.ToLower(ext) {
+	case "pdf":
+		endings = []string{".pdf"}
+	case "jpg", "jpeg":
+		endings = []string{".jpg", ".jpeg"}
+	case "png":
+		endings = []string{".png"}
+	}
+	for _, suffix := range endings {
+		if len(t) >= len(suffix) && strings.EqualFold(t[len(t)-len(suffix):], suffix) {
+			return t[:len(t)-len(suffix)]
+		}
 	}
 	return t
 }
@@ -401,7 +436,7 @@ func encodePage(w io.Writer, f io.Reader, p Page, format string) error {
 		return fmt.Errorf("scan: %s: %w", p.File, err)
 	}
 	if p.Rotate != 0 {
-		img = turn(img, p.Rotate)
+		img = Turn(img, p.Rotate)
 		// The page as decoded is garbage now. Collect it before encoding:
 		// the png encoder makes garbage as it goes, which the collector
 		// lets grow to the size of what was live when it last ran.
@@ -494,11 +529,11 @@ func ratioOf(fx, fy int) (image.YCbCrSubsampleRatio, bool) {
 	return 0, false
 }
 
-// turn returns img turned clockwise by deg, 0, 90, 180 or 270, in its own
+// Turn returns img turned clockwise by deg, 0, 90, 180 or 270, in its own
 // color model: a gray page stays an *image.Gray and a YCbCr page an
 // *image.YCbCr, never four bytes a pixel. Anything else, which the JPEG
 // decoder gives only for RGB and CMYK files, is turned as RGBA.
-func turn(img image.Image, deg int) image.Image {
+func Turn(img image.Image, deg int) image.Image {
 	if deg == 0 {
 		return img
 	}

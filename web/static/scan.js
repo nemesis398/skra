@@ -28,6 +28,7 @@ let scanFormLoad = Promise.resolve(); // the form, as last asked for
 let scanPathAsked = 0;
 let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
+let titleAsking = false; // the title model or rules are reading the page
 let lastScanFolder = ""; // the folder the save row held before another folder was opened
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
 let scanWaiting = null; // the scan whose send this tab last said was waiting for Paperless
@@ -371,7 +372,7 @@ function showSaveRow() {
   if (!row) return;
   const job = shownJob();
   row.hidden = !job;
-  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || scanBusy() || (presetBusy && b.dataset.scan !== "discard");
+  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || scanBusy() || (presetBusy && b.dataset.scan !== "discard") || (b.dataset.scan === "suggest" && titleAsking);
   showSaveLabel();
   const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out}` : "";
   if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
@@ -695,6 +696,67 @@ async function showScanPath() {
     }
   } catch (err) {
     if (mine === scanPathAsked) scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  }
+}
+
+// setTitleNote puts the sentence beside the title saying where the suggestion
+// came from, or hides it when text is empty.
+function setTitleNote(text) {
+  const el = $("scan-title-note");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+// suggestTitle asks skrá for a title from the first page and fills the title
+// field, which stays editable. A title typed while skrá reads the page is not
+// replaced without asking.
+async function suggestTitle(b) {
+  const id = shownJob()?.dataset.session;
+  const field = $("scan-title");
+  if (!id || !field || titleAsking) return;
+  const label = b.textContent;
+  const before = field.value;
+  setTitleNote("");
+  titleAsking = true;
+  b.textContent = "suggesting…";
+  showSaveRow();
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/title`);
+    const text = await res.text();
+    if (!res.ok) {
+      scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+      return;
+    }
+    let ans;
+    try {
+      ans = JSON.parse(text);
+    } catch (err) {
+      scanNote("skrá gave an answer that is not a title. Try again.", "bad", "save-note");
+      return;
+    }
+    if (shownJob()?.dataset.session !== id) return; // another scan is shown by now
+    const suggestion = typeof ans.suggest === "string" ? ans.suggest : "";
+    const fallback = typeof ans.note === "string" ? ans.note : "";
+    if (suggestion) {
+      if (field.value === before) field.value = suggestion;
+      else if (field.value !== suggestion) {
+        const ok = await confirmBox(
+          "Replace the title?",
+          `You typed a title while skrá read the page. Replace it with "${suggestion}"?`,
+          "replace it", "keep mine", '#scan-save [data-scan="suggest"]');
+        if (ok) field.value = suggestion;
+      }
+      showScanPath();
+    }
+    if (fallback) setTitleNote(fallback);
+    else if (!suggestion) setTitleNote("Found no date, sender or subject on the first page.");
+  } catch (err) {
+    scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  } finally {
+    titleAsking = false;
+    if (b.isConnected) b.textContent = label;
+    showSaveRow();
   }
 }
 

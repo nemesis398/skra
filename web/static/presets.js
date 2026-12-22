@@ -716,6 +716,7 @@ document.addEventListener("click", (e) => {
   } else if (act === "view") openViewer(Number(b.dataset.n));
   else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip") editPage(b);
   else if (act === "save") saveScan(b);
+  else if (act === "suggest") suggestTitle(b);
   else if (act === "upright") uprightScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
@@ -751,7 +752,10 @@ document.addEventListener("change", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.closest("#preset-panel")) presetPanelEdited();
-  if (e.target.id === "scan-title") showScanPath();
+  if (e.target.id === "scan-title") {
+    showScanPath();
+    setTitleNote("");
+  }
   if (e.target.id === "paperless-correspondent") showNewMark();
   refreshSources();
 });
