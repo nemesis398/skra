@@ -327,7 +327,10 @@ type printerView struct {
 	Name, Display, State, Class, Facts, AsOf, Link string
 	// Why is the printer's message, one line under the state, and WhyClass
 	// its color; both are empty when the state needs no reason.
-	Why, WhyClass         string
+	Why, WhyClass string
+	// Tray is one line about the input trays that have something to say, and
+	// TrayClass its color; both are empty when the trays are fine.
+	Tray, TrayClass       string
 	Default, Away, Paused bool
 	Inks                  []inkView
 }
@@ -492,7 +495,14 @@ func printerState(p cups.Printer) (word, class string) {
 			continue
 		}
 		reasons = append(reasons, r)
-		plain = append(plain, reasonSuffix.ReplaceAllString(r, ""))
+		base := reasonSuffix.ReplaceAllString(r, "")
+		// A reason ending in -report is a remark and no state. CUPS's
+		// offline-report is how the queue's device is said to be unreachable,
+		// so it still counts as away.
+		if strings.HasSuffix(r, "-report") && base != "offline" {
+			continue
+		}
+		plain = append(plain, base)
 	}
 	has := func(names ...string) bool {
 		return slices.ContainsFunc(plain, func(r string) bool { return slices.Contains(names, r) })
@@ -552,6 +562,9 @@ func printerCell(p cups.Printer, def string, now time.Time, live map[string]prin
 		pv.Display = p.Name
 	}
 	pv.Why, pv.WhyClass = whyLine(p, state.Reasons, l, asked && l.Reachable, word, class)
+	if asked && l.Reachable {
+		pv.Tray, pv.TrayClass = trayLine(l.Trays)
+	}
 	var facts []string
 	for _, f := range []string{p.Location, connection(p.DeviceURI), model(p.MakeModel)} {
 		if f != "" {
@@ -614,6 +627,54 @@ func whyLine(p cups.Printer, reasons []string, l printer.Live, answered bool, wo
 		return "", ""
 	}
 	return msg, pick(class != "", class, worst)
+}
+
+// The bits of the Printer MIB's subunit status that say something about a
+// tray. The low three are its availability, and a tray that is only empty
+// comes with a critical alert as well.
+const (
+	trayCriticalAlert = 16
+	trayOffline       = 32
+	trayTransition    = 64
+)
+
+// trayLine is one line about the input trays that have something to say: an
+// empty tray in the quiet color, as the bypass tray is mostly empty and the
+// printer itself says when a job lacks paper; a tray that is missing or has an
+// alert of another kind as need. A status skrá does not know says nothing
+// rather than something wrong.
+func trayLine(trays []printer.Tray) (text, class string) {
+	var parts []string
+	for _, tr := range trays {
+		name := trayName(tr.Name)
+		switch {
+		case tr.Status&trayTransition != 0:
+		case tr.Status&trayOffline != 0:
+			parts = append(parts, name+" is missing")
+			class = "need"
+		case tr.Level == 0:
+			parts = append(parts, name+" empty")
+		case tr.Status&trayCriticalAlert != 0:
+			parts = append(parts, name+" needs a look")
+			class = "need"
+		}
+	}
+	return strings.Join(parts, " · "), class
+}
+
+// trayName writes a tray's name plainly: known names get their skrá words,
+// and any other name is left as the printer sent it.
+func trayName(name string) string {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "MP" || upper == "MP TRAY" {
+		return "bypass tray"
+	}
+	if rest, ok := strings.CutPrefix(upper, "TRAY"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(rest)); err == nil {
+			return fmt.Sprintf("tray %d", n)
+		}
+	}
+	return name
 }
 
 var driverless = regexp.MustCompile(`(?i)driverless|everywhere`)
@@ -693,6 +754,40 @@ func inkCell(m cups.Marker, i int) inkView {
 
 var jobWords = map[int]string{3: "waiting", 4: "held", 5: "printing", 6: "stopped", 7: "canceled", 8: "failed", 9: "printed"}
 
+// jobReasonWords are the reasons a job waits or stops in words where skrá
+// knows them; any other keyword loses its hyphens.
+var jobReasonWords = map[string]string{
+	"media-needed":        "needs paper",
+	"media-empty":         "out of paper",
+	"input-tray-missing":  "tray missing",
+	"cover-open":          "cover open",
+	"marker-supply-low":   "ink low",
+	"marker-supply-empty": "ink empty",
+	"offline":             "offline",
+}
+
+// jobReason is why a job waits or stopped: the printer's own message when it
+// sent one, else its job-state-reasons without those that only say the state
+// again.
+func jobReason(j cups.Job) string {
+	if msg := strings.Join(strings.Fields(j.Message), " "); msg != "" {
+		return msg
+	}
+	var out []string
+	for _, r := range j.Reasons {
+		base := reasonSuffix.ReplaceAllString(r, "")
+		if base == "none" || base == "aborted-by-system" || strings.HasPrefix(base, "cups-") || strings.HasPrefix(base, "job-") {
+			continue
+		}
+		if w, ok := jobReasonWords[base]; ok {
+			out = append(out, w)
+		} else {
+			out = append(out, strings.ReplaceAll(base, "-", " "))
+		}
+	}
+	return strings.Join(out, " · ")
+}
+
 func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) jobView {
 	jv := jobView{
 		ID:      j.ID,
@@ -712,6 +807,9 @@ func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) job
 	switch j.State {
 	case 3:
 		jv.CanHold = true
+		if r := jobReason(j); r != "" {
+			jv.State += " · " + r
+		}
 	case 4:
 		jv.State, jv.Class = glyphHeld+" held · waits for you", "held"
 		jv.CanRelease = true
@@ -724,8 +822,8 @@ func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) job
 		jv.Class = "off"
 	case 6, 8:
 		jv.Class = "bad"
-		if j.Message != "" {
-			jv.State += " · " + j.Message
+		if r := jobReason(j); r != "" {
+			jv.State += " · " + r
 		}
 	}
 	if active {

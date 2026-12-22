@@ -691,8 +691,14 @@ func (s *Session) Partial(docs, pages int) error {
 		return fmt.Errorf("scan: a partial send of %d documents with %d pages", docs, pages)
 	}
 	old := *s.send
+	sent := 0
+	for _, p := range s.Pages {
+		if !p.Skip {
+			sent++
+		}
+	}
 	s.send.State = Partial
-	s.send.Docs, s.send.Filed, s.send.Sent = docs, pages, len(s.Pages)
+	s.send.Docs, s.send.Filed, s.send.Sent = docs, pages, sent
 	if err := s.save(); err != nil {
 		*s.send = old
 		return err

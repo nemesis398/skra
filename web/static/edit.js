@@ -79,6 +79,11 @@ function showToolButtons() {
     b.hidden = !cropOpen;
     b.disabled = scanHeld;
   }
+  const remove = tools.querySelector('[data-edit="unblack"]');
+  if (remove) {
+    remove.hidden = viewerTool !== "black" || selectedBox < 0;
+    remove.disabled = scanHeld;
+  }
   const lockAngle = scanRunning || scanHeld || angleBusy || active;
   const angle = $("viewer-angle");
   if (angle) {
@@ -324,6 +329,7 @@ function paintSelection() {
   for (const b of o.querySelectorAll(".blackbox")) {
     b.classList.toggle("selected", Number(b.dataset.box) === selectedBox);
   }
+  showToolButtons();
 }
 
 function selectBox(i) {
@@ -506,6 +512,7 @@ async function startBlack() {
   drawViewer();
   await refreshEdits(true);
   if (viewerTool !== "black") return;
+  showEditNote("Drag over what has to go. Click a box to take it away again.");
   drawOverlay();
 }
 
@@ -557,6 +564,7 @@ async function addBlackBox(r) {
   const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/black`, fields);
   if (!ok) return;
   selectedBox = -1;
+  showToolButtons();
   await refreshEdits(true);
   drawOverlay();
 }
@@ -568,6 +576,7 @@ async function removeBox(i) {
   const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/black`, fields);
   if (!ok) return;
   selectedBox = -1;
+  showToolButtons();
   await refreshEdits(true);
   drawOverlay();
 }
@@ -653,6 +662,7 @@ if ($("viewer-tools")) {
     } else if (act === "edge") findEdge();
     else if (act === "apply") applyCrop();
     else if (act === "whole") applyCrop(true);
+    else if (act === "unblack") removeBox(selectedBox);
     else if (act === "cancel") {
       endEditTool();
       drawViewer();
