@@ -122,10 +122,12 @@ const (
 	card       = "custom_99x210mm_99x210mm"
 )
 
-// sizesFake is queuesFake with a PPD for Virtual-MFC. Hall has none.
+// sizesFake is queuesFake with a PPD for Virtual-MFC, which has no jobs, as a
+// job can keep a size from being changed. Hall has no PPD.
 func sizesFake(t *testing.T, own ...cups.Size) *fakeCUPS {
 	t.Helper()
 	f := queuesFake()
+	f.active = []cups.Job{{ID: 14, Name: "Elsewhere.pdf", Printer: "Hall", State: 5}}
 	ppd := sizesPPD()
 	for _, s := range own {
 		var err error
@@ -496,5 +498,114 @@ func TestOwnPaperWords(t *testing.T) {
 		if got := words("paper", in); got != want {
 			t.Errorf("words(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// CUPS starts the job that is printing again when its queue gets a new PPD.
+func TestSizesWhilePrinting(t *testing.T) {
+	cardSize := cups.Size{Name: "Card", Width: 99, Height: 210, Margin: 12}
+	job := func(state int) cups.Job {
+		return cups.Job{ID: 12, Name: "Secret.pdf", User: "astrid", Printer: "Virtual-MFC", State: state}
+	}
+	forms := map[string]url.Values{
+		sizeAdd:    size("Other", "120", "200", "no"),
+		sizeRemove: {"size": {"skra-99x210"}},
+	}
+	for _, c := range []struct {
+		name string
+		set  func(*fakeCUPS)
+		code int
+		want string
+	}{
+		{"a job is printing", func(f *fakeCUPS) { f.active = append(f.active, job(5)) }, 409, "Wait until"},
+		// The check comes after the PPD is read, right before it is written.
+		{"a job begins meanwhile", func(f *fakeCUPS) {
+			f.ppdHook = func() { f.set(func(f *fakeCUPS) { f.active = []cups.Job{job(5)} }) }
+		}, 409, "Wait until"},
+		// CUPS lists a job for a class under the class, not under the queue
+		// that prints it.
+		{"a job of a class is printing", func(f *fakeCUPS) { f.printers[1].State = 4 }, 409, "Wait until"},
+		{"the jobs cannot be read", func(f *fakeCUPS) { f.jobsErr = errors.New("CUPS did not answer") }, 502, "CUPS did not answer"},
+	} {
+		for path, form := range forms {
+			f := sizesFake(t, cardSize)
+			c.set(f)
+			before := string(f.ppds["Virtual-MFC"])
+			s, h := actionServer(t, f)
+			rec := postTo(s, h, path, form)
+			body := rec.Body.String()
+			if rec.Code != c.code || (path == sizeAdd || c.code == 502) && !strings.Contains(body, c.want) {
+				t.Errorf("%s, %s: %d %q", c.name, path, rec.Code, body)
+			}
+			if strings.Contains(body, "Secret") || strings.Contains(body, "astrid") {
+				t.Errorf("%s, %s: tells of the job: %q", c.name, path, body)
+			}
+			if len(f.did()) != 0 || string(f.ppds["Virtual-MFC"]) != before {
+				t.Errorf("%s, %s: the queue was changed: %v", c.name, path, f.did())
+			}
+			if c.code == 502 {
+				if ev := lastEvent(t, s); ev.OK || ev.Target != "Virtual-MFC" {
+					t.Errorf("%s, %s: event = %+v", c.name, path, ev)
+				}
+			}
+		}
+	}
+
+	// A job that waits takes no harm from one more size.
+	f := sizesFake(t)
+	f.active = append(f.active, job(3), job(4))
+	s, h := actionServer(t, f)
+	if rec := postTo(s, h, sizeAdd, forms[sizeAdd]); rec.Code != 200 {
+		t.Errorf("beside waiting jobs: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A job that is not done may ask for the size that goes.
+func TestRemoveSizeWithJobs(t *testing.T) {
+	jobs := []cups.Job{
+		{ID: 12, Name: "Secret.pdf", User: "astrid", Printer: "Virtual-MFC", State: 3},
+		{ID: 13, Name: "Hidden.pdf", User: "bjorn", Printer: "Virtual-MFC", State: 4},
+		{ID: 15, Name: "Stuck.pdf", User: "bjorn", Printer: "Virtual-MFC", State: 6},
+	}
+	for n, want := range map[int]string{1: "1 job ", 3: "3 jobs "} {
+		f := sizesFake(t, cups.Size{Name: "Card", Width: 99, Height: 210, Margin: 12})
+		f.active = append(f.active, jobs[:n]...)
+		s, h := actionServer(t, f)
+		rec := postTo(s, h, sizeRemove, url.Values{"size": {"skra-99x210"}})
+		body := rec.Body.String()
+		if rec.Code != 409 || !strings.Contains(body, want) || len(f.did()) != 0 {
+			t.Errorf("%d: %d %q, did %v", n, rec.Code, body, f.did())
+		}
+		for _, private := range []string{"Secret", "Hidden", "Stuck", "astrid", "bjorn"} {
+			if strings.Contains(body, private) {
+				t.Errorf("%d: the answer has %s: %q", n, private, body)
+			}
+		}
+	}
+}
+
+// Putting a size back is a new PPD too, so it does not happen over a job that
+// began after the size was removed.
+func TestSizeNotPutBackWhilePrinting(t *testing.T) {
+	f := sizesFake(t, cups.Size{Name: "Card", Width: 99, Height: 210, Margin: 12}, cups.Size{Name: "Strip", Width: 99, Height: 210})
+	f.printers[1].MediaDefault = "om_skra-99x-210.borderless_99x210mm"
+	reads := 0
+	f.ppdHook = func() {
+		if reads++; reads == 2 { // the write that removes the size
+			f.set(func(f *fakeCUPS) {
+				f.active = []cups.Job{{ID: 12, Printer: "Virtual-MFC", State: 5}}
+			})
+		}
+	}
+	s, h := actionServer(t, f)
+	rec := postTo(s, h, sizeRemove, url.Values{"size": {"skra-99x210"}})
+	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "Choose a default paper") {
+		t.Errorf("%d %q", rec.Code, rec.Body.String())
+	}
+	if did := f.did(); len(did) != 1 {
+		t.Errorf("did %v, want only the removal", did)
+	}
+	if ev := lastEvent(t, s); ev.OK {
+		t.Errorf("event = %+v", ev)
 	}
 }

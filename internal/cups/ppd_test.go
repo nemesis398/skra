@@ -135,3 +135,28 @@ func TestQueueOptionsBadPPDDoesNotPanic(t *testing.T) {
 		t.Errorf("options = %+v, want no types or borderless", got)
 	}
 }
+
+// A quoted value may run over several lines, and a line inside it is no
+// keyword, whatever it looks like.
+func TestQueueOptionsLongValues(t *testing.T) {
+	for _, eol := range []string{"\n", "\r\n"} {
+		got := ReadOptions([]byte(strings.ReplaceAll(`*InputSlot Tray1/Tray 1: "
+*InputSlot Ghost/Ghost: 1
+*DefaultInputSlot: Tray2
+"
+*End
+*InputSlot Tray2/Tray 2: ""
+*DefaultInputSlot: Tray1
+*PageSize A4.Borderless: ""
+*PaperDimension A4.Borderless: "595.28
+841.89"
+*End
+`, "\n", eol)))
+		if want := []Choice{{"Tray1", "Tray 1"}, {"Tray2", "Tray 2"}}; !reflect.DeepEqual(got.Trays, want) {
+			t.Errorf("Trays = %+v, want %+v", got.Trays, want)
+		}
+		if len(got.Borderless) != 1 {
+			t.Errorf("Borderless = %+v, want A4", got.Borderless)
+		}
+	}
+}

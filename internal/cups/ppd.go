@@ -175,7 +175,7 @@ func (c *Client) Options(ctx context.Context, printer string) (QueueOptions, err
 
 // ReadOptions reads the choices from the text of a PPD, as Options does.
 func ReadOptions(ppd []byte) QueueOptions {
-	out := queueOptionsFromPPD(string(ppd))
+	out := queueOptionsFromPPD(ppd)
 	if out.Own = OwnSizes(ppd); len(out.Own) == 0 {
 		out.Own = nil
 		return out
@@ -193,7 +193,7 @@ func ReadOptions(ppd []byte) QueueOptions {
 const sizeSlack = 0.5
 
 // queueOptionsFromPPD reads the options skra shows from the text of a PPD.
-func queueOptionsFromPPD(ppd string) QueueOptions {
+func queueOptionsFromPPD(ppd []byte) QueueOptions {
 	var (
 		out                    QueueOptions
 		inDefault, typeDefault string
@@ -202,15 +202,11 @@ func queueOptionsFromPPD(ppd string) QueueOptions {
 		borderless             []string
 		english                = map[string]string{}
 	)
-	for _, line := range strings.Split(ppd, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if !strings.HasPrefix(line, "*") || strings.HasPrefix(line, "*%") {
+	for _, p := range parsePPDLines(ppd) {
+		if !p.ok {
 			continue
 		}
-		key, opt, label, value, ok := parsePPDLine(line[1:])
-		if !ok {
-			continue
-		}
+		key, opt, label, value := p.key, p.opt, p.label, p.value
 		// The PPD that CUPS makes for a driverless printer has its labels
 		// only in lines such as *en_US.InputSlot.
 		if lang, plain, ok := strings.Cut(key, "."); ok {
@@ -512,7 +508,7 @@ func SameSize(ppd []byte, s Size) (name string, ok bool) {
 // ImageableArea and PaperDimension. Everything else stays as it was. The
 // size is refused when it is outside the ParamCustomPageSize limits, when a
 // margin is smaller than the printer's own HWMargins, or when the PPD lacks
-// one of the four groups. Adding a size that is already there changes nothing.
+// one of the four groups or a closing quote. Adding a size that is already there changes nothing.
 func AddSize(ppd []byte, s Size) ([]byte, error) {
 	if !validLength(s.Width) || !validLength(s.Height) {
 		return nil, errors.New("the paper size needs a width and height above zero")
@@ -526,6 +522,11 @@ func AddSize(ppd []byte, s Size) ([]byte, error) {
 	s.Width, s.Height = roundTenth(s.Width), roundTenth(s.Height)
 
 	ls := parsePPDLines(ppd)
+	for _, p := range ls {
+		if p.open {
+			return nil, fmt.Errorf("the PPD has no closing quote for its %s; skrá will not change it", p.key)
+		}
+	}
 	g, err := readSizeGroups(ls)
 	if err != nil {
 		return nil, err
@@ -832,38 +833,62 @@ func decodePPDLabel(s string) string {
 	return b.String()
 }
 
-type ppdLine struct {
-	start, end int
-	text, eol  string
-}
-
+// parsedPPDLine is one entry of a PPD, from start to end with its line end. It
+// is one line, or several when a quoted value runs on: then it reaches to the
+// line with the closing quote, and an *End behind that belongs to it.
 type parsedPPDLine struct {
-	ppdLine
+	start, end             int
+	eol                    string
 	key, opt, label, value string
 	ok                     bool
+	open                   bool // the value has no closing quote in the whole PPD
 }
 
+// ppdLineEnd is where the line that begins at start ends, and its line end.
+func ppdLineEnd(ppd []byte, start int) (end int, eol string) {
+	i := bytes.IndexByte(ppd[start:], '\n')
+	if i < 0 {
+		return len(ppd), ""
+	}
+	end = start + i + 1
+	if end-2 >= start && ppd[end-2] == '\r' {
+		return end, "\r\n"
+	}
+	return end, "\n"
+}
+
+// parsePPDLines reads the entries of a PPD. As in CUPS every quote behind the
+// first colon opens or closes a value, with no escape, and a line end inside a
+// value does not end the entry. A quote that nothing closes is taken as ending
+// with its line, so that a broken PPD still shows what can be read of it.
 func parsePPDLines(ppd []byte) []parsedPPDLine {
+	quote := []byte{'"'}
 	var out []parsedPPDLine
 	for start := 0; start < len(ppd); {
-		i := bytes.IndexByte(ppd[start:], '\n')
-		end := len(ppd)
-		eol := ""
-		if i >= 0 {
-			end = start + i + 1
-			eol = "\n"
-			if end-2 >= start && ppd[end-2] == '\r' {
-				eol = "\r\n"
+		p := parsedPPDLine{start: start}
+		p.end, p.eol = ppdLineEnd(ppd, start)
+		line := bytes.TrimSpace(ppd[start:p.end])
+		if bytes.HasPrefix(line, []byte("*")) && !bytes.HasPrefix(line, []byte("*%")) {
+			_, tail, _ := bytes.Cut(line, []byte(":"))
+			quotes := bytes.Count(tail, quote)
+			p.open = quotes%2 != 0
+			for next := p.end; p.open && next < len(ppd); {
+				end, eol := ppdLineEnd(ppd, next)
+				if bytes.Count(ppd[next:end], quote)%2 != 0 {
+					p.end, p.eol, p.open = end, eol, false
+				}
+				next = end
+			}
+			entry := strings.TrimSpace(string(ppd[start:p.end]))
+			p.key, p.opt, p.label, p.value, p.ok = parsePPDLine(entry[1:])
+			if quotes > 0 && !p.open && p.end < len(ppd) {
+				if end, eol := ppdLineEnd(ppd, p.end); string(bytes.TrimSpace(ppd[p.end:end])) == "*End" {
+					p.end, p.eol = end, eol
+				}
 			}
 		}
-		ln := ppdLine{start: start, end: end, text: string(ppd[start : end-len(eol)]), eol: eol}
-		p := parsedPPDLine{ppdLine: ln}
-		s := strings.TrimSpace(ln.text)
-		if strings.HasPrefix(s, "*") && !strings.HasPrefix(s, "*%") {
-			p.key, p.opt, p.label, p.value, p.ok = parsePPDLine(s[1:])
-		}
 		out = append(out, p)
-		start = end
+		start = p.end
 	}
 	return out
 }

@@ -400,3 +400,111 @@ func TestSameSize(t *testing.T) {
 		}
 	}
 }
+
+// longPPD is driverlessPPD with values that run over several lines, as a PPD
+// may write any quoted value: with *End behind it, with the closing quote on a
+// line of its own, and with lines that only look like keywords.
+func longPPD() string {
+	return strings.NewReplacer(
+		"*PageSize A6.Borderless: \"<</PageSize[297.637795275591 419.527559055118]>>setpagedevice\"\n",
+		"*PageSize A6.Borderless: \"<</PageSize[297.637795275591 419.527559055118]>>\n"+
+			"*CloseUI: *PageSize\n*DefaultPageSize: skra-99x210\nsetpagedevice\"\n*End\n",
+		"*PageRegion A6: \"<</PageSize[297.637795275591 419.527559055118]>>setpagedevice\"\n",
+		"*PageRegion A6: \"\n<</PageSize[297.637795275591 419.527559055118]>>setpagedevice\n\"\n*End\n",
+		"*ImageableArea A6: \"8.503937007874 34.015748031496 289.133858267717 385.511811023622\"\n",
+		"*ImageableArea A6: \"8.503937007874 34.015748031496\n  289.133858267717 385.511811023622\n\"\n*End\n",
+		"*PaperDimension A6: \"297.637795275591 419.527559055118\"\n",
+		"*PaperDimension A6: \"297.637795275591\n419.527559055118\"\n",
+	).Replace(driverlessPPD)
+}
+
+func TestSizesBesideLongValues(t *testing.T) {
+	const custom = "*HWMargins"
+	long := longPPD()
+	head, limits, _ := strings.Cut(long, custom)
+	bases := map[string]string{
+		"in the middle": long,
+		// The last value of the file, so the new line has nothing to stand before.
+		"at the end":          strings.Replace(head, "*DefaultImageableArea", custom+limits+"*DefaultImageableArea", 1),
+		"no line end at last": strings.TrimSuffix(strings.Replace(head, "*DefaultImageableArea", custom+limits+"*DefaultImageableArea", 1), "\n"),
+		"*End behind one line": strings.NewReplacer("385.511811023622\"\n", "385.511811023622\"\n*End\n",
+			"*PaperDimension A6: \"297.637795275591 419.527559055118\"\n", "*PaperDimension A6: \"297.637795275591 419.527559055118\"\n*End\n").Replace(driverlessPPD),
+	}
+	card := Size{Name: "Card", Width: 99, Height: 210, Margin: 12}
+	strip := Size{Name: "Strip", Width: 99, Height: 210}
+	for name, text := range bases {
+		for _, eol := range []string{"\n", "\r\n"} {
+			t.Run(name+" "+strings.NewReplacer("\r", "CR", "\n", "LF").Replace(eol), func(t *testing.T) {
+				base := []byte(strings.ReplaceAll(text, "\n", eol))
+				one, err := AddSize(base, card)
+				if err != nil {
+					t.Fatal(err)
+				}
+				two, err := AddSize(one, strip)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// No new line stands inside a value: the lines before it have
+				// closed every quote, and no *End comes behind it.
+				lines := strings.Split(string(two), eol)
+				for i, line := range lines {
+					if !strings.Contains(line, " skra-99x210") || strings.HasPrefix(line, "*Default") {
+						continue
+					}
+					if strings.Count(strings.Join(lines[:i], ""), `"`)%2 != 0 {
+						t.Errorf("inside a value: %s", line)
+					}
+					if i+1 < len(lines) && lines[i+1] == "*End" {
+						t.Errorf("between a value and its *End: %s", line)
+					}
+				}
+				if name != "no line end at last" { // there the last line gets one
+					rest := withoutOwnSize(withoutOwnSize(two, OwnKey(card)), OwnKey(strip))
+					if !bytes.Equal(rest, base) {
+						t.Errorf("the rest changed:\n%s", rest)
+					}
+				}
+				if own := OwnSizes(two); len(own) != 2 || own[0].Name != "Card" || math.Abs(own[0].Margin-12) > 1e-6 || own[1] != strip {
+					t.Errorf("OwnSizes = %+v", own)
+				}
+				if have, ok := SameSize(two, Size{Width: 105, Height: 148, Margin: 6}); !ok || have != "A6" {
+					t.Errorf("SameSize = %q, %v, want the A6 whose values are long", have, ok)
+				}
+				back, err := RemoveSize(two, strip)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(back, one) {
+					t.Errorf("removing the second size left:\n%s", back)
+				}
+				if back, err = RemoveSize(back, card); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(back, base) {
+					t.Errorf("add then remove did not restore the PPD:\n%s", back)
+				}
+			})
+		}
+	}
+}
+
+// An own entry that something else wrote over several lines goes as a whole.
+func TestRemoveLongSize(t *testing.T) {
+	card := Size{Name: "Card", Width: 99, Height: 210, Margin: 12}
+	added, err := AddSize([]byte(driverlessPPD), card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Replace(string(added), "*PageSize skra-99x210: \"<<", "*PageSize skra-99x210: \"\n<<", 1)
+	long = strings.Replace(long, "\n*en_US.PageSize skra", "\n*End\n*en_US.PageSize skra", 1)
+	if back, err := RemoveSize([]byte(long), card); err != nil || string(back) != driverlessPPD {
+		t.Errorf("err %v, left:\n%s", err, back)
+	}
+}
+
+func TestAddSizeRefusesAnOpenQuote(t *testing.T) {
+	broken := driverlessPPD + "*PaperDimension A4: \"595 842\n"
+	if got, err := AddSize([]byte(broken), Size{Name: "Card", Width: 99, Height: 210}); err == nil || !strings.Contains(err.Error(), "quote") {
+		t.Errorf("err = %v, PPD:\n%s", err, got)
+	}
+}

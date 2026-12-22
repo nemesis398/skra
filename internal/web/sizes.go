@@ -252,12 +252,40 @@ func changeContext(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(r.Context()), actionTimeout)
 }
 
-// writePPD sends a changed PPD. Whatever CUPS answered, the queue may have
-// changed, so what was read of it before is forgotten.
-func (s *Server) writePPD(ctx context.Context, name string, ppd []byte) error {
-	err := s.deps.CUPS.SetPPD(ctx, name, ppd)
-	s.invalidateQueueOptions(name)
-	return err
+// checkJobs refuses a change of the PPD that would harm a job. CUPS starts the
+// job that is printing again from its first page when the queue gets a new PPD.
+// When a size goes, a job that is not done may ask for it, so there none may be
+// left. An error means that nobody knows, and then nothing may change either.
+func (s *Server) checkJobs(ctx context.Context, p cups.Printer, short string, sizeGoes bool) (*refusal, error) {
+	jobs, err := s.deps.CUPS.Jobs(ctx, "not-completed", 0)
+	if err != nil {
+		return nil, fmt.Errorf("skrá could not see whether %s is printing, so its paper sizes stay as they are. Try again in a moment. %w", short, err)
+	}
+	conflict := func(msg string) (*refusal, error) { return &refusal{http.StatusConflict, msg}, nil }
+	if n := countOn(jobs, p.Name); sizeGoes && n == 1 {
+		return conflict(short + " has 1 job that is not done, and it may need this paper size. Let it print or cancel it, then remove the size.")
+	} else if sizeGoes && n > 1 {
+		return conflict(fmt.Sprintf("%s has %d jobs that are not done, and they may need this paper size. Let them print or cancel them, then remove the size.", short, n))
+	}
+	// CUPS lists a job for a class under the class, so only the state of the
+	// queue tells that it prints one.
+	if p.State == 4 || slices.ContainsFunc(jobs, func(j cups.Job) bool { return j.Printer == p.Name && j.State == 5 }) {
+		return conflict(short + " is printing, and CUPS would start that job again from its first page. Wait until it is done, then change the paper sizes.")
+	}
+	return nil, nil
+}
+
+// writePPD sends a changed PPD, unless a job stands against it. The jobs are
+// read right before the write, as one can begin at any time; CUPS has no way to
+// make the two one step. Whatever CUPS answered, the queue may have changed, so
+// what was read of it before is forgotten.
+func (s *Server) writePPD(ctx context.Context, p cups.Printer, short string, ppd []byte, sizeGoes bool) (*refusal, error) {
+	if ref, err := s.checkJobs(ctx, p, short, sizeGoes); ref != nil || err != nil {
+		return ref, err
+	}
+	err := s.deps.CUPS.SetPPD(ctx, p.Name, ppd)
+	s.invalidateQueueOptions(p.Name)
+	return nil, err
 }
 
 func (s *Server) addSize(w http.ResponseWriter, r *http.Request) {
@@ -282,7 +310,10 @@ func (s *Server) addSize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ppd, err = cups.AddSize(ppd, size); err == nil {
-			err = s.writePPD(ctx, name, ppd)
+			if ref, err = s.writePPD(ctx, p, short, ppd, false); ref != nil {
+				reply(w, ref.status, ref.msg)
+				return
+			}
 		}
 	}
 	s.record(r, "printer.addsize", name, what, err)
@@ -341,7 +372,12 @@ func (s *Server) removeSize(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusConflict, inUse)
 		return
 	}
-	if err := s.writePPD(ctx, name, without); err != nil {
+	ref, err := s.writePPD(ctx, p, short, without, true)
+	if ref != nil {
+		reply(w, ref.status, ref.msg)
+		return
+	}
+	if err != nil {
 		fail(what, err)
 		return
 	}
@@ -354,7 +390,11 @@ func (s *Server) removeSize(w http.ResponseWriter, r *http.Request) {
 	if known && slices.Contains(p.MediaSupported, p.MediaDefault) && !slices.Contains(now.MediaSupported, now.MediaDefault) {
 		back, cancel := changeContext(r)
 		defer cancel()
-		if err := s.writePPD(back, name, ppd); err != nil {
+		ref, err := s.writePPD(back, now, short, ppd, false)
+		if ref != nil {
+			err = errors.New(ref.msg)
+		}
+		if err != nil {
 			fail(what, fmt.Errorf("The default paper of %s went with the size, and skrá could not put the size back. Choose a default paper. %w", short, err))
 			return
 		}
