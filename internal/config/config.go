@@ -121,9 +121,11 @@ type ASNRange struct {
 func defaults() Config {
 	home := os.Getenv("HOME")
 	scans := filepath.Join(home, "Nextcloud", "Documents", "Scans")
-	root := home
-	if root != "" {
-		root = filepath.Clean(root)
+	// Without a home folder of its own, as in a service, there is no default
+	// root: it would be the whole disk or wherever skra was started.
+	var roots []Folder
+	if root := filepath.Clean(home); filepath.IsAbs(root) && root != "/" {
+		roots = []Folder{{Name: "Home", Path: root}}
 	}
 	return Config{
 		Listen:      "127.0.0.1:7631",
@@ -134,7 +136,7 @@ func defaults() Config {
 		idle:        5 * time.Minute,
 		ScanFolder:  scans,
 		ScanFolders: []Folder{{Name: defaultFolderName, Path: scans}},
-		FolderRoots: []Folder{{Name: "Home", Path: root}},
+		FolderRoots: roots,
 	}
 }
 

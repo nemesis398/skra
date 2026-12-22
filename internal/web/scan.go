@@ -1356,16 +1356,12 @@ func noOutText(sess *scan.Session) string {
 func (s *Server) nameFolder(w http.ResponseWriter, d *desk, raw string) (pickedFolder, string, *os.File, bool) {
 	folder, err := d.pickPath(raw)
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, errNoFolder) {
-			status = http.StatusServiceUnavailable
-		}
-		scanReply(w, status, err.Error(), "bad")
+		folderRefused(w, err)
 		return pickedFolder{}, "", nil, false
 	}
 	dir, open, err := d.openPickedFolder(folder)
 	if err != nil {
-		scanReply(w, http.StatusBadRequest, err.Error(), "bad")
+		folderRefused(w, err)
 		return pickedFolder{}, "", nil, false
 	}
 	return folder, dir, open, true
@@ -1418,11 +1414,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	}
 	folder, err := d.pickPath(r.PostFormValue("path"))
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, errNoFolder) {
-			status = http.StatusServiceUnavailable
-		}
-		scanReply(w, status, err.Error(), "bad")
+		folderRefused(w, err)
 		return
 	}
 	if !d.waitLook(r.Context(), sess) {
@@ -1434,19 +1426,21 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := fmt.Sprintf("%s, %s · scan %s", strings.ToUpper(format), plural(n, "page", "pages"), sess.ID)
-	dir, open, err := d.openPickedFolder(folder)
-	if err != nil {
+	dir, open, err := d.openSaveFolder(folder)
+	if err != nil && folder.inRoot {
 		s.record(r, "scan.save", folder.path, detail, err)
-		scanReply(w, http.StatusBadRequest, err.Error(), "bad")
+		folderRefused(w, err)
 		return
 	}
-	if open != nil {
+	var paths []string
+	if err == nil {
 		defer open.Close()
+		paths, err = saveScanFiles(sess, dir, r.PostFormValue("title"), format, s.now())
 	}
-	paths, err := saveScanFiles(sess, dir, r.PostFormValue("title"), format, s.now())
 	if err != nil {
-		log.Printf("skra: saving scan %s in %s: %v", sess.ID, folder.path, err)
-		s.record(r, "scan.save", folder.path, detail, err)
+		shown := pickedError(err, dir, folder.path)
+		log.Printf("skra: saving scan %s in %s: %v", sess.ID, folder.path, shown)
+		s.record(r, "scan.save", folder.path, detail, shown)
 		msg := "Could not save the scan in " + folderParam(folder.path) +
 			". Check that the folder exists or can be made and that skrá may write there, then save again."
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
@@ -1455,6 +1449,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusInternalServerError, msg, "bad")
 		return
 	}
+	open.keep()
 	paths = pickedPaths(paths, folder.path)
 	if err := d.scans.Discard(sess.ID); err != nil {
 		log.Printf("skra: forgetting the saved scan %s: %v", sess.ID, err)

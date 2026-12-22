@@ -491,6 +491,22 @@ func TestFolderRootsDefault(t *testing.T) {
 	}
 }
 
+// Without a home folder of its own, as in a service, there is no default root:
+// it would be the whole disk, or wherever skrá was started.
+func TestFolderRootsNeedAHome(t *testing.T) {
+	path := writeConfig(t, `{"scan_folder":"/srv/scans"}`)
+	for _, home := range []string{"", "home/x", ".", "/", "//"} {
+		t.Setenv("HOME", home)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("HOME=%q: %v", home, err)
+		}
+		if len(cfg.FolderRoots) != 0 {
+			t.Errorf("HOME=%q: FolderRoots = %+v, want none", home, cfg.FolderRoots)
+		}
+	}
+}
+
 func TestFolderRootsList(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

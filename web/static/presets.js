@@ -107,6 +107,7 @@ const presetWrite = {
       f.insertBefore(opt, f.querySelector('option[data-more]') ?? null);
     }
     f.value = v;
+    lastScanFolder = v; // where another folder … comes back to
     return true;
   },
   title: (v) => {
@@ -730,14 +731,13 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.id === "scan-folder") {
     if (e.target.selectedOptions[0]?.dataset.more) {
-      const back = lastScanFolder || [...e.target.options].find((o) => !o.dataset.more)?.value || "";
-      e.target.value = back;
-      openFolderPanel(back);
+      const folders = [...e.target.options].filter((o) => !o.dataset.more).map((o) => o.value);
+      if (!folders.includes(lastScanFolder)) lastScanFolder = folders[0] ?? "";
+      e.target.value = lastScanFolder;
+      openFolderPanel(lastScanFolder);
       return;
     }
-    lastScanFolder = e.target.value;
-    remember("skra.scan.folder", e.target.value);
-    showScanPath();
+    takeFolder(e.target.value);
   }
   refreshSources();
 });

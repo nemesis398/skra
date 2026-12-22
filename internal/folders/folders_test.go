@@ -40,6 +40,7 @@ func TestResolve(t *testing.T) {
 		filepath.Join(root, "out-link"): outside,
 		filepath.Join(root, "in-link"):  filepath.Join(root, "sub"),
 		filepath.Join(root, "loop"):     "loop",
+		filepath.Join(root, "dangling"): filepath.Join(outside, "gone"),
 	} {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
@@ -72,6 +73,12 @@ func TestResolve(t *testing.T) {
 		{name: "a file outside", path: filepath.Join(outside, "file"), wantErr: true, outside: true},
 		{name: "nothing outside", path: filepath.Join(outside, "nope"), wantErr: true, outside: true},
 		{name: "an empty path", path: "", wantErr: true, outside: true},
+		{name: "nothing behind a link out", path: filepath.Join(root, "out-link", "nope"), wantErr: true, outside: true},
+		{name: "below a file behind a link out", path: filepath.Join(root, "out-link", "file", "x"), wantErr: true, outside: true},
+		{name: "a dangling link", path: filepath.Join(root, "dangling"), wantErr: true, outside: true},
+		{name: "below a dangling link", path: filepath.Join(root, "dangling", "x"), wantErr: true, outside: true},
+		{name: "the target of a root that is a link", path: filepath.Join(linkedReal, "sub"), want: filepath.Join(linkedReal, "sub")},
+		{name: "another way to a root", path: "/proc/self/root" + filepath.Join(root, "sub"), wantErr: true, outside: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,6 +96,29 @@ func TestResolve(t *testing.T) {
 				t.Errorf("Resolve(%q) = %q, want %q", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+// A refusal tells no more than the person knows: a folder that is gone inside
+// a root is gone, and the hidden folder behind a visible link is not named.
+func TestRefusalsNameNoHiddenFolder(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".secret"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".secret", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	tree := Tree{Roots: []Root{{Name: "Home", Path: root}}}
+	for _, path := range []string{"link", "link/nope"} {
+		if _, err := tree.Resolve(filepath.Join(root, path)); err != ErrOutside {
+			t.Errorf("Resolve(%q) error = %v, want ErrOutside and nothing else", path, err)
+		}
+	}
+	for _, path := range []string{"nope", "nope/deeper"} {
+		if _, err := tree.Resolve(filepath.Join(root, path)); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrOutside) {
+			t.Errorf("Resolve(%q) error = %v, want one that says it is not there", path, err)
+		}
 	}
 }
 

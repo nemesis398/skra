@@ -329,21 +329,49 @@ function addRecentFolder(value) {
   rememberRecentFolders([value, ...recentFolders().filter((v) => v !== value)]);
   addRecentOption($("scan-folder"), value);
 }
-function dropRecentFolder(value) {
-  rememberRecentFolders(recentFolders().filter((v) => v !== value));
-  const sel = $("scan-folder");
-  if (!sel || !value) return;
-  const opt = [...sel.options].find((o) => o.value === value && o.dataset.recent === "1");
-  if (!opt) return;
-  opt.remove();
-  if (sel.value === value) {
-    const first = [...sel.options].find((o) => !o.dataset.more);
-    if (first) {
-      sel.value = first.value;
-      lastScanFolder = first.value;
-      remember("skra.scan.folder", first.value);
-    }
+
+// The server marks a refusal that is about the folder with this header. No
+// other refusal, such as a scan with every page left out, touches the folder.
+const folderGone = (res) => res.headers.get("X-Skra-Folder") === "gone";
+
+// markFolder says in the list whether skrá refused the folder at value. A
+// refused folder stays picked and remembered, so nothing is saved to another
+// one without a word; it goes from the list once a person picks another.
+function markFolder(value, gone) {
+  const opt = [...($("scan-folder")?.options ?? [])].find((o) => !o.dataset.more && o.value === value);
+  if (!opt || gone === Boolean(opt.dataset.gone)) return;
+  if (gone) {
+    opt.dataset.gone = opt.textContent;
+    opt.textContent += " (gone)";
+  } else {
+    opt.textContent = opt.dataset.gone;
+    delete opt.dataset.gone;
+    scanNote("", "", "save-note"); // it said the folder is gone
   }
+}
+
+// takeFolder keeps the folder a person picked in the select, and drops the
+// refused ones.
+function takeFolder(path) {
+  lastScanFolder = path;
+  remember("skra.scan.folder", path);
+  markFolder(path, false);
+  for (const o of [...$("scan-folder").options]) {
+    if (!o.dataset.gone) continue;
+    rememberRecentFolders(recentFolders().filter((v) => v !== o.value));
+    o.remove();
+  }
+  scanNote("", "", "save-note");
+  showScanPath();
+}
+
+// folderHold says why a save to the folder has to wait for a person, or
+// nothing when it can go.
+function folderHold() {
+  const sel = $("scan-folder");
+  if (!sel) return "";
+  if (sel.selectedOptions[0]?.dataset.gone) return `skrá cannot save to ${sel.value}. Pick another folder, then save again.`;
+  return sel.value ? "" : "No folder is picked. Pick one, then save again.";
 }
 
 // saveFolder is the folder picked, as a field of the name and save requests;
@@ -493,7 +521,7 @@ async function openFolderPanel(start) {
   $("folder-view").replaceChildren(wait);
   if (start) {
     const res = await loadFolder(start);
-    if (!res || res.ok) return;
+    if (!res || !folderGone(res)) return;
   }
   if (folderPanelOpen()) await loadFolder("");
 }
@@ -536,12 +564,9 @@ function useFolder(path) {
   if (sel) {
     if (![...sel.options].some((o) => o.value === path)) addRecentOption(sel, path);
     sel.value = path;
-    lastScanFolder = path;
-    remember("skra.scan.folder", path);
+    takeFolder(path);
   }
   closeFolderPanel();
-  scanNote("", "", "save-note");
-  showScanPath();
 }
 
 // showScanPath asks the server for the path a save would write now.
@@ -551,14 +576,17 @@ async function showScanPath() {
   const mine = ++scanPathAsked;
   const q = new URLSearchParams({ title: $("scan-title").value, format: saveFormat() });
   const folder = saveFolder();
+  if (folder === "") return; // no folder is picked, and the default is not the answer
   if (folder) q.set("path", folder);
   try {
     const res = await fetch(`/scan/${encodeURIComponent(job.dataset.session)}/name?${q}`, { cache: "no-store" });
     const text = await res.text();
     if (mine !== scanPathAsked) return;
-    if (res.ok) $("scan-path").textContent = text;
-    else {
-      if (res.status === 400 || res.status === 404) dropRecentFolder(folder);
+    if (res.ok) {
+      $("scan-path").textContent = text;
+      markFolder(folder, false); // it is back
+    } else {
+      if (folderGone(res)) markFolder(folder, true);
       scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
     }
   } catch (err) {
@@ -574,6 +602,11 @@ async function saveScan(b) {
   const id = scanSession;
   if (!id) return;
   const paperless = scanDest === "paperless";
+  const hold = paperless ? "" : folderHold();
+  if (hold) {
+    scanNote(hold, "need", "save-note");
+    return;
+  }
   const form = new URLSearchParams({ title: $("scan-title").value });
   if (paperless) {
     form.set("document_type", $("paperless-type")?.value ?? "");
@@ -598,7 +631,7 @@ async function saveScan(b) {
       cls = res.headers.get("X-Skra-Class") ?? "bad";
     }
     if (!res.ok) {
-      if (!paperless && (res.status === 400 || res.status === 404)) dropRecentFolder(form.get("path") ?? "");
+      if (!paperless && folderGone(res)) markFolder(form.get("path"), true);
       scanNote(text || `skrá answered ${res.status}.`, cls, "save-note");
       // A type or correspondent Paperless no longer has: the server dropped
       // its lists, so fetch the part again, which also empties both fields.
