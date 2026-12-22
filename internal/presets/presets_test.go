@@ -561,6 +561,46 @@ func TestInitWritesBuiltinsOnce(t *testing.T) {
 	}
 }
 
+// Init removes old temporary files the writer left beside presets.json, but
+// leaves young ones, a directory of that name and files that are not of its
+// pattern.
+func TestInitSweepsOldTemps(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "presets.json")
+	if err := os.WriteFile(path, []byte(`{"scan":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, ".presets-old.tmp")
+	young := filepath.Join(dir, ".presets-young.tmp")
+	dirTmp := filepath.Join(dir, ".presets-dir.tmp")
+	foreign := filepath.Join(dir, "foreign.tmp")
+	for _, p := range []string{old, young, foreign} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(dirTmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour)
+	for _, p := range []string{old, dirTmp, foreign} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Init(path); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old temp file is still there: %v", err)
+	}
+	for _, p := range []string{path, young, dirTmp, foreign} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s went away: %v", filepath.Base(p), err)
+		}
+	}
+}
+
 func raw(s string) json.RawMessage { return json.RawMessage(s) }
 
 func TestEntriesOrderAndProblems(t *testing.T) {

@@ -42,9 +42,9 @@ func TestSaveIntoAPickedFolder(t *testing.T) {
 	scans := filepath.Join(home, "Scans")
 
 	var asked string
-	saveScanFiles = func(s *scan.Session, folder, title, format string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
 		asked = folder
-		return scan.Save(s, folder, title, format, now)
+		return scan.Save(s, folder, title, format, docs, names, now)
 	}
 	t.Cleanup(func() { saveScanFiles = scan.Save })
 
@@ -92,8 +92,8 @@ func TestSaveIntoAPickedFolder(t *testing.T) {
 				t.Errorf("missing %s: %v", name, err)
 			}
 		}
-		if e := lastEvent(t, rig.s); e.Action != "scan.save" || !strings.Contains(e.Target, filepath.Join(picked, "2026-11-14 Y 2."+ext)) {
-			t.Errorf("logged %+v, want the picked paths", e)
+		if e := lastEvent(t, rig.s); e.Action != "scan.save" || e.Target != filepath.Join(picked, "2026-11-14 Y 1."+ext)+" and 1 more" {
+			t.Errorf("logged %+v, want the first picked path and how many follow", e)
 		}
 	}
 
@@ -362,14 +362,14 @@ func TestSaveStaysInTheConfiguredFolder(t *testing.T) {
 	if err := os.Symlink(was, link); err != nil {
 		t.Fatal(err)
 	}
-	saveScanFiles = func(s *scan.Session, folder, title, format string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
 		if err := os.Remove(link); err != nil {
 			t.Error(err)
 		}
 		if err := os.Symlink(other, link); err != nil {
 			t.Error(err)
 		}
-		return scan.Save(s, folder, title, format, now)
+		return scan.Save(s, folder, title, format, docs, names, now)
 	}
 	t.Cleanup(func() { saveScanFiles = scan.Save })
 	sess := rig.session(t, 2)
@@ -390,7 +390,7 @@ func TestFailedSaveLeavesNoFolder(t *testing.T) {
 	rig, home, picked := rootRig(t)
 	deep := filepath.Join(home, "New", "Scans")
 	own(rig.s).folders = []config.Folder{{Name: "Scans", Path: deep}}
-	saveScanFiles = func(_ *scan.Session, folder, _, _ string, _ time.Time) ([]string, error) {
+	saveScanFiles = func(_ *scan.Session, folder, _, _ string, _ [][]scan.Page, _ []string, _ time.Time) ([]string, error) {
 		if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
 			t.Errorf("the save got %q: %v, %v; want a folder that is there", folder, fi, err)
 		}

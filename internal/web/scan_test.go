@@ -268,6 +268,31 @@ func TestScannerList(t *testing.T) {
 	}
 }
 
+// The last scanner list is kept on the server. A page reads it without a
+// search; before the first search there is none.
+func TestScannersFromCache(t *testing.T) {
+	rig := newScanRig(t, 3, nil)
+	rec := get(rig.h, "/scan/scanners?cached=1")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("cached list before any search: status %d, want 204: %s", rec.Code, rec.Body.String())
+	}
+	if listed, made, reqs := rig.counts(); listed != 0 || made != 0 || len(reqs) != 0 {
+		t.Errorf("cached list before any search listed %d times, made %d clients, sent %v", listed, made, reqs)
+	}
+
+	fresh := get(rig.h, "/scan/scanners")
+	if fresh.Code != http.StatusOK || !strings.Contains(fresh.Body.String(), `<option value="`+rig.url+`">`+fakeScannerName+`</option>`) {
+		t.Fatalf("fresh list: status %d:\n%s", fresh.Code, fresh.Body.String())
+	}
+	rec = get(rig.h, "/scan/scanners?cached=1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<option value="`+rig.url+`">`+fakeScannerName+`</option>`) {
+		t.Errorf("cached list: status %d:\n%s", rec.Code, rec.Body.String())
+	}
+	if listed, made, reqs := rig.counts(); listed != 1 || made != 0 || len(reqs) != 0 {
+		t.Errorf("the cached list searched: listed %d times, made %d clients, sent %v", listed, made, reqs)
+	}
+}
+
 // An empty scanner list says whether a scanner was seen but did not answer
 // in time, or none was found.
 func TestScannerListEmpty(t *testing.T) {
@@ -886,8 +911,8 @@ func TestSaveWritesAndForgets(t *testing.T) {
 	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 Y 1.jpg" and 2 more in ~/Nextcloud/Documents/Scans.` {
 		t.Errorf("save as JPEG: status %d, %q", rec.Code, rec.Body.String())
 	}
-	if e := lastEvent(t, rig.s); e.Action != "scan.save" || !strings.Contains(e.Target, filepath.Join(folder, "2026-11-14 Y 3.jpg")) {
-		t.Errorf("logged %+v, want every path", e)
+	if e := lastEvent(t, rig.s); e.Action != "scan.save" || e.Target != filepath.Join(folder, "2026-11-14 Y 1.jpg")+" and 2 more" {
+		t.Errorf("logged %+v, want the first path and how many follow", e)
 	}
 
 	for _, c := range []struct {
@@ -1196,7 +1221,7 @@ func TestShownPathIsTheWrittenPath(t *testing.T) {
 		if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", q); rec.Code != 200 {
 			t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
 		}
-		first, _, _ := strings.Cut(lastEvent(t, rig.s).Target, ", ")
+		first, _, _ := strings.Cut(lastEvent(t, rig.s).Target, " and ")
 		if want := "~" + strings.TrimPrefix(first, home) + c.more; shown != want {
 			t.Errorf("%.20q as %s: shown %q, written %q", c.title, c.format, shown, want)
 		}
@@ -1210,10 +1235,10 @@ func TestScanMoreWaitsForTheSave(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	sess := rig.session(t, 2)
 	begun, release := make(chan struct{}), make(chan struct{})
-	saveScanFiles = func(s *scan.Session, folder, title, format string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
 		close(begun)
 		<-release
-		return scan.Save(s, folder, title, format, now)
+		return scan.Save(s, folder, title, format, docs, names, now)
 	}
 	t.Cleanup(func() { saveScanFiles = scan.Save })
 

@@ -84,6 +84,7 @@ var _ Paperless = (*paperless.Client)(nil)
 type Helpers interface {
 	Codes(ctx context.Context, picture string) ([]helper.Code, error)
 	Upright(ctx context.Context, picture string) (int, bool, error)
+	Words(ctx context.Context, picture string, dpi int) ([]helper.Word, error)
 }
 
 var _ Helpers = helper.Set{}

@@ -522,6 +522,40 @@ func lookASN(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) erro
 	return nil
 }
 
+// shownPicture is lookPicture for a program that reads text: the page as it is
+// shown, with its quarter turn. dpi is the resolution of the picture.
+func shownPicture(sess *scan.Session, p scan.Page, most int) (path string, dpi int, cleanup func(), err error) {
+	dpi = p.DPI
+	if dpi <= 0 || dpi > most {
+		dpi = most
+	}
+	path, cleanup, err = lookPicture(sess, p, most)
+	if err != nil || p.Rotate == 0 {
+		return path, dpi, cleanup, err
+	}
+	defer cleanup()
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, func() {}, err
+	}
+	img, err := jpeg.Decode(bufio.NewReader(f))
+	f.Close()
+	if err != nil {
+		return "", 0, func() {}, err
+	}
+	dir, err := os.MkdirTemp("", "skra-shown-")
+	if err != nil {
+		return "", 0, func() {}, err
+	}
+	remove := func() { _ = os.RemoveAll(dir) }
+	out := filepath.Join(dir, "page.jpg")
+	if err := writeJPEG(out, scan.Turn(img, p.Rotate)); err != nil {
+		remove()
+		return "", 0, func() {}, err
+	}
+	return out, dpi, remove, nil
+}
+
 // lookPicture returns the picture of p as it goes out, scaled down to dpi
 // when the scan has more, and what removes the copy. A page with edits comes
 // through OpenPage, which leaves out the quarter turn: the picture is the

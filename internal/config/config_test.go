@@ -543,3 +543,79 @@ func TestFolderRootsRefused(t *testing.T) {
 		}
 	}
 }
+
+// The title model may be reached over https, or over plain http only on this
+// machine. It never carries a user name or password in its address, and needs
+// a model and an address. The token file is optional and expands ~/.
+func TestAIRefusesPlainHTTP(t *testing.T) {
+	for _, raw := range []string{
+		"http://example.com/v1",
+		"http://192.0.2.1/v1",
+		"http://10.0.0.1:11434/v1",
+		"ftp://example.com/v1",
+		"https://",
+		"https://user:pass@example.com/v1",
+		"https://user@example.com/v1",
+	} {
+		cfg, err := Load(writeConfig(t, `{"title_ai": {"url": "`+raw+`", "model": "m"}}`))
+		if err == nil {
+			t.Errorf("title_ai.url %q accepted: %+v", raw, cfg.TitleAI)
+			continue
+		}
+		if !strings.Contains(err.Error(), "title_ai.url") {
+			t.Errorf("title_ai.url %q: error %q does not name title_ai.url", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"https://api.example.com/v1",
+		"http://localhost:11434/v1",
+		"http://127.0.0.1:11434/v1",
+		"http://127.0.0.2:11434/v1",
+		"http://[::1]:11434/v1",
+	} {
+		cfg, err := Load(writeConfig(t, `{"title_ai": {"url": "`+raw+`", "model": "m"}}`))
+		if err != nil {
+			t.Errorf("title_ai.url %q rejected: %v", raw, err)
+			continue
+		}
+		if cfg.TitleAI == nil || cfg.TitleAI.URL != raw || cfg.TitleAI.Model != "m" {
+			t.Errorf("title_ai.url %q: TitleAI = %+v", raw, cfg.TitleAI)
+		}
+	}
+}
+
+func TestTitleAIChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, param string
+	}{
+		{"no url", `{"title_ai": {"model": "m"}}`, "title_ai.url"},
+		{"no model", `{"title_ai": {"url": "https://h/v1"}}`, "title_ai.model"},
+		{"relative token file", `{"title_ai": {"url": "https://h/v1", "model": "m", "token_file": "t"}}`, "title_ai.token_file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.param) {
+				t.Errorf("err = %v, want one naming %s", err, tc.param)
+			}
+		})
+	}
+	// Without token_file the key stays absent and nothing is needed.
+	cfg, err := Load(writeConfig(t, `{"title_ai": {"url": "https://h/v1", "model": "m"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TitleAI == nil || cfg.TitleAI.TokenFile != "" {
+		t.Errorf("TitleAI = %+v, want no token file", cfg.TitleAI)
+	}
+	// A token file expands ~/ like the Paperless one.
+	cfg, err = Load(writeConfig(t, `{"title_ai": {"url": "https://h/v1", "model": "m", "token_file": "~/t"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(os.Getenv("HOME"), "t"); cfg.TitleAI.TokenFile != want {
+		t.Errorf("TokenFile = %q, want %q", cfg.TitleAI.TokenFile, want)
+	}
+	if _, err := Load(writeConfig(t, `{"title_ai": {"url": "https://h/v1", "model": "m", "x": 1}}`)); err == nil {
+		t.Error("Load accepted an unknown key inside title_ai")
+	}
+}

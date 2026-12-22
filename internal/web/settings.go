@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nemesis398/skra/internal/presets"
+	"github.com/nemesis398/skra/internal/scan"
 )
 
 // The Settings tab. Its preset part reads presets.json on every request, as
@@ -122,16 +123,7 @@ func factWords(key string, raw json.RawMessage) string {
 		case key == "size" && text == "Auto":
 			return "automatic"
 		case key == "turn":
-			switch text {
-			case "none":
-				return "as scanned"
-			case "a3-90":
-				return "A3 by 90°"
-			case "a3-180":
-				return "A3 by 180°"
-			case "a3-270":
-				return "A3 by 270°"
-			}
+			return turnLabel(text)
 		}
 		return words(key, text)
 	}
@@ -491,6 +483,11 @@ func fieldValue(fd presets.Field, v string) (json.RawMessage, string) {
 	}
 	if v = strings.TrimSpace(v); v == "" {
 		return json.RawMessage("null"), ""
+	}
+	if fd.Key == "split_name" {
+		if err := scan.CheckSplitName(v); err != nil {
+			return nil, err.Error()
+		}
 	}
 	return jsonText(v), ""
 }

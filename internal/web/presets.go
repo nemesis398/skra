@@ -21,6 +21,7 @@ import (
 	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/helper"
 	"github.com/nemesis398/skra/internal/presets"
+	"github.com/nemesis398/skra/internal/scan"
 )
 
 // The Scan tab's preset row. The file is read on every request, so a hand
@@ -345,11 +346,11 @@ func turnLabel(turn string) string {
 	case "none":
 		return "as scanned"
 	case "a3-90":
-		return "A3 by 90°"
+		return "A3 90°"
 	case "a3-180":
-		return "A3 by 180°"
+		return "A3 180°"
 	case "a3-270":
-		return "A3 by 270°"
+		return "A3 270°"
 	}
 	return turn
 }
@@ -554,6 +555,10 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			if set {
 				ans.Fields["title"] = field(rf, t)
 			}
+		case "split_name":
+			if set || rf.Own {
+				ans.Fields["split_name"] = field(rf, t)
+			}
 		default: // format, document_type, correspondent
 			ans.Fields[rf.Key] = field(rf, t)
 		}
@@ -724,6 +729,22 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 			out["format"] = jsonText(f.Get("format"))
 		default:
 			return bad(pickFormatText)
+		}
+	}
+	if f.Has("split_name") && !all || all && dest == "folder" {
+		v, ref := presetFormText(f, "split_name")
+		if ref != nil {
+			return nil, ref
+		}
+		if v == "" {
+			if !all {
+				out["split_name"] = json.RawMessage("null")
+			}
+		} else {
+			if err := scan.CheckSplitName(v); err != nil {
+				return nil, refuse(http.StatusBadRequest, err.Error())
+			}
+			out["split_name"] = jsonText(v)
 		}
 	}
 	for _, key := range []string{"document_type", "correspondent"} {

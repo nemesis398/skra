@@ -25,9 +25,12 @@ let lastScans = "";
 let scanFormAsked = 0;
 let scanLoad = Promise.resolve(); // the scanner list and its form, as last asked for
 let scanFormLoad = Promise.resolve(); // the form, as last asked for
+let scanListAsked = 0; // the latest scanner list load; an older answer is dropped
+let scanRetryTimer = null; // the one wake retry of the latest search
 let scanPathAsked = 0;
 let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
+let titleAsking = false; // the title model or rules are reading the page
 let lastScanFolder = ""; // the folder the save row held before another folder was opened
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
 let scanWaiting = null; // the scan whose send this tab last said was waiting for Paperless
@@ -36,27 +39,138 @@ const scanEmpty = $("scan-job")?.innerHTML ?? "";
 
 const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
 
-function loadScanners() {
-  return (scanLoad = loadScannersNow());
+function loadScanners(resetForm = false) {
+  clearTimeout(scanRetryTimer);
+  scanRetryTimer = null;
+  const mine = ++scanListAsked;
+  return (scanLoad = loadScannersNow(mine, resetForm));
 }
 
-async function loadScannersNow() {
+// loadScannersNow draws the cached list at once when the server has one, then
+// searches behind it. 204 says there was no earlier search, so the page asks
+// as it did before. resetForm reloads the form even when the picked scanner
+// stayed, for look again.
+async function loadScannersNow(mine, resetForm) {
   const slot = $("scan-scanners");
   if (!slot) return;
+  let cached = null;
   try {
-    const res = await fetch(slot.dataset.src, { cache: "no-store" });
-    const text = await res.text();
-    if (!res.ok) {
-      say(text.trim() || `skrá answered ${res.status}.`, true);
+    const res = await fetch(`${slot.dataset.src}?cached=1`, { cache: "no-store" });
+    if (mine !== scanListAsked) return;
+    if (res.status !== 204 && res.ok) cached = await res.text();
+  } catch (err) {
+    // The fresh search says so when skrá cannot be reached.
+  }
+  if (mine !== scanListAsked) return;
+  let fresh;
+  if (cached !== null) {
+    const applied = applyScanners(cached, resetForm);
+    resetForm = false;
+    fresh = fetchScanners(mine);
+    await applied;
+    if (mine !== scanListAsked) return;
+  } else {
+    fresh = fetchScanners(mine);
+  }
+  const got = await fresh;
+  if (!got) return;
+  await applyScanners(got.text, resetForm);
+  if (mine !== scanListAsked) return;
+  if (got.unanswered) scheduleWake(mine);
+}
+
+// fetchScanners asks for the scanners afresh and returns the fragment and
+// whether a scanner was seen but did not answer in time.
+async function fetchScanners(mine) {
+  const slot = $("scan-scanners");
+  let res;
+  try {
+    res = await fetch(slot.dataset.src, { cache: "no-store" });
+  } catch (err) {
+    if (mine === scanListAsked) say("Could not reach skrá. Is it still running?", true);
+    return null;
+  }
+  const text = await res.text();
+  if (mine !== scanListAsked) return null;
+  if (!res.ok) {
+    say(text.trim() || `skrá answered ${res.status}.`, true);
+    return null;
+  }
+  const t = document.createElement("template");
+  t.innerHTML = text;
+  return { text, unanswered: Boolean(t.content.querySelector("[data-unanswered]")) };
+}
+
+// applyScanners draws a scanner list fragment, keeping the scanner a person
+// picked when it is still there and the scanner the shown scan is tied to
+// even when it is gone. It loads the form only when the picked scanner
+// changed, unless resetForm asks for its defaults.
+async function applyScanners(text, resetForm = false) {
+  const slot = $("scan-scanners");
+  if (!slot) return;
+  const oldSel = $("scan-scanner");
+  const before = oldSel?.value ?? "";
+  const names = new Map([...(oldSel?.options ?? [])].map((o) => [o.value, o.textContent]));
+  const tied = shownJob()?.dataset.scanner ?? "";
+  if (tied && !names.has(tied)) names.set(tied, tied);
+  slot.innerHTML = text;
+  let sel = $("scan-scanner");
+  if (sel) {
+    if (before && [...sel.options].some((o) => o.value === before)) sel.value = before;
+    if (tied && ![...sel.options].some((o) => o.value === tied)) {
+      const opt = document.createElement("option");
+      opt.value = tied;
+      opt.textContent = names.get(tied) ?? tied;
+      sel.append(opt);
+    }
+    if (tied) sel.value = tied;
+  } else if (tied) {
+    sel = document.createElement("select");
+    sel.className = "f";
+    sel.id = "scan-scanner";
+    sel.name = "scanner";
+    const opt = document.createElement("option");
+    opt.value = tied;
+    opt.textContent = names.get(tied) ?? tied;
+    sel.append(opt);
+    slot.replaceChildren(sel);
+  }
+  const after = sel?.value ?? "";
+  tieScanForm(true);
+  if (after !== before || resetForm) await loadScanForm();
+}
+
+// scheduleWake says the scanner is waking and asks once more after three
+// seconds. It does not ask when the tab is hidden, and the retry never
+// schedules another, so a scanner that stays silent is asked once only.
+function scheduleWake(mine) {
+  clearTimeout(scanRetryTimer);
+  const slot = $("scan-scanners");
+  if (!slot) return;
+  const wait = document.createElement("span");
+  wait.className = "wait";
+  wait.textContent = "The scanner is waking up. Asking again.";
+  slot.replaceChildren(wait);
+  scanRetryTimer = setTimeout(() => {
+    scanRetryTimer = null;
+    if (mine !== scanListAsked) return;
+    if (document.hidden) {
+      const missed = document.createElement("span");
+      missed.className = "wait";
+      missed.textContent = "No scanner answered in time. Press look again.";
+      slot.replaceChildren(missed);
       return;
     }
-    slot.innerHTML = text;
-  } catch (err) {
-    say("Could not reach skrá. Is it still running?", true);
-    return;
-  }
-  tieScanForm(true);
-  await loadScanForm();
+    scanLoad = retryScanners(mine);
+  }, 3000);
+}
+
+async function retryScanners(mine) {
+  const slot = $("scan-scanners");
+  if (!slot) return;
+  const got = await fetchScanners(mine);
+  if (!got) return;
+  await applyScanners(got.text);
 }
 
 function loadScanForm() {
@@ -109,7 +223,7 @@ function showScanButtons() {
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
-  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="more"], #scan-job button[data-scan="upright"]')) b.disabled = scanHeld || scanBusy();
+  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="mark"], #scan-job button[data-scan="more"], #scan-job button[data-scan="upright"]')) b.disabled = scanHeld || scanBusy();
   tieScanForm();
   showSaveRow();
   drawViewer();
@@ -371,15 +485,47 @@ function showSaveRow() {
   if (!row) return;
   const job = shownJob();
   row.hidden = !job;
-  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || scanBusy() || (presetBusy && b.dataset.scan !== "discard");
+  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || scanBusy() || (presetBusy && b.dataset.scan !== "discard") || (b.dataset.scan === "suggest" && titleAsking);
   showSaveLabel();
-  const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out}` : "";
-  if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
+  showSplitRows();
+  showSplitNote();
+  const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out} ${job.dataset.docs}` : "";
+  if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) {
+    scanNote("", "", "save-note");
+    if ($("scan-one")) $("scan-one").checked = false; // it was said of the last scan
+  }
   if (key && key !== scanPathFor) {
     scanPathFor = key;
     showScanPath();
   }
   if (!key) scanPathFor = "";
+}
+
+// showSplitRows shows the split name and the switch to save as one file only
+// while the scan makes more than one document, and only for a folder.
+function showSplitRows() {
+  const job = shownJob();
+  const many = Boolean(job) && Number(job.dataset.docs ?? 0) > 1;
+  for (const id of ["scan-split-row", "scan-one-row"]) {
+    const el = $(id);
+    if (el) el.hidden = scanDest === "paperless" || !many;
+  }
+}
+
+// showSplitNote says what Paperless does with stickers, separator sheets and
+// marks a person set by hand.
+function showSplitNote() {
+  const box = $("scan-split-note");
+  if (!box) return;
+  const job = shownJob();
+  const paperless = scanDest === "paperless";
+  const split = paperless && job?.dataset.split === "true";
+  const marks = paperless && job?.dataset.marks === "true";
+  const a = $("scan-paperless-split");
+  const b = $("scan-paperless-marks");
+  if (a) a.hidden = !split;
+  if (b) b.hidden = !marks;
+  box.hidden = !split && !marks;
 }
 
 const saveFormat = () => document.querySelector('#scan-save [data-group="format"] button.on')?.dataset.pick ?? "pdf";
@@ -557,6 +703,8 @@ function pickDest(dest, byHand = true) {
   for (const row of document.querySelectorAll('#scan-save [data-dest="folder"]')) row.hidden = dest === "paperless";
   $("scan-paperless-slot").hidden = dest !== "paperless";
   showSaveLabel();
+  showSplitRows();
+  showSplitNote();
   if (dest === "paperless") {
     if (byHand) loadPaperless();
   } else showScanPath();
@@ -682,6 +830,9 @@ async function showScanPath() {
   const folder = saveFolder();
   if (folder === "") return; // no folder is picked, and the default is not the answer
   if (folder) q.set("path", folder);
+  const split = $("scan-split-name")?.value ?? "";
+  if (split.trim()) q.set("split_name", split);
+  if ($("scan-one")?.checked) q.set("one", "true");
   try {
     const res = await fetch(`/scan/${encodeURIComponent(job.dataset.session)}/name?${q}`, { cache: "no-store" });
     const text = await res.text();
@@ -695,6 +846,67 @@ async function showScanPath() {
     }
   } catch (err) {
     if (mine === scanPathAsked) scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  }
+}
+
+// setTitleNote puts the sentence beside the title saying where the suggestion
+// came from, or hides it when text is empty.
+function setTitleNote(text) {
+  const el = $("scan-title-note");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+// suggestTitle asks skrá for a title from the first page and fills the title
+// field, which stays editable. A title typed while skrá reads the page is not
+// replaced without asking.
+async function suggestTitle(b) {
+  const id = shownJob()?.dataset.session;
+  const field = $("scan-title");
+  if (!id || !field || titleAsking) return;
+  const label = b.textContent;
+  const before = field.value;
+  setTitleNote("");
+  titleAsking = true;
+  b.textContent = "suggesting…";
+  showSaveRow();
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/title`);
+    const text = await res.text();
+    if (!res.ok) {
+      scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+      return;
+    }
+    let ans;
+    try {
+      ans = JSON.parse(text);
+    } catch (err) {
+      scanNote("skrá gave an answer that is not a title. Try again.", "bad", "save-note");
+      return;
+    }
+    if (shownJob()?.dataset.session !== id) return; // another scan is shown by now
+    const suggestion = typeof ans.suggest === "string" ? ans.suggest : "";
+    const fallback = typeof ans.note === "string" ? ans.note : "";
+    if (suggestion) {
+      if (field.value === before) field.value = suggestion;
+      else if (field.value !== suggestion) {
+        const ok = await confirmBox(
+          "Replace the title?",
+          `You typed a title while skrá read the page. Replace it with "${suggestion}"?`,
+          "replace it", "keep mine", '#scan-save [data-scan="suggest"]');
+        if (ok) field.value = suggestion;
+      }
+      showScanPath();
+    }
+    if (fallback) setTitleNote(fallback);
+    else if (!suggestion) setTitleNote("Found no date, sender or subject on the first page.");
+  } catch (err) {
+    scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  } finally {
+    titleAsking = false;
+    if (b.isConnected) b.textContent = label;
+    showSaveRow();
   }
 }
 
@@ -718,6 +930,9 @@ async function saveScan(b) {
   } else {
     form.set("format", saveFormat());
     if (saveFolder()) form.set("path", saveFolder());
+    const split = $("scan-split-name")?.value ?? "";
+    if (split.trim()) form.set("split_name", split);
+    if ($("scan-one")?.checked) form.set("one", "true");
   }
   scanHeld = true;
   showScanButtons();
@@ -851,7 +1066,8 @@ async function uprightScan(b) {
 function editPage(b) {
   const id = shownJob()?.dataset.session;
   if (!id) return;
-  const url = `/scan/${encodeURIComponent(id)}/page/${encodeURIComponent(b.dataset.n)}/${b.dataset.scan}`;
+  const act = b.dataset.scan === "mark" ? "start" : b.dataset.scan;
+  const url = `/scan/${encodeURIComponent(id)}/page/${encodeURIComponent(b.dataset.n)}/${act}`;
   // The picture's file goes along, so a click on a page that moved since,
   // after a drop that the strip does not show yet, edits no other page.
   const img = viewerAt ? $("viewer-img") : b.closest(".pg")?.querySelector("img");
@@ -860,6 +1076,7 @@ function editPage(b) {
   if (b.dataset.scan === "rotate") fields.set("by", b.dataset.by);
   else if (b.dataset.scan === "mirror") fields.set("axis", b.dataset.axis);
   else if (b.dataset.scan === "skip") fields.set("skip", b.dataset.skip);
+  else if (b.dataset.scan === "mark") fields.set("start", b.dataset.start);
   send(url, fields, b);
 }
 

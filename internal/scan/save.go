@@ -43,7 +43,8 @@ var errNoPages = errors.New("scan: there is nothing to save, as the scan has no 
 // title is made safe for a file name: slashes and control characters become
 // spaces, runs of spaces become one, leading dots go, and it is cut to fit
 // maxStemRunes. Umlauts and emoji stay. An empty title gives "Scan 09-41",
-// with the time of now.
+// with the time of now. A title that begins with a date of its own gets no
+// second one, and one that ends in the extension does not get it twice.
 func FileName(title string, now time.Time, ext string) string {
 	return stemName(title, now, ext, "", "") + "." + ext
 }
@@ -52,10 +53,15 @@ func FileName(title string, now time.Time, ext string) string {
 // " (2)" or " (2) 3", and counts toward the length. widest is the longest tail
 // in a set of names, so every name in the set is cut at the same place.
 func stemName(title string, now time.Time, ext, tail, widest string) string {
+	return cutStem(dated(cleanTitle(title, now, ext), now), ext, tail, widest)
+}
+
+// cutStem cuts base to fit maxStemRunes and maxNameBytes with room for tail
+// and ext, and adds tail.
+func cutStem(base, ext, tail, widest string) string {
 	if len(widest) < len(tail) {
 		widest = tail
 	}
-	base := now.Format("2006-01-02") + " " + cleanTitle(title, now)
 	runes := maxStemRunes - utf8.RuneCountInString(widest)
 	bytes := maxNameBytes - len(ext) - 1 - len(widest)
 
@@ -71,11 +77,23 @@ func stemName(title string, now time.Time, ext, tail, widest string) string {
 	return strings.TrimRight(base[:end], " .") + tail
 }
 
-// cleanTitle makes a title fit for a file name, as FileName describes.
-func cleanTitle(title string, now time.Time) string {
+// dated puts the date of now in front of name, unless name begins with a date
+// of its own, as YYYY-MM-DD.
+func dated(name string, now time.Time) string {
+	day, _, _ := strings.Cut(name, " ")
+	if _, err := time.Parse(time.DateOnly, day); err == nil {
+		return name
+	}
+	return now.Format(time.DateOnly) + " " + name
+}
+
+// cleanName makes text fit for a file name: slashes, control characters and
+// spaces become one space, runs of spaces become one, leading dots and spaces
+// go, and the end loses spaces. An empty text gives an empty string.
+func cleanName(text string) string {
 	var b strings.Builder
 	gap := true // so a leading gap is dropped
-	for _, r := range strings.ToValidUTF8(title, " ") {
+	for _, r := range strings.ToValidUTF8(text, " ") {
 		if r == '/' || unicode.IsControl(r) || unicode.IsSpace(r) {
 			if !gap {
 				b.WriteByte(' ')
@@ -87,9 +105,35 @@ func cleanTitle(title string, now time.Time) string {
 		b.WriteRune(r)
 	}
 	t := strings.TrimLeft(b.String(), ". ")
-	t = strings.TrimRight(t, " ")
-	if t == "" {
-		return "Scan " + now.Format("15-04")
+	return strings.TrimRight(t, " ")
+}
+
+// cleanTitle makes a title fit for a file name, as FileName describes. One
+// ending that is the format's own is dropped, in any case. An empty title
+// becomes the time of now.
+func cleanTitle(title string, now time.Time, ext string) string {
+	if t := cleanName(dropTitleEnding(strings.TrimSpace(title), ext)); t != "" {
+		return t
+	}
+	return "Scan " + now.Format("15-04")
+}
+
+// dropTitleEnding removes one ending that equals the extension's own, in any
+// case. A JPEG title may end in .jpg or .jpeg.
+func dropTitleEnding(t, ext string) string {
+	var endings []string
+	switch strings.ToLower(ext) {
+	case "pdf":
+		endings = []string{".pdf"}
+	case "jpg", "jpeg":
+		endings = []string{".jpg", ".jpeg"}
+	case "png":
+		endings = []string{".png"}
+	}
+	for _, suffix := range endings {
+		if len(t) >= len(suffix) && strings.EqualFold(t[len(t)-len(suffix):], suffix) {
+			return t[:len(t)-len(suffix)]
+		}
 	}
 	return t
 }
@@ -108,45 +152,242 @@ func formatExt(format string) (ext string, perPage bool, err error) {
 	return "", false, fmt.Errorf("scan: %q is not a format to save in", format)
 }
 
-// fileNames are the paths of the n files of a save at its try-th attempt:
-// the first has no number, the others " (2)", " (3)" and so on. Pictures of
-// several pages are numbered " 1", " 2", all cut at the same place.
-func fileNames(folder, title, ext string, n int, perPage bool, now time.Time, try int) []string {
-	tail := ""
-	if try > 1 {
-		tail = " (" + strconv.Itoa(try) + ")"
-	}
-	var out []string
-	for i := range n {
-		t, widest := tail, tail
-		if perPage && n > 1 {
-			t = tail + " " + strconv.Itoa(i+1)
-			widest = tail + " " + strconv.Itoa(n)
+// NamePartError is the refusal of a name pattern with a part skrá does not
+// know.
+type NamePartError struct{ Part string }
+
+func (e NamePartError) Error() string {
+	return fmt.Sprintf("{%s} is not a part of a name. Use {title}, {date}, {n} or {asn}.", e.Part)
+}
+
+// splitPart is a piece of a split name pattern: a literal text when Name is
+// empty, or the part to put there.
+type splitPart struct{ Text, Name string }
+
+func splitParts(pattern string) ([]splitPart, error) {
+	var parts []splitPart
+	for len(pattern) > 0 {
+		i := strings.IndexByte(pattern, '{')
+		if i < 0 {
+			parts = append(parts, splitPart{Text: pattern})
+			break
 		}
-		out = append(out, filepath.Join(folder, stemName(title, now, ext, t, widest)+"."+ext))
+		if i > 0 {
+			parts = append(parts, splitPart{Text: pattern[:i]})
+		}
+		rest := pattern[i+1:]
+		j := strings.IndexByte(rest, '}')
+		if j < 0 {
+			parts = append(parts, splitPart{Text: pattern[i:]})
+			break
+		}
+		name := rest[:j]
+		switch name {
+		case "title", "date", "n", "asn":
+			parts = append(parts, splitPart{Name: name})
+		default:
+			return nil, NamePartError{Part: name}
+		}
+		pattern = rest[j+1:]
+	}
+	return parts, nil
+}
+
+// CheckSplitName reports whether pattern holds only the parts a split name
+// may use.
+func CheckSplitName(pattern string) error {
+	_, err := splitParts(pattern)
+	return err
+}
+
+// SplitNames returns the stem of the name of each document of docs, made from
+// pattern. An empty pattern is "{title} {n}". A pattern without {date} keeps
+// the date in front, as FileName does. {asn} is the archive serial number of
+// the document with five digits, or empty. Two documents that would have the
+// same name get the document number added.
+func SplitNames(pattern, title, ext string, docs [][]Page, now time.Time) ([]string, error) {
+	if strings.TrimSpace(pattern) == "" {
+		pattern = "{title} {n}"
+	}
+	parts, err := splitParts(pattern)
+	if err != nil {
+		return nil, err
+	}
+	hasDate := false
+	for _, part := range parts {
+		if part.Name == "date" {
+			hasDate = true
+		}
+	}
+	day := now.Format("2006-01-02")
+	clean := cleanTitle(title, now, ext)
+	bases := make([]string, len(docs))
+	for i, doc := range docs {
+		asn := ""
+		for _, p := range doc {
+			if p.ASN > 0 {
+				asn = fmt.Sprintf("%05d", p.ASN)
+				break
+			}
+		}
+		vals := map[string]string{"title": clean, "date": day, "n": strconv.Itoa(i + 1), "asn": asn}
+		var b strings.Builder
+		for _, part := range parts {
+			if part.Name == "" {
+				b.WriteString(part.Text)
+			} else {
+				b.WriteString(vals[part.Name])
+			}
+		}
+		bases[i] = cleanName(b.String())
+		if !hasDate {
+			bases[i] = cleanName(dated(bases[i], now))
+		}
+		if bases[i] == "" {
+			bases[i] = day
+		}
+	}
+	for range 100 {
+		counts := make(map[string]int, len(bases))
+		for _, b := range bases {
+			counts[b]++
+		}
+		changed := false
+		for i, b := range bases {
+			if counts[b] > 1 {
+				bases[i] = cleanName(b + " " + strconv.Itoa(i+1))
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return bases, nil
+}
+
+// saveFile is one file of a save: the base stem it is named from and the page
+// number tail after it, when it is one picture of several.
+type saveFile struct {
+	doc, page  int
+	base, tail string
+}
+
+// savePlan lists the files a save writes. A single document keeps the name
+// FileName gives it. Several documents use names, one stem per document, or
+// the default split pattern when names is nil. Pictures add their page number
+// after the name of their document.
+func savePlan(title, ext string, perPage bool, docs [][]Page, names []string, now time.Time) ([]saveFile, error) {
+	total := 0
+	for _, doc := range docs {
+		total += len(doc)
+	}
+	if total == 0 {
+		return nil, errNoPages
+	}
+	if len(docs) == 1 {
+		base := dated(cleanTitle(title, now, ext), now)
+		if !perPage {
+			return []saveFile{{doc: 0, base: base}}, nil
+		}
+		plan := make([]saveFile, len(docs[0]))
+		for j := range docs[0] {
+			tail := ""
+			if len(docs[0]) > 1 {
+				tail = " " + strconv.Itoa(j+1)
+			}
+			plan[j] = saveFile{doc: 0, page: j, base: base, tail: tail}
+		}
+		return plan, nil
+	}
+	if len(names) == 0 {
+		var err error
+		names, err = SplitNames("", title, ext, docs, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(names) != len(docs) {
+		return nil, fmt.Errorf("scan: %d names for %d documents", len(names), len(docs))
+	}
+	var plan []saveFile
+	for i, doc := range docs {
+		if !perPage {
+			if len(doc) > 0 {
+				plan = append(plan, saveFile{doc: i, base: names[i]})
+			}
+			continue
+		}
+		for j := range doc {
+			tail := ""
+			if len(doc) > 1 {
+				tail = " " + strconv.Itoa(j+1)
+			}
+			plan = append(plan, saveFile{doc: i, page: j, base: names[i], tail: tail})
+		}
+	}
+	if len(plan) == 0 {
+		return nil, errNoPages
+	}
+	return plan, nil
+}
+
+// fileNames are the paths of the files of a save at its try-th attempt: the
+// first has no number, the others " (2)", " (3)" and so on. Names that would
+// be equal, because a long title is cut before what told them apart, get the
+// number of their document behind the cut.
+func fileNames(folder string, plan []saveFile, ext string, try int) []string {
+	out := cutNames(folder, plan, ext, try, false)
+	seen := make(map[string]bool, len(out))
+	for _, p := range out {
+		if seen[p] {
+			return cutNames(folder, plan, ext, try, true)
+		}
+		seen[p] = true
 	}
 	return out
 }
 
-// Names returns the paths Save would write now for a scan of pages pages:
+// cutNames are the paths of the files of plan, all cut at the same place, with
+// the number of the document behind the cut when numbered is set.
+func cutNames(folder string, plan []saveFile, ext string, try int, numbered bool) []string {
+	tails := make([]string, len(plan))
+	widest := ""
+	for i, f := range plan {
+		if try > 1 {
+			tails[i] = " (" + strconv.Itoa(try) + ")"
+		}
+		if numbered {
+			tails[i] += " " + strconv.Itoa(f.doc+1)
+		}
+		tails[i] += f.tail
+		if len(tails[i]) > len(widest) {
+			widest = tails[i]
+		}
+	}
+	out := make([]string, len(plan))
+	for i, f := range plan {
+		out[i] = filepath.Join(folder, cutStem(f.base, ext, tails[i], widest)+"."+ext)
+	}
+	return out
+}
+
+// Names returns the paths Save would write now for the documents docs:
 // the first set of names of which none is taken, as Save picks it. Another
 // program can take a name between the two calls; Save then moves on to the
 // next free set.
-func Names(folder, title, format string, pages int, now time.Time) ([]string, error) {
+func Names(folder, title, format string, docs [][]Page, names []string, now time.Time) ([]string, error) {
 	ext, perPage, err := formatExt(format)
 	if err != nil {
 		return nil, err
 	}
-	if pages < 1 {
-		return nil, errNoPages
-	}
-	n := 1
-	if perPage {
-		n = pages
+	plan, err := savePlan(title, ext, perPage, docs, names, now)
+	if err != nil {
+		return nil, err
 	}
 	folder = filepath.Clean(folder)
 	for try := 1; try <= maxClaimTries; try++ {
-		want := fileNames(folder, title, ext, n, perPage, now, try)
+		want := fileNames(folder, plan, ext, try)
 		free := true
 		for _, p := range want {
 			if _, err := os.Lstat(p); err == nil {
@@ -161,9 +402,11 @@ func Names(folder, title, format string, pages int, now time.Time) ([]string, er
 	return nil, errors.New("scan: could not find a free name for the scan")
 }
 
-// Save writes the pages of sess into folder and returns the paths it wrote.
-// format is "pdf", for one file, or "jpeg" or "png", for one file a page,
-// named "… 1.jpg", "… 2.jpg" when there are several pages.
+// Save writes the documents docs of sess into folder and returns the paths it
+// wrote. format is "pdf", for one file a document, or "jpeg" or "png", for
+// one file a page, named with the document's name and the page number after
+// it when it has several pages. names gives the stem of each document when
+// there is more than one; nil uses the default split pattern.
 //
 // Each file is written whole to a hidden temp file in the folder, then linked
 // to its name. A link fails if the name exists, so a file is never
@@ -174,7 +417,7 @@ func Names(folder, title, format string, pages int, now time.Time) ([]string, er
 // included, and the folder is as it was.
 //
 // Save only reads the session, and does not discard it.
-func Save(sess *Session, folder, title, format string, now time.Time) (paths []string, err error) {
+func Save(sess *Session, folder, title, format string, docs [][]Page, names []string, now time.Time) (paths []string, err error) {
 	ext, perPage, err := formatExt(format)
 	if err != nil {
 		return nil, err
@@ -182,9 +425,9 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 	if folder == "" {
 		return nil, errors.New("scan: there is no folder to save in")
 	}
-	pages := sess.OutPages()
-	if len(pages) == 0 {
-		return nil, errNoPages
+	plan, err := savePlan(title, ext, perPage, docs, names, now)
+	if err != nil {
+		return nil, err
 	}
 
 	folder = filepath.Clean(folder)
@@ -209,16 +452,12 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 		return nil, err
 	}
 
-	n := 1
-	if perPage {
-		n = len(pages)
-	}
-	for i := range n {
+	for _, f := range plan {
 		tmp, err := writeTemp(folder, func(w io.Writer) error {
 			if !perPage {
-				return writePDF(sess, pages, w)
+				return writePDF(sess, docs[f.doc], w)
 			}
-			return writeImage(w, sess, pages[i], format)
+			return writeImage(w, sess, docs[f.doc][f.page], format)
 		})
 		if tmp != "" {
 			temps = append(temps, tmp)
@@ -232,7 +471,7 @@ func Save(sess *Session, folder, title, format string, now time.Time) (paths []s
 		if try > maxClaimTries {
 			return nil, errors.New("scan: could not find a free name for the scan")
 		}
-		got, err := linkAll(temps, fileNames(folder, title, ext, n, perPage, now, try))
+		got, err := linkAll(temps, fileNames(folder, plan, ext, try))
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
@@ -401,7 +640,7 @@ func encodePage(w io.Writer, f io.Reader, p Page, format string) error {
 		return fmt.Errorf("scan: %s: %w", p.File, err)
 	}
 	if p.Rotate != 0 {
-		img = turn(img, p.Rotate)
+		img = Turn(img, p.Rotate)
 		// The page as decoded is garbage now. Collect it before encoding:
 		// the png encoder makes garbage as it goes, which the collector
 		// lets grow to the size of what was live when it last ran.
@@ -494,11 +733,11 @@ func ratioOf(fx, fy int) (image.YCbCrSubsampleRatio, bool) {
 	return 0, false
 }
 
-// turn returns img turned clockwise by deg, 0, 90, 180 or 270, in its own
+// Turn returns img turned clockwise by deg, 0, 90, 180 or 270, in its own
 // color model: a gray page stays an *image.Gray and a YCbCr page an
 // *image.YCbCr, never four bytes a pixel. Anything else, which the JPEG
 // decoder gives only for RGB and CMYK files, is turned as RGBA.
-func turn(img image.Image, deg int) image.Image {
+func Turn(img image.Image, deg int) image.Image {
 	if deg == 0 {
 		return img
 	}
