@@ -18,22 +18,25 @@ import (
 type Tag byte
 
 const (
-	TagInteger  Tag = 0x21
-	TagBoolean  Tag = 0x22
-	TagEnum     Tag = 0x23
-	TagText     Tag = 0x41
-	TagName     Tag = 0x42
-	TagKeyword  Tag = 0x44
-	TagURI      Tag = 0x45
-	TagCharset  Tag = 0x47
-	TagLanguage Tag = 0x48
-	TagMime     Tag = 0x49
+	TagInteger     Tag = 0x21
+	TagBoolean     Tag = 0x22
+	TagEnum        Tag = 0x23
+	TagOctetString Tag = 0x30
+	TagRange       Tag = 0x33
+	TagText        Tag = 0x41
+	TagName        Tag = 0x42
+	TagKeyword     Tag = 0x44
+	TagURI         Tag = 0x45
+	TagCharset     Tag = 0x47
+	TagLanguage    Tag = 0x48
+	TagMime        Tag = 0x49
 )
 
 // The collection delimiters. The decoder skips a collection whole.
 const (
 	tagBegCollection Tag = 0x34
 	tagEndCollection Tag = 0x37
+	tagMemberName    Tag = 0x4a
 )
 
 // Group is a delimiter tag that opens an attribute group.
@@ -46,10 +49,11 @@ const (
 	GroupPrinter   Group = 0x04
 )
 
-// Attr is one attribute. Values hold int32, bool or string; a value the
-// decoder does not interpret (octetString, dateTime, resolution,
-// rangeOfInteger, textWithLanguage, nameWithLanguage, a value of the wrong
-// length, an out-of-band marker) is nil and keeps its place in the list.
+// Attr is one attribute. Values hold int32, bool, string or Range; an
+// octetString decodes to its bytes as a string. A value the decoder does not
+// interpret (dateTime, resolution, textWithLanguage, nameWithLanguage, a value
+// of the wrong length, an out-of-band marker) is nil and keeps its place in
+// the list.
 type Attr struct {
 	Tag    Tag
 	Name   string
@@ -83,8 +87,29 @@ func Mime(name string, v ...string) Attr    { return strs(TagMime, name, v) }
 func Int(name string, v ...int) Attr  { return ints(TagInteger, name, v) }
 func Enum(name string, v ...int) Attr { return ints(TagEnum, name, v) }
 
+// Range is a rangeOfInteger value: two int32, lower then upper, both
+// inclusive.
+type Range struct {
+	Lower, Upper int
+}
+
+// RangeOfInteger builds a rangeOfInteger attribute with one or more ranges.
+func RangeOfInteger(name string, v ...Range) Attr {
+	a := Attr{Tag: TagRange, Name: name}
+	for _, r := range v {
+		a.Values = append(a.Values, r)
+	}
+	return a
+}
+
 func Bool(name string, v bool) Attr {
 	return Attr{Tag: TagBoolean, Name: name, Values: []any{v}}
+}
+
+// Collection is an attribute whose value is made of others, such as media-col.
+// It can be sent; an answer's collections are skipped.
+func Collection(name string, members ...Attr) Attr {
+	return Attr{Tag: tagBegCollection, Name: name, Values: []any{members}}
 }
 
 // AttrGroup is the attributes under one group delimiter.
@@ -244,18 +269,34 @@ func (r *Request) Encode() []byte {
 		}
 		b = append(b, byte(g.tag))
 		for _, a := range g.attrs {
-			for i, v := range a.Values {
-				name := a.Name
-				if i > 0 {
-					name = "" // an additional value carries no name
-				}
-				b = append(b, byte(a.Tag))
-				b = appendField(b, []byte(name))
-				b = appendField(b, valueBytes(v))
-			}
+			b = appendAttr(b, a, a.Name)
 		}
 	}
 	return append(b, byte(GroupEnd))
+}
+
+// appendAttr writes an attribute under name. A member of a collection has its name
+// in a field of its own before it, and none here.
+func appendAttr(b []byte, a Attr, name string) []byte {
+	for _, v := range a.Values {
+		b = append(b, byte(a.Tag))
+		b = appendField(b, []byte(name))
+		name = "" // an additional value carries no name
+		members, ok := v.([]Attr)
+		if !ok {
+			b = appendField(b, valueBytes(v))
+			continue
+		}
+		b = appendField(b, nil)
+		for _, m := range members {
+			b = append(b, byte(tagMemberName))
+			b = appendField(b, nil)
+			b = appendField(b, []byte(m.Name))
+			b = appendAttr(b, m, "")
+		}
+		b = append(b, byte(tagEndCollection), 0, 0, 0, 0)
+	}
+	return b
 }
 
 func appendField(b, f []byte) []byte {
@@ -278,6 +319,9 @@ func valueBytes(v any) []byte {
 		return binary.BigEndian.AppendUint32(nil, uint32(v))
 	case int:
 		return binary.BigEndian.AppendUint32(nil, uint32(int32(v)))
+	case Range:
+		b := binary.BigEndian.AppendUint32(nil, uint32(int32(v.Lower)))
+		return binary.BigEndian.AppendUint32(b, uint32(int32(v.Upper)))
 	case bool:
 		if v {
 			return []byte{1}
@@ -338,11 +382,12 @@ func (r *Response) Err() error {
 
 var errTruncated = errors.New("ipp: message truncated")
 
-// Decode parses an IPP message. Collections are skipped whole; octetString,
-// dateTime, resolution, rangeOfInteger, textWithLanguage and nameWithLanguage
-// values decode to nil, and so does an out-of-band value. Tag 0x00 is reserved
-// and an error. Bytes after the end-of-attributes tag (document data) are
-// ignored. It returns an error, never panics, on malformed input.
+// Decode parses an IPP message. Collections are skipped whole; an octetString
+// decodes to a string. dateTime, resolution, textWithLanguage and
+// nameWithLanguage values decode to nil, and so does an out-of-band value. Tag
+// 0x00 is reserved and an error. Bytes after the end-of-attributes tag
+// (document data) are ignored. It returns an error, never panics, on
+// malformed input.
 func Decode(b []byte) (*Response, error) {
 	if len(b) < 8 {
 		return nil, errTruncated
@@ -427,14 +472,21 @@ func Decode(b []byte) (*Response, error) {
 		switch {
 		case (t == TagInteger || t == TagEnum) && vl == 4:
 			v = int32(binary.BigEndian.Uint32(val))
+		case t == TagRange && vl == 8:
+			v = Range{
+				Lower: int(int32(binary.BigEndian.Uint32(val[0:4]))),
+				Upper: int(int32(binary.BigEndian.Uint32(val[4:8]))),
+			}
 		case t == TagBoolean && vl == 1:
 			v = val[0] == 1
 		case t == TagInteger || t == TagEnum || t == TagBoolean:
 			v = nil // wrong length
+		case t == TagOctetString:
+			v = string(val)
 		case t < 0x40:
-			// out-of-band (0x10-0x1f), octetString 0x30, dateTime 0x31,
-			// resolution 0x32, rangeOfInteger 0x33, textWithLanguage 0x35,
-			// nameWithLanguage 0x36
+			// out-of-band (0x10-0x1f), dateTime 0x31, resolution 0x32,
+			// textWithLanguage 0x35, nameWithLanguage 0x36, and a
+			// rangeOfInteger of the wrong length
 			v = nil
 		default:
 			v = string(val)

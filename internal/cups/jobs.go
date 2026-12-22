@@ -16,12 +16,20 @@ import (
 )
 
 // JobOptions are the print options skra offers. A zero field is not sent, so
-// the queue's own default applies. Hold asks CUPS to keep the job held until
-// somebody releases it.
+// the queue's own default applies. Tray, Type and PageSize are PPD option
+// values sent under the option keywords CUPS reads as lp -o does; PageSize
+// replaces Media, so no media keyword is sent with it. Ranges are inclusive
+// page ranges, NumberUp is the pages per sheet, and Scaling is the IPP
+// print-scaling keyword. Hold asks CUPS to keep the job held until somebody
+// releases it.
 type JobOptions struct {
-	Sides, Color, Media string
-	Copies, Quality     int
-	Hold                bool
+	Sides, Color, Media  string
+	Tray, Type, PageSize string
+	Ranges               [][2]int
+	Copies, Quality      int
+	NumberUp             int
+	Scaling              string
+	Hold                 bool
 }
 
 // testPageFormat and testPageBanner are CUPS's own test page: a banner file
@@ -85,7 +93,7 @@ func (c *Client) Print(ctx context.Context, printer, name, format string, o JobO
 	}
 	req := ipp.NewRequest(ipp.OpPrintJob).Op(
 		ipp.URI("printer-uri", PrinterURI(printer)),
-		ipp.Name("job-name", clipName(name)),
+		ipp.Name("job-name", ClipName(name)),
 		ipp.Mime("document-format", format))
 	if o.Copies != 0 {
 		req.Job(ipp.Int("copies", o.Copies))
@@ -96,8 +104,37 @@ func (c *Client) Print(ctx context.Context, printer, name, format string, o JobO
 	if o.Color != "" {
 		req.Job(ipp.Keyword("print-color-mode", o.Color))
 	}
-	if o.Media != "" {
+	if o.Media != "" && o.PageSize == "" {
 		req.Job(ipp.Keyword("media", o.Media))
+	}
+	if o.Tray != "" {
+		req.Job(ipp.Name("InputSlot", o.Tray))
+	}
+	if o.Type != "" {
+		req.Job(ipp.Name("MediaType", o.Type))
+	}
+	if o.PageSize != "" {
+		req.Job(ipp.Name("PageSize", o.PageSize))
+	}
+	if len(o.Ranges) > 0 {
+		rs := make([]ipp.Range, len(o.Ranges))
+		for i, r := range o.Ranges {
+			rs[i] = ipp.Range{Lower: r[0], Upper: r[1]}
+		}
+		// With several pages on a sheet, page-ranges counts the finished sides:
+		// "1-3" of four per sheet would print twelve pages. input-page-ranges
+		// counts the pages of the document.
+		name := "page-ranges"
+		if o.NumberUp > 1 {
+			name = "input-page-ranges"
+		}
+		req.Job(ipp.RangeOfInteger(name, rs...))
+	}
+	if o.NumberUp != 0 {
+		req.Job(ipp.Int("number-up", o.NumberUp))
+	}
+	if o.Scaling != "" {
+		req.Job(ipp.Keyword("print-scaling", o.Scaling))
 	}
 	if o.Quality != 0 {
 		req.Job(ipp.Enum("print-quality", o.Quality))
@@ -122,9 +159,9 @@ func (c *Client) PrintTestPage(ctx context.Context, printer string, hold bool) (
 	return c.Print(ctx, printer, "Test Page", testPageFormat, JobOptions{Hold: hold}, strings.NewReader(testPageBanner))
 }
 
-// clipName makes name valid UTF-8, with U+FFFD for each run of bytes that is
+// ClipName makes name valid UTF-8, with U+FFFD for each run of bytes that is
 // not, and cuts it to what an IPP name value can hold, on a rune boundary.
-func clipName(name string) string {
+func ClipName(name string) string {
 	name = strings.ToValidUTF8(name, "\uFFFD")
 	if len(name) <= maxJobName {
 		return name

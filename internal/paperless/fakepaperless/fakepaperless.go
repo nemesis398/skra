@@ -16,6 +16,7 @@ package fakepaperless
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -62,6 +63,7 @@ type Doc struct {
 	FileName      string // the upload's file name, Paperless's original_file_name
 	Size          int64  // bytes of the file
 	Pages         int    // the pages of the PDF, or of the part of a split upload; 0 is answered as null
+	ASN           int    // archive serial number; 0 is answered as null
 	Task          string // the task id the upload was answered with
 	Filed         bool   // whether a search finds it yet
 }
@@ -211,6 +213,27 @@ func (f *Fake) AddCorrespondent(name string) int {
 	return f.nextID
 }
 
+// AddDocument adds a filed document with title and archive serial number
+// and returns its id.
+func (f *Fake) AddDocument(title string, asn int) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	f.docs = append(f.docs, doc{Doc: Doc{ID: f.nextID, Title: title, Pages: 1, ASN: asn}, now: true})
+	return f.nextID
+}
+
+// SetDocumentASN gives document id the archive serial number asn.
+func (f *Fake) SetDocumentASN(id, asn int) {
+	f.set(func() {
+		for i := range f.docs {
+			if f.docs[i].ID == id {
+				f.docs[i].ASN = asn
+			}
+		}
+	})
+}
+
 // FileAfter makes a posted document findable only d after it arrived.
 func (f *Fake) FileAfter(d time.Duration) { f.set(func() { f.fileAfter = d }) }
 
@@ -303,7 +326,7 @@ func answerRaw(w http.ResponseWriter, status int, body string) {
 
 func (f *Fake) uiSettings(w http.ResponseWriter, r *http.Request) {
 	answer(w, http.StatusOK, map[string]any{
-		"user":     map[string]any{"id": 3, "username": "mboehme", "is_staff": false, "is_superuser": false},
+		"user":     map[string]any{"id": 3, "username": "alex", "is_staff": false, "is_superuser": false},
 		"settings": map[string]any{},
 	})
 }
@@ -557,21 +580,59 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(r.URL.Query().Get("page_size")); err == nil && n > 0 {
 		size = n
 	}
-	// Like Paperless, the answer holds only the fields the query names, and
-	// the newest document comes first.
+	// Like Paperless, the answer holds only the fields the query names.
 	var only []string
 	if fields := r.URL.Query().Get("fields"); fields != "" {
 		only = strings.Split(fields, ",")
 	}
+	wantASN := r.URL.Query().Get("archive_serial_number")
+	asn := 0
+	if wantASN != "" {
+		var err error
+		if asn, err = strconv.Atoi(wantASN); err != nil {
+			asn = -1
+		}
+	}
+	var gte, lte *int
+	if v := r.URL.Query().Get("archive_serial_number__gte"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			n = -1
+		}
+		gte = &n
+	}
+	if v := r.URL.Query().Get("archive_serial_number__lte"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			n = -1
+		}
+		lte = &n
+	}
 	f.mu.Lock()
-	var found []map[string]any
+	type foundDoc struct {
+		doc doc
+		row map[string]any
+	}
+	var found []foundDoc
 	for _, d := range f.docs {
+		if wantASN != "" && d.ASN != asn {
+			continue
+		}
+		if gte != nil && d.ASN < *gte {
+			continue
+		}
+		if lte != nil && (d.ASN <= 0 || d.ASN > *lte) {
+			continue
+		}
 		if f.filed(d) && (want == "" || strings.EqualFold(d.FileName, want)) {
-			var count any // a document whose pages are not counted has null
+			var count, serial any // a document whose pages are not counted has null
 			if d.Pages > 0 {
 				count = d.Pages
 			}
-			all := map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName, "page_count": count}
+			if d.ASN > 0 {
+				serial = d.ASN
+			}
+			all := map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName, "page_count": count, "archive_serial_number": serial}
 			if only != nil {
 				for k := range all {
 					if !slices.Contains(only, k) {
@@ -579,12 +640,27 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			found = append(found, all)
+			found = append(found, foundDoc{d, all})
 		}
 	}
 	f.mu.Unlock()
-	slices.Reverse(found) // the documents are kept oldest first
-	page(w, r, found, size)
+	switch r.URL.Query().Get("ordering") {
+	case "-archive_serial_number":
+		slices.SortStableFunc(found, func(a, b foundDoc) int {
+			return cmp.Compare(b.doc.ASN, a.doc.ASN)
+		})
+	case "archive_serial_number":
+		slices.SortStableFunc(found, func(a, b foundDoc) int {
+			return cmp.Compare(a.doc.ASN, b.doc.ASN)
+		})
+	default:
+		slices.Reverse(found) // the documents are kept oldest first, newest first as Paperless answers
+	}
+	rows := make([]map[string]any, len(found))
+	for i, fd := range found {
+		rows[i] = fd.row
+	}
+	page(w, r, rows, size)
 }
 
 // pipeListener is a net.Listener whose connections are net.Pipe pairs, so

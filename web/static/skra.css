@@ -80,10 +80,12 @@ main { flex:1; }
 /* a form: a label, its field, a word about it */
 .frow { display:grid; grid-template-columns:22ch minmax(0, 56ch) 1fr; gap:14px; align-items:center; min-height:2.3rem; padding:2px 8px; }
 .frow .k { color:var(--sub0); }
+#sizes .k { overflow-wrap:anywhere; }
 .frow .hint, .frow .src { color:var(--o1); font-size:.9rem; }
 .frow .hint .src:not(:empty) { margin-left:10px; }
 .frow .hint:not(:has(> :not(.src, .note, [hidden], :empty))) .src { margin-left:0; }
 .frow .hint .note { color:var(--sub0); margin-left:10px; }
+.frow .hint .note.need { color:var(--peach); }
 .frow .btns > .src:empty { display:none; }
 .frow .scanmsg { padding:0; }
 
@@ -100,14 +102,57 @@ main { flex:1; }
 #choose .t { display:block; font-size:1.4rem; margin-top:4px; font-weight:700; }
 #choose .d { display:block; color:var(--sub0); font-size:.9rem; margin-top:4px; }
 .opts { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
+.opts details { flex-basis:100%; }
+.opts details summary { cursor:pointer; color:var(--sub0); }
+.opts details .row { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; justify-content:flex-start; margin-top:8px; }
+.opts .chk { color:var(--sub0); }
 #drop .opts { padding:2px 14px 14px; }
 #drop .presetrow { padding-bottom:8px; }
 .presetrow .k { color:var(--sub0); }
 .presetrow .src { color:var(--o1); font-size:.9rem; }
 .presetrow .wait { padding:0; }
 #drop #preset-notes { padding:0 14px 8px; }
+#drop .atonce { display:block; padding:0 14px 8px; color:var(--sub0); }
+#drop .preview-row { display:block; }
+#drop.has-held .preview-row { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:0 14px; align-items:start; }
+#held { padding:0 0 12px 14px; min-width:0; }
+#held .held-head { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; margin-bottom:8px; }
+#held-name { overflow-wrap:anywhere; }
+#held-note { font-size:.9rem; padding:0; }
+#held-pages { max-height:50vh; overflow:auto; display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; }
+/* a sheet of paper with the pages that go on it */
+.held-sheet { display:grid; gap:2px; width:8rem; padding:2px; background:var(--s1); }
+.held-sheet.n2 { width:14rem; grid-template-columns:repeat(2, minmax(0, 1fr)); }
+.held-sheet.n4 { width:10rem; grid-template-columns:repeat(2, minmax(0, 1fr)); }
+.held-sheet.n6 { width:14rem; grid-template-columns:repeat(3, minmax(0, 1fr)); }
+.held-sheet.n9 { width:12rem; grid-template-columns:repeat(3, minmax(0, 1fr)); }
+.held-sheet.n16 { width:14rem; grid-template-columns:repeat(4, minmax(0, 1fr)); }
+.held-page { background:var(--s0); min-height:36px; min-width:0; }
+.held-page img { display:block; width:100%; height:auto; }
+.held-page.held-text { padding:8px; color:var(--sub0); font-size:.9rem; overflow-wrap:anywhere; }
+.held-page.pale { opacity:.35; }
+#held-pages > .held-page { width:8rem; }
+.held-more { color:var(--o1); font-size:.9rem; padding:4px 2px; }
+#held .row.held-actions { justify-content:flex-start; align-items:center; margin-top:10px; padding:0; }
+/* a card as it lies in the tray, its page turned upright */
+#card-do { margin:6px 0 10px; max-width:60ch; }
+#card-msg { padding:0 0 10px; }
+#card-pics { display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+.card-lie { --long:15rem; --wide:calc(var(--long) * 99 / 210); }
+.card-lie { display:grid; justify-items:center; gap:4px; color:var(--sub0); font-size:.9rem; }
+#drop.has-card .preview-row { display:block; }
+#drop.has-card #opts { display:none; }
+.card-sheet { position:relative; width:var(--wide); height:var(--long); background:#fff; overflow:hidden; }
+.card-sheet img { position:absolute; left:calc((var(--wide) - var(--long)) / 2); top:calc((var(--long) - var(--wide)) / 2); width:var(--long); height:var(--wide); }
+.card-sheet img.left { transform:rotate(90deg); }
+.card-sheet img.right { transform:rotate(-90deg); }
+.card-sheet img.half-left { clip-path:inset(0 50% 0 0); }
+.card-sheet img.half-right { clip-path:inset(0 0 0 50%); }
+.card-sheet img.pale { opacity:.3; }
+.card-turn { color:var(--sub0); }
 .opts label.num { color:var(--sub0); }
 .opts label.num input { width:calc(3ch + 18px); text-align:right; appearance:textfield; }
+.opts label.num input[data-field="pages"] { width:calc(9ch + 18px); text-align:left; }
 .pr .top { display:flex; justify-content:space-between; align-items:baseline; gap:14px; margin-top:2px; }
 .pr .pn { font-size:1.2rem; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pr .st { flex:none; text-align:right; white-space:nowrap; }
@@ -160,6 +205,12 @@ td.ja .btn + .btn { margin-left:6px; }
 .dialog .frow .hint { display:none; }
 .dialog .chk { color:var(--sub0); }
 .dialog .btn { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+.folderpick .crumbs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; color:var(--o1); }
+.folderpick .crumbs a { color:var(--accent); }
+.folderpick .frow { grid-template-columns:auto minmax(0, 1fr) auto; }
+.folderpick .dirs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; max-height:12rem; overflow:auto; }
+/* The folder shown has a cancel of its own beside "use this folder". */
+#folder-view:has([data-folder-use]) ~ .row { display:none; }
 [type=checkbox] { appearance:none; width:14px; height:14px; border:1px solid var(--s2); background:var(--base); vertical-align:-2px; margin-right:6px; cursor:pointer; }
 [type=checkbox]:checked { background:var(--accent); border-color:var(--accent); }
 
@@ -181,7 +232,13 @@ td.ja .btn + .btn { margin-left:6px; }
 /* while a scan has pages, the thing to do is to save it, not to scan more */
 body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0); color:var(--text); font-weight:400; }
 .strip { display:flex; flex-wrap:wrap; gap:14px; align-items:flex-start; }
-.strip .pg, .strip .more { width:9.6rem; }
+.strip .pg, .strip .after { width:9.6rem; }
+.strip .pg.dragging { opacity:.4; }
+.strip .pg.drop-before { box-shadow:-7px 0 0 var(--accent); }
+.strip .pg.drop-after { box-shadow:7px 0 0 var(--accent); }
+/* a line in the gap before the page a document starts with */
+.strip .pg[data-starts="true"] { position:relative; }
+.strip .pg[data-starts="true"]::before { content:""; position:absolute; inset:0 auto 0 -9px; width:4px; background:var(--accent); }
 .strip .th { display:block; width:100%; aspect-ratio:210 / 297; background:var(--base); outline:1px solid var(--s1); overflow:hidden; }
 .strip .th:hover, .strip .th:focus-visible { outline-color:var(--accent); }
 .strip .th img { display:block; width:100%; height:100%; object-fit:contain; }
@@ -193,10 +250,18 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .strip .pgbar button { color:var(--o1); padding:2px 8px; }
 .strip .pgbar button:hover { background:var(--s0); color:var(--text); }
 .strip .pgbar button:disabled { color:var(--o0); cursor:default; background:none; }
-.strip .more { aspect-ratio:210 / 297; background:var(--s0); color:var(--sub0); }
+.strip .pg[data-left-out="true"] .th img { opacity:.35; }
+.strip .pgskip { color:var(--o0); font-size:.85rem; text-align:center; padding:2px 0; }
+.strip .pgact { display:flex; flex-wrap:wrap; gap:2px; justify-content:center; padding:0 0 4px; }
+.strip .pgact .btn.on { background:var(--s1); color:var(--text); font-weight:700; }
+.strip .pg .pgasn, .strip .pg .pgsize { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
+.scanmsg a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
+.scanmsg a:hover { text-decoration-color:var(--accent); }
+.strip .after { aspect-ratio:210 / 297; display:flex; flex-direction:column; gap:6px; }
+.strip .more { flex:1; padding:0 8px; white-space:normal; background:var(--s0); color:var(--sub0); }
 .strip .more:hover { background:var(--s1); color:var(--text); }
 .strip .more:disabled { color:var(--o0); background:var(--base); cursor:default; }
-/* a page as large as the window. skra.js sets the sizes: .vpage is the page as it lies, .vpage img the picture before
+/* a page as large as the window. viewer.js sets the sizes: .vpage is the page as it lies, .vpage img the picture before
    its turn, around one center */
 .viewer { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--base); z-index:2; }
 .viewer:focus { outline:none; }
@@ -206,10 +271,36 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .varea { flex:1; min-height:0; overflow:auto; display:flex; padding:14px; }
 .vpage { position:relative; flex:none; margin:auto; cursor:zoom-in; }
 .vpage.big { cursor:zoom-out; }
+.th img, .vpage img { image-orientation:none; } /* the server reads the picture without its orientation tag */
 .vpage img { position:absolute; left:50%; top:50%; transform:translate(-50%, -50%); }
 .vpage img.turn90 { transform:translate(-50%, -50%) rotate(90deg); }
 .vpage img.turn180 { transform:translate(-50%, -50%) rotate(180deg); }
 .vpage img.turn270 { transform:translate(-50%, -50%) rotate(270deg); }
+.vpage.loading img { opacity:.35; }
+.vtools { display:flex; align-items:center; gap:8px; padding:6px 16px; background:var(--base); border-bottom:1px solid var(--s0); flex-wrap:wrap; }
+.vtools .spacer { flex:1; }
+.vtools .btn.on { background:var(--s1); color:var(--text); font-weight:700; }
+.vtools .scanmsg { padding:0; }
+.vangle { display:flex; align-items:center; gap:4px; }
+#viewer-angle { width:7ch; min-height:1.8rem; text-align:right; padding:2px 6px; }
+#viewer-wait { position:absolute; left:50%; top:50%; transform:translate(-50%, -50%); z-index:3; background:var(--mantle); padding:8px 14px; color:var(--sub0); }
+.voverlay { position:absolute; inset:0; z-index:2; touch-action:none; }
+.crop-frame { position:absolute; border:2px solid var(--accent); cursor:move; touch-action:none; }
+.crop-handle { position:absolute; width:26px; height:26px; min-width:24px; min-height:24px; padding:0; background:var(--accent); border:2px solid var(--crust); transform:translate(-50%, -50%); cursor:pointer; touch-action:none; z-index:1; }
+.crop-handle:hover, .crop-handle:focus-visible { background:var(--text); }
+.crop-handle[data-handle="nw"] { left:0; top:0; cursor:nwse-resize; }
+.crop-handle[data-handle="n"] { left:50%; top:0; cursor:ns-resize; }
+.crop-handle[data-handle="ne"] { left:100%; top:0; cursor:nesw-resize; }
+.crop-handle[data-handle="e"] { left:100%; top:50%; cursor:ew-resize; }
+.crop-handle[data-handle="se"] { left:100%; top:100%; cursor:nwse-resize; }
+.crop-handle[data-handle="s"] { left:50%; top:100%; cursor:ns-resize; }
+.crop-handle[data-handle="sw"] { left:0; top:100%; cursor:nesw-resize; }
+.crop-handle[data-handle="w"] { left:0; top:50%; cursor:ew-resize; }
+.blackbox { position:absolute; padding:0; background:transparent; border:2px dashed var(--sub0); cursor:pointer; touch-action:none; }
+.blackbox.selected { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 18%, transparent); }
+.blackbox.findbox { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 25%, transparent); }
+.blackbox.findbox:hover, .blackbox.findbox:focus-visible { background:color-mix(in srgb, var(--accent) 50%, transparent); }
+.blackdrag { position:absolute; border:2px dashed var(--accent); background:color-mix(in srgb, var(--accent) 20%, transparent); pointer-events:none; }
 #scan-save { margin-top:10px; }
 #scan-save .path { grid-column:2 / 4; overflow-wrap:anywhere; }
 #paperless-new { color:var(--peach); }
@@ -218,6 +309,9 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .unsaved { display:flex; justify-content:space-between; align-items:center; gap:14px; }
 .filed a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
 .filed a:hover { text-decoration-color:var(--accent); }
+details.filed summary { cursor:pointer; }
+.filed .fdoc { margin-top:4px; }
+.filed .need { color:var(--peach); }
 
 /* the settings tab: the presets, their rows and the panels under them */
 .phead .btns { align-self:center; }

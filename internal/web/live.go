@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -182,10 +183,10 @@ func (h *Hub) pollOnce(ctx context.Context) {
 	}
 }
 
-// events streams the overview fragments as Server-Sent Events: the whole set
-// on connect, then every fragment that changed after a poll. A scan job asks
-// the hub for a poll whenever it has news, so its progress reaches the scan
-// tab, as event scan, on the same stream.
+// events streams the overview fragments as Server-Sent Events, drawn for the
+// person who asked: the whole set on connect, then every fragment that changed
+// after a poll. The scan tab also gets its scans, as event scan, whenever their
+// desk has news, such as the progress of a scan; no other desk hears of that.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	h := w.Header()
@@ -199,11 +200,32 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 
 	sent := map[string]string{} // per connection: what this tab shows now
 	page := r.URL.Query().Get("page")
+	d := s.desk(r)
+	var news <-chan struct{} // nil, and so never ready, on the other pages
 	if page == "scan" {
-		s.keptScans() // a fresh process has not drawn the Scan tab yet
+		s.keptScans(d) // a fresh process has not drawn the Scan tab yet
+		var stop func()
+		news, stop = d.watch()
+		defer stop()
 	}
-	for snap := range s.hub.Subscribe(r.Context()) {
-		for _, f := range s.fragmentsFor(page, snap) {
+	snaps := s.hub.Subscribe(r.Context())
+	for {
+		var frags []fragment
+		select {
+		case snap, ok := <-snaps:
+			if !ok {
+				return // the request ended
+			}
+			frags = s.fragmentsFor(d, page, snap)
+		case <-news:
+			html, err := s.scanFragment(d)
+			if err != nil {
+				log.Printf("skra: fragment scan: %v", err)
+				continue
+			}
+			frags = []fragment{{"scan", html}}
+		}
+		for _, f := range frags {
 			if sent[f.event] == f.html {
 				continue
 			}

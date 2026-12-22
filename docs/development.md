@@ -16,11 +16,12 @@ make harness-down  remove the container
 `make dev` is how to look at the interface without a printer of your own. The
 screenshots in the README come from it. `dev/harness/README.md` has the details.
 
-### Checking the page script by hand
+### Checking the page scripts by hand
 
-`web/static/skra.js` has no test suite and the repo has no JavaScript
-toolchain, so these checks are run by a person. The first four and the sixth
-run against `make dev`; the fifth needs `paperless` in your own config. Open
+The page scripts in `web/static` have no test suite and the repo has no
+JavaScript toolchain, so these checks are run by a person. The first four and
+the sixth run against `make dev`; the fifth needs `paperless` in your own
+config. Open
 `http://127.0.0.1:7631/printers` in a browser. They need two printers for the
 second check, so add one in the harness first, for example
 `lpadmin -h .dev/run/cups.sock -p Second -E -m everywhere -v ipp://localhost:8631/ipp/print`.
@@ -53,6 +54,20 @@ second check, so add one in the harness first, for example
    and its line are still there. Reload the page: it starts at no preset.
    Nothing was sent to a printer at any point. Open the Scan tab and check
    that its preset row works as before.
+7. **The scanner list comes from the cache and wakes.** Open the Scan tab once,
+   then reload it with the network throttled so `/scan/scanners` takes a few
+   seconds. The last scanners and their form show at once from
+   `/scan/scanners?cached=1`; pick a scanner or a preset while the search runs
+   behind them. The pick stays if the scanner is still in the fresh list, a
+   preset that waits for its scanner still gets it, and the form is loaded
+   again only when the picked scanner changed. Return a fresh list without the
+   scanner of the shown scan from a local override: it stays in the list, while
+   another scanner that is gone leaves it. To see the wake retry, answer
+   `/scan/scanners` with
+   `<span class="wait" data-unanswered="1">No scanner answered in time. Press look again.</span>`:
+   the page says `The scanner is waking up. Asking again.` and asks once more
+   after three seconds. A second unanswered answer does not ask again, and
+   with the tab hidden at three seconds it asks nothing.
 
 ## ⚡ Budgets
 

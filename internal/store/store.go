@@ -3,18 +3,19 @@
 // Package store keeps skra's local event store: every action the service
 // takes is one row in a SQLite file, with the user who did it. The file lives
 // in the state directory, so a later household server can read the same
-// history without a rewrite.
+// history without a rewrite. It also keeps which person sent which print job.
 //
 // Action names are dotted: job.cancel, job.hold, job.release, job.restart,
 // job.move, print.file, print.testpage, printer.add, printer.modify,
 // printer.delete, printer.default, printer.accept, printer.reject,
 // printer.pause, printer.resume, printer.cancelall, printer.moveall,
-// printer.command and cups.loglevel.
+// printer.command, printer.addsize, printer.removesize and cups.loglevel.
 package store
 
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ import (
 // Event is one recorded action.
 type Event struct {
 	At     time.Time
-	Actor  string // the configured user who did it
+	Actor  string // the name of the person who did it
 	Action string // dotted name, for example job.cancel
 	Target string // queue or job the action touched
 	Detail string
@@ -49,6 +50,20 @@ var migrations = []string{
 		target TEXT    NOT NULL,
 		detail TEXT    NOT NULL,
 		ok     INTEGER NOT NULL
+	)`,
+	// The person who sent each print job, by the number CUPS gave it.
+	`CREATE TABLE jobs (
+		id     INTEGER PRIMARY KEY,
+		person TEXT    NOT NULL
+	)`,
+	// The ranges of ASN labels each person printed, in the order they were
+	// handed out. Numbers are shared through one Paperless, so a new range
+	// starts above every range here, whoever printed it.
+	`CREATE TABLE asn_ranges (
+		id     INTEGER PRIMARY KEY,
+		person TEXT    NOT NULL,
+		first  INTEGER NOT NULL,
+		last   INTEGER NOT NULL
 	)`,
 }
 
@@ -176,6 +191,106 @@ func (s *Store) Recent(ctx context.Context, n int) ([]Event, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: recent: %w", err)
+	}
+	return out, nil
+}
+
+// OwnJob notes that person sent the print job id. A number that is noted
+// already goes to the new person: CUPS counts from 1 again when its spool was
+// emptied.
+func (s *Store) OwnJob(ctx context.Context, id int, person string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO jobs (id, person) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET person = excluded.person`, id, person)
+	if err != nil {
+		return fmt.Errorf("store: own job %d: %w", id, err)
+	}
+	return nil
+}
+
+// JobOwner is the name of the person who sent the print job id. A job that
+// skrá did not send belongs to nobody: its owner is empty, with no error.
+func (s *Store) JobOwner(ctx context.Context, id int) (string, error) {
+	var person string
+	err := s.db.QueryRowContext(ctx, `SELECT person FROM jobs WHERE id = ?`, id).Scan(&person)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: owner of job %d: %w", id, err)
+	}
+	return person, nil
+}
+
+// ASNRange is one range of archive serial numbers printed on a label sheet.
+type ASNRange struct {
+	Person string
+	First  int
+	Last   int
+}
+
+// ErrRangePastEnd is returned by ReserveASN when the next range would pass
+// the end of the configured range.
+var ErrRangePastEnd = errors.New("the ASN range has ended")
+
+// ReserveASN hands out the next range of n labels for person, starting after
+// every range in the store and after after, the highest number already used
+// outside the store. Reading the last range and writing the new one happen in
+// one transaction, so two write transactions at once never hand out the same
+// numbers; the store's immediate transactions make the second wait for the
+// first.
+func (s *Store) ReserveASN(ctx context.Context, person string, after, n, limit int) (ASNRange, error) {
+	if n <= 0 {
+		return ASNRange{}, fmt.Errorf("store: reserving %d labels", n)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ASNRange{}, fmt.Errorf("store: reserve ASN: %w", err)
+	}
+	defer tx.Rollback() // does nothing once committed
+	var high int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(last), 0) FROM asn_ranges`).Scan(&high); err != nil {
+		return ASNRange{}, fmt.Errorf("store: reserve ASN: %w", err)
+	}
+	first := max(high, after) + 1
+	last := first + n - 1
+	if last > limit {
+		return ASNRange{}, fmt.Errorf("%w: a sheet from %d to %d passes %d", ErrRangePastEnd, first, last, limit)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO asn_ranges (person, first, last) VALUES (?, ?, ?)`, person, first, last); err != nil {
+		return ASNRange{}, fmt.Errorf("store: reserve ASN: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ASNRange{}, fmt.Errorf("store: reserve ASN: %w", err)
+	}
+	return ASNRange{Person: person, First: first, Last: last}, nil
+}
+
+// HighestPrinted is the highest archive serial number in any printed range
+// in the store, or 0 when there is none.
+func (s *Store) HighestPrinted(ctx context.Context) (int, error) {
+	var high int
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(last), 0) FROM asn_ranges`).Scan(&high)
+	if err != nil {
+		return 0, fmt.Errorf("store: highest printed ASN: %w", err)
+	}
+	return high, nil
+}
+
+// PrintedRanges are the ranges person printed, oldest first.
+func (s *Store) PrintedRanges(ctx context.Context, person string) ([]ASNRange, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT first, last FROM asn_ranges WHERE person = ? ORDER BY id`, person)
+	if err != nil {
+		return nil, fmt.Errorf("store: printed ASN ranges: %w", err)
+	}
+	defer rows.Close()
+	var out []ASNRange
+	for rows.Next() {
+		r := ASNRange{Person: person}
+		if err := rows.Scan(&r.First, &r.Last); err != nil {
+			return nil, fmt.Errorf("store: printed ASN ranges: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: printed ASN ranges: %w", err)
 	}
 	return out, nil
 }

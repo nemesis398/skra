@@ -118,6 +118,7 @@ func loopbackPort(addr net.Addr) (string, error) {
 // request guard wants the port of ln in the Host header, so a socket unit on
 // another port than listen in the config works.
 func (s *Server) Serve(ln net.Listener, idle time.Duration) error {
+	defer s.cleanupHeldOnExit()
 	port, err := loopbackPort(ln.Addr())
 	if err != nil {
 		ln.Close()

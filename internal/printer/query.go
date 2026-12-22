@@ -39,6 +39,7 @@ const maxAnswer = 1 << 20
 type Live struct {
 	Reachable bool
 	Markers   []cups.Marker
+	Trays     []Tray
 	Reasons   []string
 	Message   string
 	At        time.Time
@@ -46,6 +47,15 @@ type Live struct {
 	// asked, so the printer is not away either: the caller treats it as a
 	// queue that is not queried.
 	Own bool
+}
+
+// Tray is one input tray the printer reported. Status sums the Printer MIB's
+// subunit status bits, and Level is the remaining capacity as printer-input-tray
+// numbers it: -2 unknown, -3 at least one sheet, 0 empty.
+type Tray struct {
+	Name   string
+	Status int
+	Level  int
 }
 
 // ErrOwnHost is what a Resolver returns for a service this machine offers
@@ -91,8 +101,8 @@ type Resolver interface {
 // Each client has its own transport: no proxy from the environment, and no
 // kept-alive connections, because a laptop that changes network would
 // otherwise hold dead ones. Printers carry self-signed certificates, so ipps
-// skips verification. That is acceptable only because this client reads
-// status and sends no document and no credentials.
+// skips verification, as CUPS does by default. No credentials are ever sent,
+// and a document only by Direct, on the word of the person who prints it.
 //
 // Neither follows a redirect: a printer on the LAN could otherwise bounce the
 // POST to any host, 127.0.0.1:631 included. A redirect is an answer that is
@@ -102,7 +112,7 @@ var (
 	tlsClient   = &http.Client{CheckRedirect: noRedirect, Transport: newTransport(refuseOwnCUPS, true)}
 )
 
-// newTransport builds the transport of a status client. control runs for every
+// newTransport builds the transport of a client. control runs for every
 // connection, after the name is resolved and before connect(); production
 // passes refuseOwnCUPS, a test passes a wrapper that never lets a connect
 // through.
@@ -210,7 +220,7 @@ func refuseOwnCUPS(_, address string, _ syscall.RawConn) error {
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 var statusAttrs = []string{"marker-names", "marker-levels", "marker-colors", "marker-types",
-	"printer-state-reasons", "printer-state-message"}
+	"printer-state-reasons", "printer-state-message", "printer-input-tray"}
 
 // resolved remembers the ipp:// address of each dnssd:// URI that resolved,
 // so the hub does not send a multicast question every few seconds. A failed
@@ -239,69 +249,188 @@ func Query(ctx context.Context, deviceURI string, r Resolver) Live {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	target := deviceURI
-	isDNSSD := strings.HasPrefix(deviceURI, "dnssd:")
-	if isDNSSD {
-		if v, ok := resolved.Load(deviceURI); ok {
-			target = v.(string)
-		} else {
-			if r == nil {
-				return live
-			}
-			uri, err := r.Resolve(ctx, deviceURI)
-			if err != nil {
-				live.Own = errors.Is(err, ErrOwnHost)
-				return live
-			}
-			target = uri
-		}
-	}
-	if IsLocalCUPS(target) { // never cached, never asked
-		live.Own = true
+	target, err := address(ctx, deviceURI, r)
+	if err != nil {
+		live.Own = errors.Is(err, ErrOwnQueue)
 		return live
 	}
-	if isDNSSD {
-		resolved.Store(deviceURI, target)
-	}
-	res, err := fetch(ctx, target)
+	res, err := post(ctx, target, func(printerURI string) *ipp.Request {
+		return ipp.NewRequest(ipp.OpGetPrinterAttributes).
+			Op(ipp.URI("printer-uri", printerURI), ipp.Keyword("requested-attributes", statusAttrs...))
+	}, nil)
 	if err != nil {
-		if isDNSSD {
-			resolved.Delete(deviceURI)
-		}
+		resolved.Delete(deviceURI) // a dnssd name may have moved
 		// The name led to this machine's CUPS and the dialer did not connect.
-		live.Own = errors.Is(err, errOwnCUPS)
+		live.Own = errors.Is(err, ErrOwnQueue)
 		return live
 	}
 	live.Reachable = true
 	if gs := res.Of(ipp.GroupPrinter); len(gs) > 0 {
 		g := gs[0]
 		live.Markers = cups.MarkersFrom(g)
+		live.Trays = traysFromText(g.Strings("printer-input-tray"))
 		live.Reasons = g.Strings("printer-state-reasons")
 		live.Message = g.String("printer-state-message")
 	}
 	return live
 }
 
-// fetch sends Get-Printer-Attributes to an ipp:// or ipps:// URI and returns
-// the decoded answer when its IPP status is a success.
-func fetch(ctx context.Context, uri string) (*ipp.Response, error) {
+// traysFromText reads the values of printer-input-tray. Each value is one tray
+// in the PWG 5100.13 form, "name=TRAY1;level=-2;status=0;..." with a
+// backslash escaping the next character. A value that is malformed, has no
+// name or is named AUTO is left out.
+func traysFromText(values []string) []Tray {
+	var out []Tray
+	for _, v := range values {
+		if t, ok := trayFromText(v); ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func trayFromText(s string) (Tray, bool) {
+	t := Tray{Level: -2}
+	level, status := "", ""
+	for _, field := range splitEscaped(s, ';') {
+		if field == "" {
+			continue
+		}
+		k, v, ok := cutEscaped(field, '=')
+		if !ok {
+			return Tray{}, false
+		}
+		switch unescapeTray(k) {
+		case "name":
+			t.Name = unescapeTray(v)
+		case "level":
+			level = unescapeTray(v)
+		case "status":
+			status = unescapeTray(v)
+		}
+	}
+	if t.Name == "" || strings.EqualFold(t.Name, "AUTO") {
+		return Tray{}, false
+	}
+	if level != "" {
+		n, err := strconv.Atoi(level)
+		if err != nil {
+			return Tray{}, false
+		}
+		t.Level = n
+	}
+	if status != "" {
+		n, err := strconv.Atoi(status)
+		if err != nil {
+			return Tray{}, false
+		}
+		t.Status = n
+	}
+	return t, true
+}
+
+// splitEscaped splits s at sep, leaving a character after a backslash inside
+// its field.
+func splitEscaped(s string, sep byte) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == sep {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
+}
+
+// cutEscaped splits s at the first unescaped sep.
+func cutEscaped(s string, sep byte) (before, after string, ok bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == sep {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
+}
+
+// unescapeTray removes the backslash before an escaped character.
+func unescapeTray(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// ErrOwnQueue is returned for an address that leads to this machine's own CUPS:
+// there is no printer behind it to ask or to send anything to.
+var ErrOwnQueue = errors.New("the address is this machine's own CUPS")
+
+// address returns the ipp or ipps address behind a device URI. What r found for a
+// dnssd name is kept until a request to it fails.
+func address(ctx context.Context, deviceURI string, r Resolver) (string, error) {
+	uri := deviceURI
+	isDNSSD := strings.HasPrefix(deviceURI, "dnssd:")
+	if isDNSSD {
+		if v, ok := resolved.Load(deviceURI); ok {
+			return v.(string), nil
+		}
+		if r == nil {
+			return "", errors.New("nothing resolves " + deviceURI)
+		}
+		var err error
+		if uri, err = r.Resolve(ctx, deviceURI); errors.Is(err, ErrOwnHost) {
+			return "", ErrOwnQueue
+		} else if err != nil {
+			return "", err
+		}
+	}
+	if IsLocalCUPS(uri) { // never cached, never asked
+		return "", ErrOwnQueue
+	}
+	if isDNSSD {
+		resolved.Store(deviceURI, uri)
+	}
+	return uri, nil
+}
+
+// post sends a request, and doc behind it, to an ipp:// or ipps:// URI and returns
+// the decoded answer when its IPP status is a success. build gets the printer-uri
+// to put into the request.
+func post(ctx context.Context, uri string, build func(printerURI string) *ipp.Request, doc []byte) (*ipp.Response, error) {
 	target, printerURI, err := httpURL(uri)
 	if err != nil {
 		return nil, err
 	}
-	body := ipp.NewRequest(ipp.OpGetPrinterAttributes).
-		Op(ipp.URI("printer-uri", printerURI), ipp.Keyword("requested-attributes", statusAttrs...)).Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	head := build(printerURI).Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, io.MultiReader(bytes.NewReader(head), bytes.NewReader(doc)))
 	if err != nil {
 		return nil, err
 	}
+	req.ContentLength = int64(len(head) + len(doc))
 	req.Header.Set("Content-Type", "application/ipp")
 	c := plainClient
 	if strings.HasPrefix(target, "https:") {
 		c = tlsClient
 	}
 	resp, err := c.Do(req)
-	if err != nil {
+	if errors.Is(err, errOwnCUPS) {
+		return nil, ErrOwnQueue
+	} else if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()

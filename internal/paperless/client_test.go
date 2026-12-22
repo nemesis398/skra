@@ -80,7 +80,7 @@ func TestListsFollowPagesAndSort(t *testing.T) {
 func TestAccount(t *testing.T) {
 	f := newFake(t)
 	got, err := newClient(t, f).Account(t.Context())
-	if err != nil || got != "mboehme" {
+	if err != nil || got != "alex" {
 		t.Fatalf("Account = %q, %v", got, err)
 	}
 }
@@ -234,6 +234,14 @@ func TestFindByFileName(t *testing.T) {
 	// A PDF with no page Paperless can count has a page count of null.
 	if docs := find("skra-abc-1.pdf"); len(docs) != 1 || docs[0].ID != f.Documents()[0].ID || docs[0].Title != "T" || docs[0].Pages != 0 {
 		t.Fatalf("after filing: %+v", docs)
+	}
+	// The archive serial number comes along, 0 when the document has none.
+	if docs := find("skra-abc-1.pdf"); docs[0].ASN != 0 {
+		t.Fatalf("a document without a number: %+v", docs)
+	}
+	f.SetDocumentASN(f.Documents()[0].ID, 123)
+	if docs := find("skra-abc-1.pdf"); len(docs) != 1 || docs[0].ASN != 123 {
+		t.Fatalf("after setting an ASN: %+v", docs)
 	}
 	if docs := find("skra-abc-2.pdf"); len(docs) != 0 {
 		t.Fatalf("found another name: %+v", docs)
@@ -426,7 +434,7 @@ func TestRedirectToAnotherHostIsRefused(t *testing.T) {
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"user":{"username":"mboehme"},"count":0,"next":null,"results":[]}`)
+		io.WriteString(w, `{"user":{"username":"alex"},"count":0,"next":null,"results":[]}`)
 	}))
 	defer target.Close()
 	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -734,5 +742,45 @@ func TestUploadSizeMustMatch(t *testing.T) {
 				t.Fatalf("%d documents", n)
 			}
 		})
+	}
+}
+
+func TestByASN(t *testing.T) {
+	f := newFake(t)
+	id := f.AddDocument("Beitrag", 123)
+	f.AddDocument("Andere", 456)
+	c := newClient(t, f)
+	doc, ok, err := c.ByASN(t.Context(), 123)
+	if err != nil || !ok || doc.ID != id || doc.Title != "Beitrag" || doc.Pages != 1 || doc.ASN != 123 {
+		t.Fatalf("ByASN(123) = %+v, %v, %v; want id %d", doc, ok, err, id)
+	}
+	if doc, ok, err := c.ByASN(t.Context(), 999); err != nil || ok || doc != (Document{}) {
+		t.Fatalf("ByASN(999) = %+v, %v, %v; want none", doc, ok, err)
+	}
+}
+
+func TestHighestASN(t *testing.T) {
+	f := newFake(t)
+	for _, asn := range []int{0, 100, 150, 200, 500} {
+		f.AddDocument("Doc", asn)
+	}
+	c := newClient(t, f)
+	for _, tc := range []struct {
+		from, to, want int
+	}{
+		{1, 999, 500},
+		{100, 200, 200},
+		{151, 199, 0},
+		{1, 99, 0},
+		{201, 499, 0},
+	} {
+		got, err := c.HighestASN(t.Context(), tc.from, tc.to)
+		if err != nil || got != tc.want {
+			t.Errorf("HighestASN(%d, %d) = %d, %v; want %d", tc.from, tc.to, got, err, tc.want)
+		}
+	}
+	f.RefuseToken()
+	if _, err := c.HighestASN(t.Context(), 1, 999); err == nil {
+		t.Error("HighestASN with a refused token gave no error")
 	}
 }

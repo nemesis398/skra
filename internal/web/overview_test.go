@@ -47,6 +47,22 @@ type fakeCUPS struct {
 	printed  int
 	print    func(printer, name, format string, o cups.JobOptions, doc io.Reader) (int, error)
 
+	// Queue options: what Options answers per queue, an error for every queue,
+	// a hook for tests that change the answer, and how often each queue was
+	// asked.
+	options     map[string]cups.QueueOptions
+	optionsErr  error
+	optionsFn   func(ctx context.Context, printer string) (cups.QueueOptions, error)
+	optionCalls map[string]int
+
+	// The PPD of each queue that has one. While a queue has one, Options reads
+	// it. ppdErr is what reading one answers, setErr what writing one answers,
+	// and ppdHook runs in every PPD call outside of the lock.
+	ppds    map[string][]byte
+	ppdErr  error
+	setErr  error
+	ppdHook func()
+
 	// Adding printers: what the search finds (and the timeout it was given and
 	// the time its context had left), the drivers by device id and maker, and
 	// the queues Add was asked for.
@@ -81,6 +97,23 @@ func (f *fakeCUPS) Printers(context.Context) ([]cups.Printer, error) {
 	defer f.mu.Unlock()
 	f.calls++
 	return f.printers, f.err
+}
+
+func (f *fakeCUPS) Options(ctx context.Context, printer string) (cups.QueueOptions, error) {
+	f.mu.Lock()
+	if f.optionCalls == nil {
+		f.optionCalls = map[string]int{}
+	}
+	f.optionCalls[printer]++
+	fn, opt, err := f.optionsFn, f.options[printer], f.optionsErr
+	if ppd := f.ppds[printer]; ppd != nil {
+		opt = cups.ReadOptions(ppd)
+	}
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, printer)
+	}
+	return opt, err
 }
 
 // callCount is how often CUPS was asked for the printers.
@@ -335,7 +368,7 @@ func TestOverviewStateWords(t *testing.T) {
 		{"printing", func(p *cups.Printer) { p.State = 4 }, "printing", "st", false},
 		{"paused", func(p *cups.Printer) { p.State = 5 }, "paused", "st need", true},
 		{"out of paper", func(p *cups.Printer) { p.Reasons = []string{"media-empty-error"} }, "out of paper", "st need", true},
-		{"jam", func(p *cups.Printer) { p.Reasons = []string{"media-jam-report"} }, "paper jam", "st need", true},
+		{"jam", func(p *cups.Printer) { p.Reasons = []string{"media-jam-error"} }, "paper jam", "st need", true},
 		{"other error", func(p *cups.Printer) { p.Reasons = []string{"toner-low-warning", "cover-open-error"} }, "cover open", "st bad", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -702,7 +735,7 @@ func TestFragmentThatFailsIsLogged(t *testing.T) {
 	s.tpl = tpl
 
 	var names []string
-	for _, f := range s.fragmentsFor("", s.poll(t.Context(), true)) {
+	for _, f := range s.fragmentsFor(own(s), "", s.poll(t.Context(), true)) {
 		names = append(names, f.event)
 	}
 	if got := strings.Join(names, ","); got != "printers,opts,queue,queues,recent,need" {
@@ -773,6 +806,109 @@ var msgLine = regexp.MustCompile(`<div class="why( [a-z]+)?" title="[^"]*">([^<]
 // A queue that CUPS stopped, or that has a reason ending in -error or
 // -warning, says why under its state: the printer's own message first, else
 // CUPS's, in the color of the state.
+func TestReportIsNoState(t *testing.T) {
+	for _, tc := range []struct {
+		reason, word, class string
+	}{
+		{"media-empty-report", "ready", ""},
+		{"marker-supply-empty-report", "ready", ""},
+		{"media-jam-report", "ready", ""},
+		{"media-empty", "out of paper", "need"},
+		{"media-empty-warning", "out of paper", "need"},
+		{"media-empty-error", "out of paper", "need"},
+		{"offline-report", "away", "away"},
+	} {
+		p := brother()
+		p.Reasons = []string{tc.reason}
+		if word, class := printerState(p); word != tc.word || class != tc.class {
+			t.Errorf("%s: state = %q, %q; want %q, %q", tc.reason, word, class, tc.word, tc.class)
+		}
+	}
+	// A report reason does not make the overview say the printer needs you.
+	p := brother()
+	p.Reasons = []string{"media-empty-report"}
+	body := pageFor(t, &fakeCUPS{printers: []cups.Printer{p}})
+	if strings.Contains(body, "needs you") || strings.Contains(body, "out of paper") {
+		t.Errorf("a report reason made the printer need paper:\n%s", body)
+	}
+}
+
+func TestTrayLine(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		trays       []printer.Tray
+		text, class string
+	}{
+		{"none", nil, "", ""},
+		{"fine", []printer.Tray{{Name: "TRAY1", Level: 50, Status: 0}}, "", ""},
+		{"unknown status", []printer.Tray{{Name: "TRAY1", Level: -2, Status: 1}}, "", ""},
+		{"transitioning", []printer.Tray{{Name: "TRAY1", Level: 0, Status: 64}}, "", ""},
+		{"empty", []printer.Tray{{Name: "MP TRAY", Level: 0, Status: 0}}, "bypass tray empty", ""},
+		{"missing", []printer.Tray{{Name: "TRAY2", Level: -2, Status: 32}}, "tray 2 is missing", "need"},
+		{"alert", []printer.Tray{{Name: "TRAY1", Level: -2, Status: 16}}, "tray 1 needs a look", "need"},
+		{"an empty bypass tray as a printer sends it", []printer.Tray{{Name: "TRAY1", Level: -2}, {Name: "MP", Level: 0, Status: 19}}, "bypass tray empty", ""},
+		{"other name", []printer.Tray{{Name: "Paper", Level: 0, Status: 0}}, "Paper empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, class := trayLine(tc.trays)
+			if text != tc.text || class != tc.class {
+				t.Errorf("trayLine = %q, %q; want %q, %q", text, class, tc.text, tc.class)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		trays []printer.Tray
+		want  string
+	}{
+		{"quiet", []printer.Tray{{Name: "MP TRAY", Level: 0, Status: 0}}, `<div class="why">bypass tray empty</div>`},
+		{"need", []printer.Tray{{Name: "TRAY2", Level: -2, Status: 32}}, `<div class="why need">tray 2 is missing</div>`},
+	} {
+		t.Run("card "+tc.name, func(t *testing.T) {
+			p := brother()
+			q := &fakeQuery{}
+			q.set(p.DeviceURI, printer.Live{Reachable: true, Trays: tc.trays, At: time.Now()})
+			body := pageWithLive(t, liveServer(&fakeCUPS{printers: []cups.Printer{p}}, q))
+			if !strings.Contains(body, tc.want) {
+				t.Errorf("page lacks %q", tc.want)
+			}
+		})
+	}
+}
+
+func TestJobSaysWhyItWaits(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name string
+		job  cups.Job
+		want string
+	}{
+		{"needs paper", cups.Job{State: 3, Reasons: []string{"media-needed"}}, "waiting · needs paper"},
+		{"out of paper", cups.Job{State: 3, Reasons: []string{"media-empty-error"}}, "waiting · out of paper"},
+		{"tray missing", cups.Job{State: 3, Reasons: []string{"input-tray-missing"}}, "waiting · tray missing"},
+		{"cover open", cups.Job{State: 3, Reasons: []string{"cover-open"}}, "waiting · cover open"},
+		{"ink low", cups.Job{State: 3, Reasons: []string{"marker-supply-low"}}, "waiting · ink low"},
+		{"ink empty", cups.Job{State: 3, Reasons: []string{"marker-supply-empty"}}, "waiting · ink empty"},
+		{"offline", cups.Job{State: 3, Reasons: []string{"offline"}}, "waiting · offline"},
+		{"only the state again", cups.Job{State: 3, Reasons: []string{"job-queued", "none"}}, "waiting"},
+		{"other keyword", cups.Job{State: 3, Reasons: []string{"some-new-reason"}}, "waiting · some new reason"},
+		{"message", cups.Job{State: 3, Message: "Load A4 in the bypass tray"}, "waiting · Load A4 in the bypass tray"},
+		{"stopped reason", cups.Job{State: 6, Reasons: []string{"media-empty"}}, "stopped · out of paper"},
+		{"stopped message", cups.Job{State: 6, Message: "Close the cover."}, "stopped · Close the cover."},
+		{"printing has no reason", cups.Job{State: 5, Reasons: []string{"media-empty"}}, "printing · sheet 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := cups.Job{ID: 7, Name: "Doc.pdf", Printer: "Virtual-MFC", Created: now}
+			j.State, j.Reasons, j.Message = tc.job.State, tc.job.Reasons, tc.job.Message
+			jv := jobRow(j, map[string]string{"Virtual-MFC": "Virtual-MFC"}, now, true)
+			if jv.State != tc.want {
+				t.Errorf("state = %q, want %q", jv.State, tc.want)
+			}
+		})
+	}
+}
+
 func TestOverviewShowsThePrinterMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

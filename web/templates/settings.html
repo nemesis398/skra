@@ -1,4 +1,4 @@
-{{/* The Settings tab. skra.js loads each tree from data-src and draws the
+{{/* The Settings tab. settings.js loads each tree from data-src and draws the
      edit panel from /settings/presets/edit. The page asks no file itself. */}}
 {{define "settingspage"}}{{if .PresetsOn}}<div id="settings-presets">
   <div class="ptree" id="settings-scan" data-tree="scan" data-src="/settings/presets?t=scan"><span class="wait">looking for the scan presets</span></div>
@@ -6,10 +6,23 @@
 </div>
 {{else}}<div class="sec"><b>presets</b><span class="rule"></span></div>
 <div class="panel"><div class="empty">Presets are not set up.</div></div>
-{{end}}{{end}}
+{{end}}{{if .ASN}}<div class="sec"><b>ASN labels</b><span class="rule"></span></div>
+<div class="panel" id="settings-asn">
+  <div class="frow"><span class="k">next free number</span><span id="asn-next" data-src="/settings/asn"><span class="wait">looking for the next free number</span></span><span class="hint">The next sheet starts at this number too. File a paper numbered by hand before you make one.</span></div>
+  <div class="frow"><span class="k">last label printed</span><span>{{if .ASN.Last}}{{.ASN.Last}}{{else}}none yet{{end}}</span></div>
+  <div class="scanmsg need">Print the sheet at actual size, never "fit to page".</div>
+  <div class="row">
+    <button type="button" class="btn go" data-asn="/settings/asn/sheet">make the next sheet</button>
+    {{if .ASN.HasLast}}<button type="button" class="btn" data-asn="/settings/asn/again">the last sheet again</button>{{end}}
+  </div>
+</div>{{end}}{{if .ASNNote}}<div class="panel"><div class="empty">Labels are made on another skrá.</div></div>{{end}}{{end}}
+
+{{/* The next free number for a sticker by hand, filled in after the page
+     loads so a slow Paperless never holds the Settings tab. */}}
+{{define "asnNext"}}{{if .Err}}<span class="scanmsg away">{{.Err}}</span>{{else}}{{.Next}}{{end}}{{end}}
 
 {{/* One tree: the folders and presets of a part, flat, each row with its path
-     and the path of its folder, so skra.js can fold the folders. */}}
+     and the path of its folder, so settings.js can fold the folders. */}}
 {{define "presetTree"}}<div class="sec phead"><b>{{.Tree}} presets</b><span class="rule"></span>{{if and (not .Problem) (not .ReadOnly)}}<span class="btns">{{if eq .Tree "scan"}}<button type="button" class="btn sm" data-act="new-folder">new folder</button>{{end}}<button type="button" class="btn sm" data-act="new-preset">new preset</button><button type="button" class="btn sm" data-act="import">import</button></span>{{end}}</div>
 <div class="panel ptable" data-tree="{{.Tree}}" data-stamp="{{.Stamp}}"{{if .ReadOnly}} data-readonly="true"{{end}}>
 {{if .Problem}}<div class="scanmsg need">{{.Problem}}</div>

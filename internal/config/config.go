@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nemesis398/skra/internal/labels"
 )
 
 // Config is the content of ~/.config/skra/config.json.
@@ -39,9 +41,24 @@ type Config struct {
 	// first is the default. Load never leaves it empty: without the key it is
 	// one folder "Scans" at ScanFolder.
 	ScanFolders []Folder `json:"scan_folders"`
+	// FolderRoots are the folders a scan may be saved anywhere under, each a
+	// name and a path. The picker lists the folders below them. Without the
+	// key it is one root "Home" at the home folder; an empty list turns the
+	// picker off.
+	FolderRoots []Folder `json:"folder_roots"`
 	// Paperless is the Paperless-ngx scans are sent to. Nil when the key is
 	// absent.
 	Paperless *Paperless `json:"paperless"`
+	// TitleAI is the language model that suggests a title from a page's text.
+	// Nil when the key is absent, which is off.
+	TitleAI *TitleAI `json:"title_ai"`
+	// ASNRange is the range of archive serial numbers this skrá prints on
+	// labels. Nil when the key is absent, and then the Settings tab has no
+	// label section.
+	ASNRange *ASNRange `json:"asn_range"`
+	// ASNElsewhere says another skrá prints this Paperless's labels, so the
+	// Settings tab says where they are made when Paperless is set up too.
+	ASNElsewhere bool `json:"asn_elsewhere"`
 
 	// idle is IdleExit as Load parsed it.
 	idle time.Duration
@@ -97,17 +114,43 @@ type Paperless struct {
 	TokenFile string `json:"token_file"`
 }
 
+// TitleAI is the OpenAI-compatible chat/completions address of a model that
+// suggests a title from a page's text, its model name and the optional file
+// that holds its API token.
+type TitleAI struct {
+	URL       string `json:"url"`
+	Model     string `json:"model"`
+	TokenFile string `json:"token_file"`
+}
+
+// ASNRange is the archive serial numbers skrá hands out for labels: from and
+// to are the ends of the range, and printed is the last number printed before
+// skrá kept the record in its store, 0 when there was none.
+type ASNRange struct {
+	From    int `json:"from"`
+	To      int `json:"to"`
+	Printed int `json:"printed"`
+}
+
 func defaults() Config {
-	scans := filepath.Join(os.Getenv("HOME"), "Nextcloud", "Documents", "Scans")
+	home := os.Getenv("HOME")
+	scans := filepath.Join(home, "Nextcloud", "Documents", "Scans")
+	// Without a home folder of its own, as in a service, there is no default
+	// root: it would be the whole disk or wherever skra was started.
+	var roots []Folder
+	if root := filepath.Clean(home); filepath.IsAbs(root) && root != "/" {
+		roots = []Folder{{Name: "Home", Path: root}}
+	}
 	return Config{
 		Listen:      "127.0.0.1:7631",
 		CUPSSocket:  "/run/cups/cups.sock",
 		User:        os.Getenv("USER"),
-		StateDir:    filepath.Join(os.Getenv("HOME"), ".local", "state", "skra"),
+		StateDir:    filepath.Join(home, ".local", "state", "skra"),
 		IdleExit:    "5m",
 		idle:        5 * time.Minute,
 		ScanFolder:  scans,
 		ScanFolders: []Folder{{Name: defaultFolderName, Path: scans}},
+		FolderRoots: roots,
 	}
 }
 
@@ -127,7 +170,9 @@ func DefaultPath() string {
 // scanner without a name or without a plain http or https URL, a scan_folder
 // that is empty or neither absolute nor under ~/, or a scan_folders list that
 // is empty, holds such a path, a folder without a name or one name twice, or
-// comes with scan_folder, is an error.
+// comes with scan_folder, is an error. folder_roots follows scan_folders'
+// rules, except that an empty list is allowed and turns the picker off, and
+// null is refused.
 func Load(path string) (Config, error) {
 	cfg := defaults()
 	data, err := os.ReadFile(path)
@@ -145,9 +190,17 @@ func Load(path string) (Config, error) {
 	if err := scanFolders(&cfg, data); err != nil {
 		return Config{}, err
 	}
+	if err := folderRoots(&cfg, data); err != nil {
+		return Config{}, err
+	}
 	if cfg.Paperless != nil {
 		if cfg.Paperless.TokenFile, err = tokenFile(cfg.Paperless.TokenFile); err != nil {
 			return Config{}, fmt.Errorf("paperless.token_file: %w", err)
+		}
+	}
+	if cfg.TitleAI != nil && cfg.TitleAI.TokenFile != "" {
+		if cfg.TitleAI.TokenFile, err = tokenFile(cfg.TitleAI.TokenFile); err != nil {
+			return Config{}, fmt.Errorf("title_ai.token_file: %w", err)
 		}
 	}
 	if err := validate(cfg); err != nil {
@@ -189,22 +242,53 @@ func scanFolders(cfg *Config, data []byte) error {
 	if len(cfg.ScanFolders) == 0 {
 		return errors.New("scan_folders: empty; list at least one folder, such as {\"name\":\"Scans\",\"path\":\"~/Nextcloud/Documents/Scans\"}")
 	}
-	seen := make(map[string]bool, len(cfg.ScanFolders))
-	for i, f := range cfg.ScanFolders {
+	if err := checkFolders("scan_folders", cfg.ScanFolders); err != nil {
+		return err
+	}
+	cfg.ScanFolder = cfg.ScanFolders[0].Path
+	return nil
+}
+
+// folderRoots checks folder_roots, whose paths follow scan_folders' rules and
+// whose names are unique and not empty. A list may be empty, which turns the
+// picker off; null is refused. The keys are matched ignoring case, as
+// encoding/json matches them.
+func folderRoots(cfg *Config, data []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	has := false
+	for k := range keys {
+		has = has || strings.EqualFold(k, "folder_roots")
+	}
+	if !has {
+		return nil // the default root stands
+	}
+	if cfg.FolderRoots == nil {
+		return errors.New(`folder_roots: null; list folders as {"name":"Home","path":"~/"} or [] to turn the picker off`)
+	}
+	return checkFolders("folder_roots", cfg.FolderRoots)
+}
+
+// checkFolders requires every folder of the list under key to have a name of
+// its own and a path scanFolder accepts, and puts the expanded path in place.
+func checkFolders(key string, folders []Folder) error {
+	seen := make(map[string]bool, len(folders))
+	for i, f := range folders {
 		if strings.TrimSpace(f.Name) == "" {
-			return fmt.Errorf("scan_folders[%d]: no name", i)
+			return fmt.Errorf("%s[%d]: no name", key, i)
 		}
 		if seen[f.Name] {
-			return fmt.Errorf("scan_folders[%d]: the name %q comes twice", i, f.Name)
+			return fmt.Errorf("%s[%d]: the name %q comes twice", key, i, f.Name)
 		}
 		seen[f.Name] = true
 		dir, err := scanFolder(f.Path)
 		if err != nil {
-			return fmt.Errorf("scan_folders[%d] (%s): %w", i, f.Name, err)
+			return fmt.Errorf("%s[%d] (%s): %w", key, i, f.Name, err)
 		}
-		cfg.ScanFolders[i].Path = dir
+		folders[i].Path = dir
 	}
-	cfg.ScanFolder = cfg.ScanFolders[0].Path
 	return nil
 }
 
@@ -224,19 +308,13 @@ func scanFolder(dir string) (string, error) {
 	return filepath.Clean(dir), nil
 }
 
-// tokenFile expands a leading ~/ and requires an absolute path, the way
-// scanFolder does. The path comes back cleaned.
+// tokenFile is scanFolder for the file that holds an API token. Load passes
+// an empty path only for Paperless, whose message names it.
 func tokenFile(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("empty; name the file that holds the Paperless API token")
 	}
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		path = filepath.Join(os.Getenv("HOME"), rest)
-	}
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("%q is not an absolute path; write it as /… or ~/…", path)
-	}
-	return filepath.Clean(path), nil
+	return scanFolder(path)
 }
 
 func validate(cfg Config) error {
@@ -252,6 +330,35 @@ func validate(cfg Config) error {
 		if err := checkPaperlessURL(cfg.Paperless.URL); err != nil {
 			return fmt.Errorf("paperless.url: %w", err)
 		}
+	}
+	if cfg.TitleAI != nil {
+		if err := checkTitleAI(*cfg.TitleAI); err != nil {
+			return err
+		}
+	}
+	if cfg.ASNRange != nil {
+		if err := checkASNRange(*cfg.ASNRange); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkASNRange requires the label range to hold five digit numbers, at least
+// one sheet of them, and the last printed number to be 0 or between one before
+// the start and the end.
+func checkASNRange(r ASNRange) error {
+	switch {
+	case r.From < 1:
+		return fmt.Errorf("asn_range.from: %d is below 1", r.From)
+	case r.To > 99999:
+		return fmt.Errorf("asn_range.to: %d is above 99999", r.To)
+	case r.From >= r.To:
+		return fmt.Errorf("asn_range: from %d must be below to %d", r.From, r.To)
+	case r.To-r.From+1 < labels.PerSheet:
+		return fmt.Errorf("asn_range: from %d to %d holds fewer than the %d numbers of one sheet", r.From, r.To, labels.PerSheet)
+	case r.Printed != 0 && r.Printed < r.From-1 || r.Printed > r.To:
+		return fmt.Errorf("asn_range.printed: %d is not between %d and %d", r.Printed, r.From-1, r.To)
 	}
 	return nil
 }
@@ -280,6 +387,46 @@ func checkPaperlessURL(raw string) error {
 		return fmt.Errorf("%q has a query or fragment; give only the host, such as https://paperless.example", raw)
 	}
 	return nil
+}
+
+// checkTitleAI checks the title model's address, model and optional token
+// file. The address is https, or plain http only to this machine, never
+// carries a user name or password, and the page text would be sent there, so
+// a redirect is refused by the client as well.
+func checkTitleAI(t TitleAI) error {
+	if strings.TrimSpace(t.URL) == "" {
+		return errors.New("title_ai.url: empty; name the model's address, such as https://api.example/v1")
+	}
+	if strings.TrimSpace(t.Model) == "" {
+		return errors.New("title_ai.model: empty; name the model to ask")
+	}
+	u, err := url.Parse(t.URL)
+	if err != nil {
+		return fmt.Errorf("title_ai.url: %w", err)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("title_ai.url: %q is not an https address", t.URL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("title_ai.url: %q carries a user name or password", t.URL)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("title_ai.url: no host in %q", t.URL)
+	}
+	if u.Scheme == "http" && !isLoopbackHost(host) {
+		return fmt.Errorf("title_ai.url: %q is plain http to %s, which is not this machine; use https or a loopback address", t.URL, host)
+	}
+	return nil
+}
+
+// isLoopbackHost reports whether host is localhost or a loopback address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // checkScanner accepts a scanner with a name and an http or https URL that

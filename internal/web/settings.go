@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,13 +22,15 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/presets"
+	"github.com/nemesis398/skra/internal/scan"
 )
 
 // The Settings tab. Its preset part reads presets.json on every request, as
 // the Scan tab does, and changes it through editPresets with the stamp the
 // page was drawn from. The tree and the edit panel are fragments that
-// skra.js puts into the page.
+// settings.js puts into the page.
 
 const (
 	treeAskText     = "Pick scan or print."
@@ -48,6 +51,7 @@ func (s *Server) settingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /settings/presets/delete", s.settingsDelete)
 	mux.HandleFunc("GET /settings/presets/export", s.settingsExport)
 	mux.HandleFunc("POST /settings/presets/import", s.settingsImport)
+	s.asnRoutes(mux)
 }
 
 // treeOf reads the tree a request is about.
@@ -65,18 +69,18 @@ func treeOf(t string) (presets.Tree, bool) {
 // when it can. The file is replaced through a temporary file beside it, so
 // the directory has to be writable, and a file that is there as well, as
 // Write leaves a read-only one alone.
-func (s *Server) notWritable() string {
+func (d *desk) notWritable() string {
 	const write = 2 // W_OK of access(2)
-	err := syscall.Access(filepath.Dir(s.deps.Presets), write)
+	err := syscall.Access(filepath.Dir(d.presets), write)
 	if err == nil {
-		if err = syscall.Access(s.deps.Presets, write); errors.Is(err, os.ErrNotExist) {
+		if err = syscall.Access(d.presets, write); errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 	}
 	if err == nil {
 		return ""
 	}
-	return fmt.Sprintf("skrá cannot write %s.", s.deps.Presets)
+	return fmt.Sprintf("skrá cannot write %s.", d.presets)
 }
 
 // jsonPath is a path as a data attribute holds it.
@@ -107,8 +111,47 @@ type settingsTreeView struct {
 	Rows     []settingsRow
 }
 
-// factWords is a value in the short form of the tree.
-func factWords(key string, raw json.RawMessage) string {
+// paperQueues reads the PPD choices of the queues that print presets name
+// beside a paper, as only these know the names of own paper sizes. The function
+// it gives has the choices for one preset: none when it names no paper, no
+// printer or one that is not here. It waits no longer than a page does.
+func (s *Server) paperQueues(ctx context.Context, lists ...[]presets.Resolved) func([]presets.Resolved) cups.QueueOptions {
+	all := s.known().Printers
+	queueOf := func(rs []presets.Resolved) (cups.Printer, bool) {
+		var printer, paper string
+		for _, rf := range rs {
+			switch rf.Key {
+			case "printer":
+				printer, _ = resolvedText(rf)
+			case "paper":
+				paper, _ = resolvedText(rf)
+			}
+		}
+		if printer == "" || paper == "" {
+			return cups.Printer{}, false
+		}
+		return findQueue(all, printer)
+	}
+	var named []cups.Printer
+	for _, rs := range lists {
+		if p, ok := queueOf(rs); ok {
+			named = append(named, p)
+		}
+	}
+	s.warmQueueOptions(ctx, named)
+	return func(rs []presets.Resolved) cups.QueueOptions {
+		p, ok := queueOf(rs)
+		if !ok {
+			return cups.QueueOptions{}
+		}
+		qo, _ := s.readQueueOptions(p.Name)
+		return qo
+	}
+}
+
+// factWords is a value in the short form of the tree. qo are the choices of the
+// queue the preset names, for the name of an own paper size.
+func factWords(key string, raw json.RawMessage, qo cups.QueueOptions) string {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
 		switch {
@@ -118,6 +161,12 @@ func factWords(key string, raw json.RawMessage) string {
 			return "black and white"
 		case key == "destination" && text == "paperless":
 			return "Paperless"
+		case key == "size" && text == "Auto":
+			return "automatic"
+		case key == "turn":
+			return turnLabel(text)
+		case key == "paper":
+			return paperWords(qo, text)
 		}
 		return words(key, text)
 	}
@@ -141,13 +190,13 @@ func factWords(key string, raw json.RawMessage) string {
 }
 
 // shortFacts lists the values an entry sets itself.
-func shortFacts(rs []presets.Resolved) string {
+func shortFacts(rs []presets.Resolved, qo cups.QueueOptions) string {
 	var parts, cleared []string
 	for _, rf := range rs {
 		switch {
 		case !rf.Own:
 		case rf.Value != nil:
-			parts = append(parts, factWords(rf.Key, rf.Value))
+			parts = append(parts, factWords(rf.Key, rf.Value, qo))
 		case rf.Warning == "":
 			cleared = append(cleared, strings.ReplaceAll(rf.Key, "_", " ")+": default")
 		}
@@ -161,7 +210,8 @@ func shortFacts(rs []presets.Resolved) string {
 }
 
 func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	tree, ok := treeOf(r.URL.Query().Get("t"))
@@ -169,13 +219,20 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, treeAskText)
 		return
 	}
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	v := settingsTreeView{Tree: tree.String(), Stamp: stamp.String(), Problem: sentence}
 	if sentence == "" {
-		v.ReadOnly = s.notWritable()
+		v.ReadOnly = d.notWritable()
 		entries := f.Entries(tree)
 		below := countBelow(entries)
-		for _, e := range entries {
+		values := make([][]presets.Resolved, len(entries))
+		for i, e := range entries {
+			if e.Problem == "" {
+				values[i], _ = f.Resolve(e.Ref) // nil when it cannot be resolved
+			}
+		}
+		queueOf := s.paperQueues(r.Context(), values...)
+		for i, e := range entries {
 			row := settingsRow{Folder: e.Folder, Problem: e.Problem, Note: strings.Join(e.Warnings, "; ")}
 			n := len(e.Ref.Path)
 			if n == 0 {
@@ -195,8 +252,8 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 			}
 			if e.Problem != "" {
 				row.Problem += " Fix it in presets.json."
-			} else if rs, err := f.Resolve(e.Ref); err == nil {
-				row.Facts = shortFacts(rs)
+			} else {
+				row.Facts = shortFacts(values[i], queueOf(values[i]))
 			}
 			v.Rows = append(v.Rows, row)
 		}
@@ -269,7 +326,8 @@ func valueText(raw json.RawMessage) string {
 }
 
 func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -283,7 +341,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, noPresetText)
 		return
 	}
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	if sentence != "" {
 		reply(w, http.StatusConflict, sentence)
 		return
@@ -298,7 +356,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 	folder := tree == presets.Scan && !isPreset(f, path)
 	v := settingsEditView{
 		Tree: tree.String(), Stamp: stamp.String(), Path: jsonPath(path),
-		Title: path[len(path)-1], Folder: folder, ReadOnly: s.notWritable(),
+		Title: path[len(path)-1], Folder: folder, ReadOnly: d.notWritable(),
 	}
 	switch {
 	case folder:
@@ -313,13 +371,14 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		over = s.overrides(f, ref)
 	}
 	var folderChoices []presetOption
-	for _, fo := range s.folders() {
+	for _, fo := range d.folders {
 		folderChoices = append(folderChoices, presetOption{fo.Name, fo.Name})
 	}
 	fields := presets.ScanFields
 	if tree == presets.Print {
 		fields = presets.PrintFields
 	}
+	qo := s.paperQueues(r.Context(), resolved)(resolved)
 	for i, fd := range fields {
 		rf := resolved[i]
 		row := editRow{
@@ -330,7 +389,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		case presets.Enum:
 			row.Kind = "enum"
 			for _, a := range fd.Allowed {
-				row.Choices = append(row.Choices, presetOption{a, factWords(fd.Key, jsonText(a))})
+				row.Choices = append(row.Choices, presetOption{a, factWords(fd.Key, jsonText(a), qo)})
 			}
 		case presets.Int:
 			row.Kind = "int"
@@ -345,7 +404,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		if rf.Value != nil {
 			row.Value = valueText(rf.Value)
-			row.Shown = factWords(fd.Key, rf.Value)
+			row.Shown = factWords(fd.Key, rf.Value, qo)
 		}
 		switch {
 		case rf.Own:
@@ -409,7 +468,8 @@ func overrideText(names []string) string {
 // tree and the path, and the refusals that need no look at the file. It
 // answers by itself when it refuses.
 func (s *Server) settingsWrite(w http.ResponseWriter, r *http.Request) (url.Values, presets.Ref, bool) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return nil, presets.Ref{}, false
 	}
 	f, ok := postedForm(w, r)
@@ -421,7 +481,7 @@ func (s *Server) settingsWrite(w http.ResponseWriter, r *http.Request) (url.Valu
 		reply(w, http.StatusBadRequest, treeAskText)
 		return nil, presets.Ref{}, false
 	}
-	if sentence := s.notWritable(); sentence != "" {
+	if sentence := d.notWritable(); sentence != "" {
 		scanReply(w, http.StatusConflict, sentence, "need")
 		return nil, presets.Ref{}, false
 	}
@@ -474,6 +534,11 @@ func fieldValue(fd presets.Field, v string) (json.RawMessage, string) {
 	}
 	if v = strings.TrimSpace(v); v == "" {
 		return json.RawMessage("null"), ""
+	}
+	if fd.Key == "split_name" {
+		if err := scan.CheckSplitName(v); err != nil {
+			return nil, err.Error()
+		}
 	}
 	return jsonText(v), ""
 }
@@ -536,7 +601,7 @@ func (s *Server) settingsSet(w http.ResponseWriter, r *http.Request) {
 		did = append(did, "take over "+strings.Join(inherit, ", "))
 	}
 	detail := strings.Join(did, "; ")
-	_, refusal := s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+	_, refusal := s.desk(r).editPresets(f.Get("stamp"), func(file *presets.File) error {
 		// An entry that cannot be read is kept as it is, so it is not edited.
 		if _, err := file.Resolve(ref); err != nil {
 			return err
@@ -566,7 +631,7 @@ func (s *Server) settingsNew(w http.ResponseWriter, r *http.Request) {
 	if isFolder {
 		action = "preset.folder"
 	}
-	_, refusal := s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+	_, refusal := s.desk(r).editPresets(f.Get("stamp"), func(file *presets.File) error {
 		var err error
 		if isFolder {
 			err = file.NewFolder(parent, name)
@@ -631,7 +696,7 @@ func folderGone(file *presets.File, to presets.Ref, err error) error {
 // when the edit is refused, recording a write that went wrong, and says
 // whether it was done; the caller records and answers the success.
 func (s *Server) settingsApply(w http.ResponseWriter, r *http.Request, f url.Values, action string, target presets.Ref, detail string, edit func(*presets.File) error) bool {
-	_, refusal := s.editPresets(f.Get("stamp"), edit)
+	_, refusal := s.desk(r).editPresets(f.Get("stamp"), edit)
 	if refusal == nil {
 		return true
 	}
@@ -691,7 +756,8 @@ func moveValue(raw json.RawMessage) string {
 }
 
 func (s *Server) settingsMovePreview(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -710,7 +776,7 @@ func (s *Server) settingsMovePreview(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, toAskText)
 		return
 	}
-	file, stamp, sentence := s.readPresets()
+	file, stamp, sentence := d.readPresets()
 	if sentence != "" {
 		reply(w, http.StatusConflict, sentence)
 		return
@@ -836,7 +902,8 @@ func (s *Server) settingsDelete(w http.ResponseWriter, r *http.Request) {
 // --- export and import ---
 
 func (s *Server) settingsExport(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -850,7 +917,7 @@ func (s *Server) settingsExport(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, noPresetText)
 		return
 	}
-	file, _, sentence := s.readPresets()
+	file, _, sentence := d.readPresets()
 	if sentence != "" {
 		reply(w, http.StatusConflict, sentence)
 		return
@@ -943,7 +1010,8 @@ func importName(filename string) string {
 }
 
 func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	f, data, filename, refusal := readImport(w, r)
@@ -956,7 +1024,7 @@ func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, treeAskText)
 		return
 	}
-	if sentence := s.notWritable(); sentence != "" {
+	if sentence := d.notWritable(); sentence != "" {
 		scanReply(w, http.StatusConflict, sentence, "need")
 		return
 	}

@@ -12,6 +12,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -240,6 +241,66 @@ func TestRotateWraps(t *testing.T) {
 		if err := s.Rotate(n, 90); err == nil {
 			t.Errorf("Rotate of page %d was taken", n)
 		}
+	}
+}
+
+// TestDropWithAnOrphan: once the manifest is saved without the page, it is
+// dropped, whatever becomes of its file.
+func TestDropWithAnOrphan(t *testing.T) {
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 2)
+	file := filepath.Join(dir, "scans", s.ID, "001.jpg")
+	// A directory that is not empty cannot be removed as a file.
+	if err := errors.Join(os.Remove(file), os.MkdirAll(filepath.Join(file, "x"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(old)
+	if err := s.Drop(1); err != nil {
+		t.Errorf("Drop: %v, want the page dropped", err)
+	}
+	if pages := s.PageList(); len(pages) != 1 || pages[0].File != "002.jpg" {
+		t.Errorf("pages = %+v, want only 002.jpg", pages)
+	}
+	if !strings.Contains(logged.String(), "001.jpg") {
+		t.Errorf("log = %q, want the file that stays", logged.String())
+	}
+}
+
+// TestDropRemovesTheRenders: the rendered pictures of a page show it too, so
+// they go with it, and those of the other pages stay.
+func TestDropRemovesTheRenders(t *testing.T) {
+	st, dir := newStore(t)
+	s := newSession(t, st)
+	addPages(t, s, 2)
+	var renders []string
+	for i := range 2 {
+		if err := s.Update(i+1, "", func(p *Page) error { p.MirrorX = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		p := s.PageList()[i]
+		rc, _, err := s.OpenPage(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc.Close()
+		renders = append(renders, filepath.Join(dir, "scans", s.ID,
+			fmt.Sprintf("%s.render-%s-%s.tmp", manifestName, p.File, p.EditKey())))
+		if _, err := os.Stat(renders[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Drop(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(renders[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the rendered picture of the dropped page is still there: %v", err)
+	}
+	if _, err := os.Stat(renders[1]); err != nil {
+		t.Errorf("the rendered picture of the other page: %v", err)
 	}
 }
 

@@ -200,11 +200,75 @@ func (c *Client) findCorrespondent(ctx context.Context, name string) (Item, bool
 	return *match, true, nil
 }
 
-// Document is a filed document: its id, its title and its pages.
+// Document is a filed document: its id, its title, its pages and its archive
+// serial number, which is 0 when it has none.
 type Document struct {
 	ID    int
 	Title string
 	Pages int
+	ASN   int
+}
+
+// filed is a Document from the fields Paperless answers with. A page count or
+// serial number it has not set, or one below zero, is 0.
+func filed(id int, title string, pages, asn *int) Document {
+	doc := Document{ID: id, Title: title}
+	if pages != nil {
+		doc.Pages = max(0, *pages)
+	}
+	if asn != nil {
+		doc.ASN = max(0, *asn)
+	}
+	return doc
+}
+
+// ByASN is the filed document whose archive serial number is asn.
+func (c *Client) ByASN(ctx context.Context, asn int) (Document, bool, error) {
+	var p struct {
+		Results []struct {
+			ID                  int    `json:"id"`
+			Title               string `json:"title"`
+			PageCount           *int   `json:"page_count"`
+			ArchiveSerialNumber *int   `json:"archive_serial_number"`
+		} `json:"results"`
+	}
+	q := url.Values{"archive_serial_number": {strconv.Itoa(asn)}, "fields": {"id,title,page_count,archive_serial_number"}}
+	if err := c.getJSON(ctx, "/api/documents/", q, &p); err != nil {
+		return Document{}, false, err
+	}
+	for _, d := range p.Results {
+		if d.ArchiveSerialNumber != nil && *d.ArchiveSerialNumber != asn {
+			continue
+		}
+		return filed(d.ID, d.Title, d.PageCount, d.ArchiveSerialNumber), true, nil
+	}
+	return Document{}, false, nil
+}
+
+// HighestASN is the highest archive serial number among Paperless's documents
+// from through to, or 0 when none is in that range. Paperless filters the
+// list and orders it by the number descending, so the first document holds
+// the highest.
+func (c *Client) HighestASN(ctx context.Context, from, to int) (int, error) {
+	var p struct {
+		Results []struct {
+			ArchiveSerialNumber *int `json:"archive_serial_number"`
+		} `json:"results"`
+	}
+	q := url.Values{
+		"archive_serial_number__gte": {strconv.Itoa(from)},
+		"archive_serial_number__lte": {strconv.Itoa(to)},
+		"ordering":                   {"-archive_serial_number"},
+		"fields":                     {"archive_serial_number"},
+		"page_size":                  {"1"},
+	}
+	if err := c.getJSON(ctx, "/api/documents/", q, &p); err != nil {
+		return 0, err
+	}
+	if len(p.Results) == 0 || p.Results[0].ArchiveSerialNumber == nil {
+		return 0, nil
+	}
+	return max(0, *p.Results[0].ArchiveSerialNumber), nil
 }
 
 // FindByFileName is every filed document whose original file name is name,
@@ -214,13 +278,14 @@ type Document struct {
 func (c *Client) FindByFileName(ctx context.Context, name string) ([]Document, error) {
 	var p struct {
 		Results []struct {
-			ID           int    `json:"id"`
-			Title        string `json:"title"`
-			OriginalName string `json:"original_file_name"`
-			PageCount    *int   `json:"page_count"`
+			ID                  int    `json:"id"`
+			Title               string `json:"title"`
+			OriginalName        string `json:"original_file_name"`
+			PageCount           *int   `json:"page_count"`
+			ArchiveSerialNumber *int   `json:"archive_serial_number"`
 		} `json:"results"`
 	}
-	q := url.Values{"original_filename__iexact": {name}, "fields": {"id,title,original_file_name,page_count"}, "page_size": {"1000"}}
+	q := url.Values{"original_filename__iexact": {name}, "fields": {"id,title,original_file_name,page_count,archive_serial_number"}, "page_size": {"1000"}}
 	if err := c.getJSON(ctx, "/api/documents/", q, &p); err != nil {
 		return nil, err
 	}
@@ -229,11 +294,7 @@ func (c *Client) FindByFileName(ctx context.Context, name string) ([]Document, e
 		if !strings.EqualFold(d.OriginalName, name) {
 			continue
 		}
-		doc := Document{ID: d.ID, Title: d.Title}
-		if d.PageCount != nil {
-			doc.Pages = max(0, *d.PageCount)
-		}
-		docs = append(docs, doc)
+		docs = append(docs, filed(d.ID, d.Title, d.PageCount, d.ArchiveSerialNumber))
 	}
 	slices.SortFunc(docs, func(a, b Document) int { return cmp.Compare(a.ID, b.ID) })
 	return docs, nil

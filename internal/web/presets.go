@@ -3,6 +3,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/helper"
 	"github.com/nemesis398/skra/internal/presets"
+	"github.com/nemesis398/skra/internal/scan"
 )
 
 // The Scan tab's preset row. The file is read on every request, so a hand
@@ -56,9 +59,9 @@ func (s *Server) presetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /presets/print/update", s.presetUpdate(presets.Print))
 }
 
-// presetsOff answers 404 and says so when the config has no presets file.
-func (s *Server) presetsOff(w http.ResponseWriter) bool {
-	if s.deps.Presets != "" {
+// presetsOff answers 404 and says so when the desk has no presets file.
+func (d *desk) presetsOff(w http.ResponseWriter) bool {
+	if d.presets != "" {
 		return false
 	}
 	reply(w, http.StatusNotFound, presetsOffText)
@@ -70,8 +73,8 @@ func (s *Server) presetsOff(w http.ResponseWriter) bool {
 // readPresets reads the presets file afresh. A file that is not there is an
 // empty one with the zero stamp, which Write then creates. The sentence is
 // what to tell about a file that cannot be read, empty when it can.
-func (s *Server) readPresets() (f *presets.File, stamp presets.Stamp, sentence string) {
-	f, stamp, err := presets.Load(s.deps.Presets)
+func (d *desk) readPresets() (f *presets.File, stamp presets.Stamp, sentence string) {
+	f, stamp, err := presets.Load(d.presets)
 	switch {
 	case err == nil:
 		return f, stamp, ""
@@ -128,12 +131,12 @@ func replyRefusal(w http.ResponseWriter, e *presetRefusal) {
 // back, refusing when the file changed in between. It returns the new stamp.
 // An error from edit is turned into an answer by refuseEdit; the error of
 // editPresets is a *presetRefusal.
-func (s *Server) editPresets(posted string, edit func(*presets.File) error) (presets.Stamp, *presetRefusal) {
+func (d *desk) editPresets(posted string, edit func(*presets.File) error) (presets.Stamp, *presetRefusal) {
 	want, err := presets.ParseStamp(posted)
 	if err != nil {
 		return presets.Stamp{}, refuse(http.StatusBadRequest, pickStampText)
 	}
-	f, got, sentence := s.readPresets()
+	f, got, sentence := d.readPresets()
 	if sentence != "" {
 		return presets.Stamp{}, refuse(http.StatusConflict, sentence)
 	}
@@ -147,7 +150,7 @@ func (s *Server) editPresets(posted string, edit func(*presets.File) error) (pre
 		}
 		return presets.Stamp{}, refuseEdit(err)
 	}
-	next, err := presets.Write(s.deps.Presets, f, got)
+	next, err := presets.Write(d.presets, f, got)
 	switch {
 	case err == nil:
 		return next, nil
@@ -208,10 +211,11 @@ func hasSep(path []string) bool {
 }
 
 func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	v := presetListView{Kind: "scan", Stamp: stamp.String(), Problem: sentence}
 	if sentence == "" {
 		v.Folders = append(v.Folders, presetOption{"", "scan"})
@@ -230,22 +234,31 @@ func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
 	s.fragment(w, "presets", v, renderFailedText)
 }
 
+// printPresetList gives the flat list of print presets, or the sentence for
+// a file that cannot be read.
+func (d *desk) printPresetList() (opts []presetOption, stamp presets.Stamp, problem string) {
+	f, stamp, problem := d.readPresets()
+	if problem != "" {
+		return nil, stamp, problem
+	}
+	for _, e := range f.Entries(presets.Print) {
+		if e.Problem != "" || e.Folder || len(e.Ref.Path) != 1 || hasSep(e.Ref.Path) {
+			continue
+		}
+		opts = append(opts, presetOption{e.Ref.Path[0], e.Ref.Path[0]})
+	}
+	return opts, stamp, ""
+}
+
 // presetListPrint is the print row's preset select: the flat list, without
 // folders.
 func (s *Server) presetListPrint(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
-	f, stamp, sentence := s.readPresets()
-	v := presetListView{Kind: "print", Stamp: stamp.String(), Problem: sentence}
-	if sentence == "" {
-		for _, e := range f.Entries(presets.Print) {
-			if e.Problem != "" || e.Folder || len(e.Ref.Path) != 1 || hasSep(e.Ref.Path) {
-				continue
-			}
-			v.Options = append(v.Options, presetOption{e.Ref.Path[0], e.Ref.Path[0]})
-		}
-	}
+	opts, stamp, problem := d.printPresetList()
+	v := presetListView{Kind: "print", Stamp: stamp.String(), Problem: problem, Options: opts}
 	s.fragment(w, "presets", v, renderFailedText)
 }
 
@@ -260,10 +273,14 @@ type presetField struct {
 	Own   bool    `json:"own,omitempty"`
 }
 
+// presetPicked is the answer to a pick. Gone is the printer a print preset
+// names when there is no such queue: the row can still take the other values,
+// but nothing may be printed on another printer without the person.
 type presetPicked struct {
 	Fields map[string]presetField `json:"fields"`
 	Notes  []string               `json:"notes"`
 	Stamp  string                 `json:"stamp"`
+	Gone   string                 `json:"gone,omitempty"`
 }
 
 // isPreset says the path names a preset, not a folder.
@@ -282,9 +299,9 @@ func isPreset(f *presets.File, path []string) bool {
 }
 
 func (s *Server) listedScanners(ctx context.Context) []escl.Scanner {
-	s.scanMu.Lock()
+	s.scannersMu.Lock()
 	list := slices.Clone(s.scanners)
-	s.scanMu.Unlock()
+	s.scannersMu.Unlock()
 	if len(list) == 0 {
 		list, _ = s.listScanners(ctx)
 	}
@@ -327,13 +344,29 @@ var (
 	colorKey    = map[string]string{"RGB24": "color", "Grayscale8": "gray", "BlackAndWhite1": "bw"}
 )
 
+// turnLabel is the word of a turn in the form and in a note.
+func turnLabel(turn string) string {
+	switch turn {
+	case "none":
+		return "as scanned"
+	case "a3-90":
+		return "A3 90°"
+	case "a3-180":
+		return "A3 180°"
+	case "a3-270":
+		return "A3 270°"
+	}
+	return turn
+}
+
 func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
 	path := q["p"]
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	if sentence != "" {
 		scanReply(w, http.StatusConflict, sentence, "need")
 		return
@@ -363,8 +396,8 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 
 	// A scan that has pages keeps its scanner and resolution.
 	locked := false
-	if id := q.Get("session"); id != "" && s.deps.Scans != nil {
-		if sess, err := s.deps.Scans.Get(id); err == nil && len(sess.PageList()) > 0 {
+	if id := q.Get("session"); id != "" && d.scans != nil {
+		if sess, err := d.scans.Get(id); err == nil && len(sess.PageList()) > 0 {
 			locked = true
 		}
 	}
@@ -379,6 +412,13 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				return "", false
 			}
 			return strconv.Itoa(n), true
+		}
+		if rf.Key == "searchable" {
+			var b bool
+			if json.Unmarshal(rf.Value, &b) != nil {
+				return "", false
+			}
+			return strconv.FormatBool(b), true
 		}
 		var t string
 		if json.Unmarshal(rf.Value, &t) != nil {
@@ -418,7 +458,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 	if haveTarget {
 		if c, err := s.scannerClient(target.URL); err == nil {
 			if caps, err := s.scannerCaps(ctx, c, target.URL, false); err == nil {
-				form, haveForm = formFor(caps), true
+				form, haveForm = formFor(caps, s.uprightAvailable()), true
 			}
 		}
 	}
@@ -471,12 +511,26 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			ans.Fields["size"] = field(rf, t)
-		case "resolution":
-			if set && locked {
-				note(sessionLockedTxt)
+		case "turn":
+			if !set {
+				ans.Fields["turn"] = field(rf, "")
 				continue
 			}
+			if t == turnUpright && !s.uprightAvailable() {
+				note("%s", (&helper.Missing{Program: "tesseract"}).Error())
+				ans.Fields["turn"] = field(presets.Resolved{}, "")
+				continue
+			}
+			if haveForm && !offers(form.Turn, t) {
+				notOffered("turn", turnLabel(t))
+				continue
+			}
+			ans.Fields["turn"] = field(rf, t)
+		case "resolution":
 			if locked {
+				if set {
+					note(sessionLockedTxt)
+				}
 				continue
 			}
 			if set && haveForm && !offers(form.Resolution, t) {
@@ -491,7 +545,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			}
 			ans.Fields["resolution"] = field(rf, t)
 		case "destination":
-			if set && t == "paperless" && s.deps.Paperless == nil {
+			if set && t == "paperless" && d.paperless == nil {
 				note(noPaperlessText)
 			}
 			ans.Fields["destination"] = field(rf, t)
@@ -500,16 +554,32 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				ans.Fields["folder"] = field(rf, "")
 				continue
 			}
-			if _, ok := s.configFolder(t); !ok {
-				note("%s names the folder %q, which is not in skrá's config.", name, t)
+			folder, err := d.presetFolder(t)
+			if err != nil {
+				note("%s names the folder %q, which skrá cannot use: %s Pick the folder again.", name, t, err.Error())
 				ans.Fields["folder"] = field(presets.Resolved{}, "")
 				continue
 			}
-			ans.Fields["folder"] = field(rf, t)
+			ans.Fields["folder"] = field(rf, folder)
 		case "title":
 			if set {
 				ans.Fields["title"] = field(rf, t)
 			}
+		case "split_name":
+			if set || rf.Own {
+				ans.Fields["split_name"] = field(rf, t)
+			}
+		case "searchable":
+			if !set {
+				ans.Fields["searchable"] = field(rf, "")
+				continue
+			}
+			if t == "true" && !s.uprightAvailable() {
+				note("%s", (&helper.Missing{Program: "tesseract"}).Error())
+				ans.Fields["searchable"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["searchable"] = field(rf, t)
 		default: // format, document_type, correspondent
 			ans.Fields[rf.Key] = field(rf, t)
 		}
@@ -517,16 +587,6 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(ans)
-}
-
-// configFolder finds the scan folder of that exact name.
-func (s *Server) configFolder(name string) (string, bool) {
-	for _, f := range s.folders() {
-		if f.Name == name {
-			return f.Path, true
-		}
-	}
-	return "", false
 }
 
 // field is the form's value v for rf. An unset rf, or one that holds null,
@@ -570,7 +630,7 @@ func jsonText(s string) json.RawMessage {
 // With all, every field of the start row and the save row is wanted; without
 // it only the keys that are posted, as an update posts the ones that were
 // changed by hand.
-func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (presets.Values, *presetRefusal) {
+func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bool) (presets.Values, *presetRefusal) {
 	out := presets.Values{}
 	bad := func(text string) (presets.Values, *presetRefusal) { return nil, refuse(http.StatusBadRequest, text) }
 
@@ -598,6 +658,26 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 			out["source"] = jsonText("feeder")
 		}
 	}
+	if all || f.Has("blank") {
+		v := f.Get("blank")
+		if v == "" && all {
+			if f.Get("duplex") == "true" {
+				v = "leave-out"
+			} else {
+				v = "keep"
+			}
+		}
+		switch v {
+		case "":
+			if !all {
+				out["blank"] = json.RawMessage("null")
+			}
+		case "leave-out", "keep":
+			out["blank"] = jsonText(v)
+		default:
+			return bad("Pick leave out or keep for blank pages.")
+		}
+	}
 	if all || f.Has("color") {
 		word, ok := colorKey[f.Get("color")]
 		if !ok {
@@ -614,9 +694,23 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 	}
 	if all || f.Has("size") {
 		if !slices.ContainsFunc(scanSizes, func(p paperSize) bool { return p.Name == f.Get("size") }) {
-			return bad("Pick A4, Letter or A3.")
+			return bad("Pick automatic, A4, Letter or A3.")
 		}
 		out["size"] = jsonText(f.Get("size"))
+	}
+	if f.Has("turn") {
+		v := f.Get("turn")
+		if v == "" && all {
+			v = "none"
+		}
+		switch v {
+		case "":
+			out["turn"] = json.RawMessage("null")
+		case "none", "upright", "a3-90", "a3-180", "a3-270":
+			out["turn"] = jsonText(v)
+		default:
+			return bad("Pick as scanned, upright or an A3 turn.")
+		}
 	}
 
 	dest := f.Get("destination")
@@ -626,7 +720,7 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 	switch dest {
 	case "", "folder":
 	case "paperless":
-		if s.deps.Paperless == nil {
+		if d.paperless == nil {
 			return bad(noPaperlessText)
 		}
 	default:
@@ -641,13 +735,14 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 	wantFolder := f.Has("folder") && !all || all && dest == "folder"
 	if wantFolder {
 		name := f.Get("folder")
-		if folders := s.folders(); name == "" && len(folders) == 1 {
-			name = folders[0].Name // the save row has no folder select with one folder
+		if name == "" && len(d.folders) == 1 {
+			name = folderParam(d.folders[0].Path) // the save row has no folder select with one folder
 		}
-		if _, ok := s.configFolder(name); !ok {
-			return bad("That folder is not in skrá's config. Pick one of the folders in the list.")
+		folder, err := d.presetFolder(name)
+		if err != nil {
+			return bad(err.Error())
 		}
-		out["folder"] = jsonText(name)
+		out["folder"] = jsonText(d.folderWord(folder))
 	}
 	if f.Has("format") && !all || all && dest == "folder" {
 		switch f.Get("format") {
@@ -655,6 +750,34 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 			out["format"] = jsonText(f.Get("format"))
 		default:
 			return bad(pickFormatText)
+		}
+	}
+	if f.Has("split_name") && !all || all && dest == "folder" {
+		v, ref := presetFormText(f, "split_name")
+		if ref != nil {
+			return nil, ref
+		}
+		if v == "" {
+			if !all {
+				out["split_name"] = json.RawMessage("null")
+			}
+		} else {
+			if err := scan.CheckSplitName(v); err != nil {
+				return nil, refuse(http.StatusBadRequest, err.Error())
+			}
+			out["split_name"] = jsonText(v)
+		}
+	}
+	if f.Has("searchable") && !all || all && dest == "folder" {
+		switch v := f.Get("searchable"); v {
+		case "":
+			if !all {
+				out["searchable"] = json.RawMessage("null")
+			}
+		case "true", "false":
+			out["searchable"] = json.RawMessage(v)
+		default:
+			return bad("Searchable text is on or off.")
 		}
 	}
 	for _, key := range []string{"document_type", "correspondent"} {
@@ -698,11 +821,15 @@ func postedForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 
 // presetFormValues is the values of a posted form for the tree. A print row
 // has no folder and no fields that depend on a destination.
-func (s *Server) presetFormValues(ctx context.Context, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
+func (s *Server) presetFormValues(ctx context.Context, d *desk, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
 	if tree == presets.Print {
-		return s.printValues(ctx, f, all)
+		var has url.Values
+		if !all {
+			has = d.printPresetHas(f["p"])
+		}
+		return s.printValues(ctx, f, has, all)
 	}
-	return s.presetValues(ctx, f, all)
+	return s.presetValues(ctx, d, f, all)
 }
 
 // askReplace turns the error about a taken name into the question whether to
@@ -727,7 +854,8 @@ func askReplace(file *presets.File, target presets.Ref, replace bool, err error)
 // presetSave saves the form as a new preset of the tree.
 func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.presetsOff(w) {
+		d := s.desk(r)
+		if d.presetsOff(w) {
 			return
 		}
 		f, ok := postedForm(w, r)
@@ -741,7 +869,7 @@ func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 		defer cancel()
-		values, refusal := s.presetFormValues(ctx, tree, f, true)
+		values, refusal := s.presetFormValues(ctx, d, tree, f, true)
 		if refusal != nil {
 			replyRefusal(w, refusal)
 			return
@@ -752,7 +880,7 @@ func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 		}
 		replace := f.Get("replace") == "true"
 		target := presets.Ref{Tree: tree, Path: append(slices.Clone(folder.Path), name)}
-		_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+		_, refusal = d.editPresets(f.Get("stamp"), func(file *presets.File) error {
 			err := file.Save(folder, name, values, replace)
 			if errors.Is(err, presets.ErrNoEntry) {
 				return refuse(http.StatusNotFound, goneFolderText)
@@ -774,7 +902,8 @@ func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 // presetUpdate writes the changed fields of the form into the preset.
 func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.presetsOff(w) {
+		d := s.desk(r)
+		if d.presetsOff(w) {
 			return
 		}
 		f, ok := postedForm(w, r)
@@ -783,7 +912,7 @@ func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 		defer cancel()
-		values, refusal := s.presetFormValues(ctx, tree, f, false)
+		values, refusal := s.presetFormValues(ctx, d, tree, f, false)
 		if refusal != nil {
 			replyRefusal(w, refusal)
 			return
@@ -793,7 +922,7 @@ func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 			return
 		}
 		target := presets.Ref{Tree: tree, Path: f["p"]}
-		_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+		_, refusal = d.editPresets(f.Get("stamp"), func(file *presets.File) error {
 			return file.Update(target, values)
 		})
 		if refusal != nil {
@@ -810,6 +939,47 @@ func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 
 // --- the print row ---
 
+// printPresetHas is what the print preset at path gives, by field, as a form
+// would post it; nothing for one that cannot be read, which the update then
+// says itself.
+func (d *desk) printPresetHas(path []string) url.Values {
+	has := url.Values{}
+	f, _, sentence := d.readPresets()
+	if sentence != "" {
+		return has
+	}
+	resolved, err := f.Resolve(presets.Ref{Tree: presets.Print, Path: path})
+	if err != nil {
+		return has
+	}
+	for _, rf := range resolved {
+		if text, ok := resolvedText(rf); ok {
+			has.Set(rf.Key, text)
+		}
+	}
+	return has
+}
+
+// resolvedText is the value of a preset's field as the row writes it.
+func resolvedText(rf presets.Resolved) (string, bool) {
+	if rf.Value == nil {
+		return "", false
+	}
+	var v any
+	if json.Unmarshal(rf.Value, &v) != nil {
+		return "", false
+	}
+	switch v := v.(type) {
+	case string:
+		return v, true
+	case float64:
+		return strconv.Itoa(int(v)), true
+	case bool:
+		return strconv.FormatBool(v), true
+	}
+	return "", false
+}
+
 // isPrintPreset says the path names a print preset.
 func isPrintPreset(f *presets.File, path []string) bool {
 	if len(path) != 1 {
@@ -822,79 +992,39 @@ func isPrintPreset(f *presets.File, path []string) bool {
 // qualityEnum maps the word a preset keeps to the IPP enum, as a string.
 var qualityEnum = map[string]string{"draft": "3", "normal": "4", "high": "5"}
 
-// twoSided is the one 2-sided choice the print row offers for a queue: the
-// long edge when it lists it, else the first 2-sided keyword it lists.
-func twoSided(sides []string) string {
-	if slices.Contains(sides, "two-sided-long-edge") {
-		return "two-sided-long-edge"
+// printPresetAt works out what the print preset at path comes to among the
+// queues, for the queue named fallback (the one the row shows). It gives the
+// fields and notes the print row shows, the queue the preset chose or the
+// fallback, all queues, and whether there is a queue. A refusal is the
+// sentence and status to answer with.
+func (s *Server) printPresetAt(ctx context.Context, d *desk, path []string, fallback string) (ans presetPicked, target cups.Printer, haveTarget bool, all []cups.Printer, ref *presetRefusal) {
+	if d.presets == "" {
+		return ans, target, false, nil, refuse(http.StatusNotFound, presetsOffText)
 	}
-	for _, s := range sides {
-		if strings.HasPrefix(s, "two-sided") {
-			return s
-		}
-	}
-	return ""
-}
-
-// printPresetPick says what the print row should show for a preset, in the
-// row's own terms: the queue first, and for each other field the queue's
-// default when the queue does not list what the preset asks for.
-func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
-		return
-	}
-	q := r.URL.Query()
-	path := q["p"]
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	if sentence != "" {
-		scanReply(w, http.StatusConflict, sentence, "need")
-		return
+		return ans, target, false, nil, refuse(http.StatusConflict, sentence)
 	}
 	if !isPrintPreset(f, path) {
-		scanReply(w, http.StatusNotFound, noPresetText, "need")
-		return
+		return ans, target, false, nil, refuse(http.StatusNotFound, noPresetText)
 	}
 	resolved, err := f.Resolve(presets.Ref{Tree: presets.Print, Path: path})
 	if err != nil {
-		e := refuseEdit(err)
-		scanReply(w, e.Status, e.Text, "need")
-		return
+		return ans, target, false, nil, refuseEdit(err)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
-	defer cancel()
-	all, err := s.deps.CUPS.Printers(ctx)
+	all, err = s.deps.CUPS.Printers(ctx)
 	if err != nil {
-		scanReply(w, http.StatusBadGateway, err.Error(), "bad")
-		return
+		return ans, target, false, nil, refuse(http.StatusBadGateway, err.Error())
 	}
 	labels := shortNames(all)
 
 	name := path[0]
-	ans := presetPicked{Fields: map[string]presetField{}, Notes: []string{}, Stamp: stamp.String()}
+	ans = presetPicked{Fields: map[string]presetField{}, Notes: []string{}, Stamp: stamp.String()}
 	note := func(format string, a ...any) {
 		n := fmt.Sprintf(format, a...)
 		if !slices.Contains(ans.Notes, n) {
 			ans.Notes = append(ans.Notes, n)
 		}
-	}
-	// text is the value of a field as the row writes it.
-	text := func(rf presets.Resolved) (string, bool) {
-		if rf.Value == nil {
-			return "", false
-		}
-		var v any
-		if json.Unmarshal(rf.Value, &v) != nil {
-			return "", false
-		}
-		switch v := v.(type) {
-		case string:
-			return v, true
-		case float64:
-			return strconv.Itoa(int(v)), true
-		case bool:
-			return strconv.FormatBool(v), true
-		}
-		return "", false
 	}
 	values := map[string]presets.Resolved{}
 	for _, rf := range resolved {
@@ -905,27 +1035,33 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The queue the row will have: the preset's, or the one it shows now.
-	var target cups.Printer
-	haveTarget := false
-	if t, ok := text(values["printer"]); ok {
+	if t, ok := resolvedText(values["printer"]); ok {
 		if p, found := findQueue(all, t); found {
 			target, haveTarget = p, true
 			ans.Fields["printer"] = field(values["printer"], p.Name)
 		} else {
+			ans.Gone = t
 			note("%s names the printer %q, which is not here.", name, t)
 		}
 	}
 	if !haveTarget {
-		if p, found := findQueue(all, q.Get("printer")); found && q.Get("printer") != "" {
+		if p, found := findQueue(all, fallback); found && fallback != "" {
 			target, haveTarget = p, true
 		}
 	}
 	unlisted := func(what string) {
 		note("%s asks for %s, which %s does not list. The default stays.", name, what, labels[target.Name])
 	}
+	var qo cups.QueueOptions
+	paper := ""
+	if haveTarget {
+		qo = s.queueOptions(ctx, target.Name)
+		paper = target.MediaDefault
+	}
+	sidesVal := ""
 
 	for _, rf := range resolved {
-		t, set := text(rf)
+		t, set := resolvedText(rf)
 		switch rf.Key {
 		case "printer":
 			continue // above
@@ -937,11 +1073,7 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 				unlisted(words("sides", t))
 				ans.Fields["sides"] = field(presets.Resolved{}, "")
 			default:
-				// The row offers 1-sided and one 2-sided choice.
-				if two := twoSided(target.SidesSupported); haveTarget && strings.HasPrefix(t, "two-sided") && two != "" && t != two {
-					note("%s asks for %s. The row offers one 2-sided choice, %s, so that is used.", name, words("sides", t), words("sides", two))
-					t = two
-				}
+				sidesVal = t
 				ans.Fields["sides"] = field(rf, t)
 			}
 		case "color":
@@ -966,26 +1098,129 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 			}
 		case "paper":
 			if set && haveTarget && !slices.Contains(target.MediaSupported, t) {
-				unlisted(words("paper", t) + " paper")
+				// Only the queue the preset names is known to have meant this size.
+				var named cups.QueueOptions
+				if _, ok := ans.Fields["printer"]; ok {
+					named = qo
+				}
+				unlisted(paperWords(named, t) + " paper")
 				ans.Fields["paper"] = field(presets.Resolved{}, "")
 				continue
 			}
+			if set {
+				paper = t
+			}
 			ans.Fields["paper"] = field(rf, t)
+		case "tray":
+			if set && haveTarget && !hasChoice(qo.Trays, t) {
+				unlisted(t)
+				ans.Fields["tray"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["tray"] = field(rf, t)
+		case "type":
+			if set && haveTarget && !hasChoice(qo.Types, t) {
+				unlisted(t)
+				ans.Fields["type"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["type"] = field(rf, t)
+		case "borderless":
+			switch {
+			case !set:
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
+			case t != "true":
+				ans.Fields["borderless"] = field(rf, "false")
+			case edgePaper(qo, paper): // is borderless without being asked
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
+			case haveTarget && qo.BorderlessFor(paper) == "":
+				note("%s asks for borderless, which %s cannot print on that paper. The default stays.", name, labels[target.Name])
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
+			case twoSided(sidesVal):
+				note("%s asks for borderless on both sides, which %s cannot print. The default stays.", name, labels[target.Name])
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
+			default:
+				ans.Fields["borderless"] = field(rf, "true")
+			}
+		case "pages":
+			if set {
+				if _, err := ParseRanges(t); err != nil {
+					note("%s asks for pages %s, which is not like 1-3, 5. The default stays.", name, t)
+					ans.Fields["pages"] = field(presets.Resolved{}, "")
+					continue
+				}
+			}
+			ans.Fields["pages"] = field(rf, t)
+		case "per_sheet":
+			if set {
+				if n, err := strconv.Atoi(t); err != nil || !slices.Contains(perSheet, n) {
+					ans.Fields["per_sheet"] = field(presets.Resolved{}, "")
+					continue
+				}
+			}
+			ans.Fields["per_sheet"] = field(rf, t)
+		case "scaling":
+			if set && t != "fit" && t != "actual" {
+				ans.Fields["scaling"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["scaling"] = field(rf, t)
 		default: // copies, hold
 			ans.Fields[rf.Key] = field(rf, t)
 		}
+	}
+	if twoSided(sidesVal) && edgePaper(qo, paper) {
+		note("%s asks for %s on a borderless paper, which %s cannot print. It prints on one side.", name, words("sides", sidesVal), labels[target.Name])
+		ans.Fields["sides"] = field(presets.Resolved{}, "")
+	}
+	return ans, target, haveTarget, all, nil
+}
+
+// printPresetPick says what the print row should show for a preset, in the
+// row's own terms: the queue first, and for each other field the queue's
+// default when the queue does not list what the preset asks for.
+func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
+		return
+	}
+	q := r.URL.Query()
+	ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
+	defer cancel()
+	ans, _, _, _, ref := s.printPresetAt(ctx, d, q["p"], q.Get("printer"))
+	if ref != nil {
+		class := "need"
+		if ref.Status >= 500 {
+			class = "bad"
+		}
+		scanReply(w, ref.Status, ref.Text, class)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(ans)
 }
 
+// printFieldsOf turns the fields a print preset gives into the form values
+// printJobOptions reads. A field left at the queue's default is left out.
+func printFieldsOf(p presetPicked) url.Values {
+	f := url.Values{}
+	for k, pf := range p.Fields {
+		if pf.Value != nil {
+			f.Set(k, *pf.Value)
+		}
+	}
+	return f
+}
+
 // printValues turns the fields the print row posts into the values of a
 // preset: those that are posted and not empty, each checked against the queue
 // the row shows (queue) or names (printer) when the page says which. An empty
 // paper is the printer's default: a save leaves it out, and an update (not
-// all) clears the paper the preset had.
-func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (presets.Values, *presetRefusal) {
+// all) clears the paper the preset had. has is what the preset holds before an
+// update, which posts only what changed: borderless depends on the paper and
+// the sides, and these may be the preset's.
+func (s *Server) printValues(ctx context.Context, f, has url.Values, all bool) (presets.Values, *presetRefusal) {
 	out := presets.Values{}
 	bad := func(text string) (presets.Values, *presetRefusal) { return nil, refuse(http.StatusBadRequest, text) }
 
@@ -1016,6 +1251,10 @@ func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (prese
 		}
 		out["sides"] = jsonText(v)
 	}
+	var qo cups.QueueOptions
+	if haveTarget {
+		qo = s.queueOptions(ctx, target.Name)
+	}
 	if v := f.Get("color"); v != "" {
 		if v != "color" && v != "monochrome" || haveTarget && !slices.Contains(target.ColorSupported, v) {
 			return bad("Pick color or gray.")
@@ -1038,6 +1277,113 @@ func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (prese
 	} else if !all && f.Has("paper") {
 		out["paper"] = json.RawMessage("null")
 	}
+	if f.Has("tray") {
+		v, ref := presetFormText(f, "tray")
+		if ref != nil {
+			return nil, ref
+		}
+		switch {
+		case v == "":
+			if !all {
+				out["tray"] = json.RawMessage("null")
+			}
+		case haveTarget && !hasChoice(qo.Trays, v):
+			return bad(trayText)
+		default:
+			out["tray"] = jsonText(v)
+		}
+	}
+	if f.Has("type") {
+		v, ref := presetFormText(f, "type")
+		if ref != nil {
+			return nil, ref
+		}
+		switch {
+		case v == "":
+			if !all {
+				out["type"] = json.RawMessage("null")
+			}
+		case haveTarget && !hasChoice(qo.Types, v):
+			return bad(typeText)
+		default:
+			out["type"] = jsonText(v)
+		}
+	}
+	if f.Has("borderless") {
+		switch v := f.Get("borderless"); v {
+		case "":
+			if !all {
+				out["borderless"] = json.RawMessage("null")
+			}
+		case "true", "false", "yes", "no":
+			out["borderless"] = json.RawMessage(strconv.FormatBool(v == "true" || v == "yes"))
+		default:
+			return bad("Pick borderless yes or no.")
+		}
+	}
+	will := func(key string) string { // what the preset holds after this
+		if f.Has(key) {
+			return strings.TrimSpace(f.Get(key))
+		}
+		return has.Get(key)
+	}
+	paper := cmp.Or(will("paper"), target.MediaDefault)
+	if (f.Has("paper") || f.Has("sides")) && twoSided(will("sides")) && edgePaper(qo, paper) {
+		return bad(borderlessSidesText)
+	}
+	if b := will("borderless"); (b == "true" || b == "yes") && (f.Has("borderless") || f.Has("paper") || f.Has("sides")) {
+		if twoSided(will("sides")) {
+			return bad(borderlessSidesText)
+		}
+		if haveTarget && qo.BorderlessFor(paper) == "" {
+			return bad(borderlessText)
+		}
+	}
+	if f.Has("pages") {
+		v, ref := presetFormText(f, "pages")
+		if ref != nil {
+			return nil, ref
+		}
+		switch {
+		case v == "":
+			if !all {
+				out["pages"] = json.RawMessage("null")
+			}
+		default:
+			if _, err := ParseRanges(v); err != nil {
+				return bad(pagesText)
+			}
+			out["pages"] = jsonText(v)
+		}
+	}
+	if f.Has("per_sheet") {
+		v := strings.TrimSpace(f.Get("per_sheet"))
+		switch v {
+		case "":
+			if !all {
+				out["per_sheet"] = json.RawMessage("null")
+			}
+		default:
+			n, err := strconv.Atoi(v)
+			if err != nil || !slices.Contains(perSheet, n) {
+				return bad(perSheetText)
+			}
+			out["per_sheet"] = json.RawMessage(strconv.Itoa(n))
+		}
+	}
+	if f.Has("scaling") {
+		v := strings.TrimSpace(f.Get("scaling"))
+		switch v {
+		case "":
+			if !all {
+				out["scaling"] = json.RawMessage("null")
+			}
+		case "fit", "actual":
+			out["scaling"] = jsonText(v)
+		default:
+			return bad(scalingText)
+		}
+	}
 	if v := f.Get("copies"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < minCopies || n > maxCopies {
@@ -1050,7 +1396,7 @@ func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (prese
 	case "true", "false":
 		out["hold"] = json.RawMessage(f.Get("hold"))
 	default:
-		return bad("Pick print now or hold first.")
+		return bad("Pick whether the job waits in the queue.")
 	}
 	return out, nil
 }

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -144,14 +145,14 @@ func TestSaveNeverOverwrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := Save(s, folder, "X", "pdf", saveNow)
+	got, err := Save(s, folder, "X", "pdf", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{filepath.Join(folder, "2026-11-14 X (2).pdf")}; !slices.Equal(got, want) {
 		t.Fatalf("paths = %q, want %q", got, want)
 	}
-	got, err = Save(s, folder, "X", "pdf", saveNow)
+	got, err = Save(s, folder, "X", "pdf", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestSaveNeverOverwrites(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "2026-11-14 Y 2.jpg"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err = Save(s, folder, "Y", "jpeg", saveNow)
+	got, err = Save(s, folder, "Y", "jpeg", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +196,7 @@ func TestSaveModesAndFolder(t *testing.T) {
 	before := listing(t, sdir)
 	for _, format := range []string{"pdf", "jpeg", "png"} {
 		sub := filepath.Join(folder, format)
-		got, err := Save(s, sub, "Mode", format, saveNow)
+		got, err := Save(s, sub, "Mode", format, [][]Page{s.OutPages()}, nil, saveNow)
 		if err != nil {
 			t.Fatal(format, err)
 		}
@@ -241,7 +242,7 @@ func TestSaveFailureLeavesFolderAsItWas(t *testing.T) {
 	for _, format := range []string{"pdf", "jpeg", "png"} {
 		// Into a folder that must be created, and into one that exists.
 		for _, folder := range []string{filepath.Join(parent, "new", "deeper"), parent} {
-			if got, err := Save(s, folder, "Fail", format, saveNow); err == nil || got != nil {
+			if got, err := Save(s, folder, "Fail", format, [][]Page{s.OutPages()}, nil, saveNow); err == nil || got != nil {
 				t.Fatalf("%s into %s: got %q, %v; want an error", format, folder, got, err)
 			}
 			if after := listing(t, parent); !slices.Equal(before, after) {
@@ -251,13 +252,13 @@ func TestSaveFailureLeavesFolderAsItWas(t *testing.T) {
 	}
 
 	empty := newSession(t, st)
-	if _, err := Save(empty, parent, "Nothing", "pdf", saveNow); err == nil {
+	if _, err := Save(empty, parent, "Nothing", "pdf", [][]Page{empty.OutPages()}, nil, saveNow); err == nil {
 		t.Error("a scan with no pages was saved")
 	}
-	if _, err := Save(s, parent, "Odd", "tiff", saveNow); err == nil {
+	if _, err := Save(s, parent, "Odd", "tiff", [][]Page{s.OutPages()}, nil, saveNow); err == nil {
 		t.Error("an unknown format was accepted")
 	}
-	if _, err := Save(s, "", "Odd", "pdf", saveNow); err == nil {
+	if _, err := Save(s, "", "Odd", "pdf", [][]Page{s.OutPages()}, nil, saveNow); err == nil {
 		t.Error("an empty folder was accepted")
 	}
 	if after := listing(t, parent); !slices.Equal(before, after) {
@@ -294,7 +295,7 @@ func TestImagesOnePerPage(t *testing.T) {
 	}
 	folder := t.TempDir()
 
-	got, err := Save(s, folder, "Photos", "jpeg", saveNow)
+	got, err := Save(s, folder, "Photos", "jpeg", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +328,7 @@ func TestImagesOnePerPage(t *testing.T) {
 		t.Errorf("bottom of the rotated page is %d, want black", bot.Y)
 	}
 
-	gotPNG, err := Save(s, folder, "Photos", "png", saveNow)
+	gotPNG, err := Save(s, folder, "Photos", "png", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +359,7 @@ func TestImagesOnePerPage(t *testing.T) {
 	// A one-page scan has no number in its name.
 	s1 := newSession(t, st)
 	addPages(t, s1, 1)
-	one, err := Save(s1, folder, "One", "jpeg", saveNow)
+	one, err := Save(s1, folder, "One", "jpeg", [][]Page{s1.OutPages()}, nil, saveNow)
 	if err != nil || len(one) != 1 || filepath.Base(one[0]) != "2026-11-14 One.jpg" {
 		t.Errorf("one page: %q, %v", one, err)
 	}
@@ -380,7 +381,7 @@ func TestTurn(t *testing.T) {
 		{180, 3, 2, []uint8{6, 5, 4, 3, 2, 1}},
 		{270, 2, 3, []uint8{3, 6, 2, 5, 1, 4}},
 	} {
-		got := turn(src, tc.deg).(*image.Gray)
+		got := Turn(src, tc.deg).(*image.Gray)
 		if got.Rect.Dx() != tc.w || got.Rect.Dy() != tc.h || !slices.Equal(got.Pix, tc.pix) {
 			t.Errorf("turn %d: %dx%d %v, want %dx%d %v", tc.deg, got.Rect.Dx(), got.Rect.Dy(), got.Pix, tc.w, tc.h, tc.pix)
 		}
@@ -388,7 +389,7 @@ func TestTurn(t *testing.T) {
 	rgba := image.NewRGBA(image.Rect(0, 0, 2, 1))
 	rgba.SetRGBA(0, 0, color.RGBA{R: 1, G: 2, B: 3, A: 255})
 	rgba.SetRGBA(1, 0, color.RGBA{R: 9, G: 8, B: 7, A: 255})
-	got := turn(rgba, 90).(*image.RGBA)
+	got := Turn(rgba, 90).(*image.RGBA)
 	if got.Rect.Dx() != 1 || got.Rect.Dy() != 2 || got.RGBAAt(0, 0) != (color.RGBA{R: 1, G: 2, B: 3, A: 255}) || got.RGBAAt(0, 1) != (color.RGBA{R: 9, G: 8, B: 7, A: 255}) {
 		t.Errorf("rgba turn: %v", got.Pix)
 	}
@@ -435,7 +436,7 @@ func TestSaveStreams(t *testing.T) {
 	folder := t.TempDir()
 
 	var paths []string
-	growth := heapGrowth(func() { paths, err = Save(s, folder, "Stream", "pdf", saveNow) })
+	growth := heapGrowth(func() { paths, err = Save(s, folder, "Stream", "pdf", [][]Page{s.OutPages()}, nil, saveNow) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +559,7 @@ func TestSaveImagePeak(t *testing.T) {
 		folder := t.TempDir()
 		debug.FreeOSMemory()
 		before := retained()
-		growth := heapGrowth(func() { _, err = Save(s, folder, "Peak", c.format, saveNow) })
+		growth := heapGrowth(func() { _, err = Save(s, folder, "Peak", c.format, [][]Page{s.OutPages()}, nil, saveNow) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -655,7 +656,7 @@ func TestTurnKeepsTheColorModel(t *testing.T) {
 			if m, ok := src.(*image.YCbCr); ok {
 				name = fmt.Sprintf("%s %v %v turned %d", "YCbCr", m.SubsampleRatio, m.Rect.Size(), deg)
 			}
-			got := turn(src, deg)
+			got := Turn(src, deg)
 			want := oldTurn(src, deg)
 			if got.Bounds() != want.Bounds() {
 				t.Errorf("%s: bounds %v, want %v", name, got.Bounds(), want.Bounds())
@@ -743,7 +744,7 @@ func TestSaveShowsNoEmptyFile(t *testing.T) {
 				}
 			}
 		}()
-		paths, err := Save(s, folder, "Watch", format, saveNow)
+		paths, err := Save(s, folder, "Watch", format, [][]Page{s.OutPages()}, nil, saveNow)
 		close(stop)
 		<-done
 		if err != nil {
@@ -774,11 +775,11 @@ func TestNamesAreWhatSaveWrites(t *testing.T) {
 	for _, c := range []struct{ title, format string }{
 		{long, "jpeg"}, {long, "png"}, {long, "pdf"}, {"Taken", "pdf"}, {"Fresh", "jpeg"},
 	} {
-		shown, err := Names(folder, c.title, c.format, 3, saveNow)
+		shown, err := Names(folder, c.title, c.format, [][]Page{s.OutPages()}, nil, saveNow)
 		if err != nil {
 			t.Fatalf("%s: %v", c.format, err)
 		}
-		written, err := Save(s, folder, c.title, c.format, saveNow)
+		written, err := Save(s, folder, c.title, c.format, [][]Page{s.OutPages()}, nil, saveNow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -786,13 +787,13 @@ func TestNamesAreWhatSaveWrites(t *testing.T) {
 			t.Errorf("%.20q as %s: shown %q, written %q", c.title, c.format, shown, written)
 		}
 	}
-	if got, _ := Names(folder, "Taken", "pdf", 3, saveNow); len(got) != 1 || filepath.Base(got[0]) != "2026-11-14 Taken (3).pdf" {
+	if got, _ := Names(folder, "Taken", "pdf", [][]Page{s.OutPages()}, nil, saveNow); len(got) != 1 || filepath.Base(got[0]) != "2026-11-14 Taken (3).pdf" {
 		t.Errorf("a taken name shows as %q", got)
 	}
-	if _, err := Names(folder, "X", "tiff", 3, saveNow); err == nil {
+	if _, err := Names(folder, "X", "tiff", [][]Page{s.OutPages()}, nil, saveNow); err == nil {
 		t.Error("Names took a format Save does not")
 	}
-	if _, err := Names(folder, "X", "pdf", 0, saveNow); err == nil {
+	if _, err := Names(folder, "X", "pdf", nil, nil, saveNow); err == nil {
 		t.Error("Names named a save of no pages")
 	}
 }
@@ -825,7 +826,7 @@ func TestWritePDFOfMatchesSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder := t.TempDir()
-	paths, err := Save(s, folder, "t", "pdf", saveNow)
+	paths, err := Save(s, folder, "t", "pdf", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,5 +891,120 @@ func TestSendPDFNameIsSwept(t *testing.T) {
 	defer f.Close()
 	if name := filepath.Base(f.Name()); !isTemp(name) {
 		t.Errorf("%q is not swept as a temporary file", name)
+	}
+}
+
+// TestOnePageIsDecodedAtATime: while a picture is in use, no other page is
+// decoded, rendered or encoded for a save, and none of them waits for ever.
+func TestOnePageIsDecodedAtATime(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	for range 3 {
+		if _, err := s.AddPage(bytes.NewReader(jpegBytes(t, 120, 160))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Update(2, "", func(p *Page) error { p.Straighten = 5; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	pages := s.PageList()
+	folder := t.TempDir()
+	var busy atomic.Bool
+	finished := make(chan error, 3)
+	err := s.WithPicture(pages[0], func(img image.Image, p Page) error {
+		if img.Bounds().Dx() != 120 || p.File != pages[0].File {
+			t.Errorf("the picture is %v of page %q", img.Bounds(), p.File)
+		}
+		busy.Store(true)
+		after := func(what string, err error) {
+			if busy.Load() {
+				err = fmt.Errorf("%s did not wait for the picture in use", what)
+			}
+			finished <- err
+		}
+		go func() {
+			after("another picture", s.WithPicture(pages[1], func(img image.Image, p Page) error {
+				if p.Edited() {
+					return errors.New("the edited page came without its edits done")
+				}
+				return nil
+			}))
+		}()
+		go func() {
+			rc, _, err := s.OpenPage(pages[1])
+			if err == nil {
+				rc.Close()
+			}
+			after("a render", err)
+		}()
+		go func() {
+			_, err := Save(s, folder, "Page", "png", [][]Page{s.OutPages()}, nil, saveNow)
+			after("a save", err)
+		}()
+		time.Sleep(200 * time.Millisecond)
+		busy.Store(false)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("a page waits for ever")
+		}
+	}
+}
+
+// TestRenderPeak renders a color page of A4 at 600 dpi with an angle and a crop
+// and checks that the heap grows by less than the page itself, so no copy of the
+// whole page is made.
+func TestRenderPeak(t *testing.T) {
+	if testing.Short() || raceOn {
+		t.Skip("measures the heap on 35 megapixels")
+	}
+	page, ycc := a4Color(t)
+	img, err := jpeg.Decode(bytes.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Page{Width: 4960, Height: 7016, Straighten: 2, Crop: &Rect{X: 0.1, Y: 0.1, W: 0.8, H: 0.8}}
+	debug.FreeOSMemory()
+	growth := heapGrowth(func() { runtime.KeepAlive(Render(img, p)) })
+	runtime.KeepAlive(img)
+	t.Logf("heap peak +%d MB, decoded page %d MB", growth>>20, ycc>>20)
+	if limit := ycc; growth >= limit {
+		t.Errorf("the heap grew by %d MB, want under %d", growth>>20, limit>>20)
+	}
+}
+
+func TestNoDoubledEnding(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, format, want string
+	}{
+		{"pdf ending", "a.pdf", "pdf", "2026-11-14 a.pdf"},
+		{"pdf ending in upper case", "a.PDF", "pdf", "2026-11-14 a.pdf"},
+		{"one ending is dropped, not two", "a.pdf.pdf", "pdf", "2026-11-14 a.pdf.pdf"},
+		{"three endings keep two", "a.pdf.pdf.pdf", "pdf", "2026-11-14 a.pdf.pdf.pdf"},
+		{"only the ending is empty", ".pdf", "pdf", "2026-11-14 Scan 09-41.pdf"},
+		{"jpeg drops jpg", "a.jpg", "jpg", "2026-11-14 a.jpg"},
+		{"jpeg drops jpeg", "a.JPEG", "jpg", "2026-11-14 a.jpg"},
+		{"png drops png", "a.png", "png", "2026-11-14 a.png"},
+		{"another ending stays", "a.pdf", "png", "2026-11-14 a.pdf.png"},
+		{"own date stays in front", "2026-11-14 Muster GmbH Rechnung", "pdf", "2026-11-14 Muster GmbH Rechnung.pdf"},
+		{"own date with ending", "2026-11-14 a.pdf", "pdf", "2026-11-14 a.pdf"},
+		{"a space after the ending", "a.pdf ", "pdf", "2026-11-14 a.pdf"},
+		{"no such day", "2026-13-45 x", "pdf", "2026-11-14 2026-13-45 x.pdf"},
+		{"own date alone", "2026-11-14", "pdf", "2026-11-14.pdf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FileName(tc.title, saveNow, tc.format); got != tc.want {
+				t.Errorf("FileName(%q, %q) = %q, want %q", tc.title, tc.format, got, tc.want)
+			}
+		})
 	}
 }

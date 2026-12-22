@@ -29,6 +29,14 @@ type Server struct {
 	// the printers' own answers. They live here, not in package variables,
 	// so a test that lowers them for its server races no other test.
 	pollEvery, liveEvery time.Duration
+	// cardEvery is how often a printer is asked about a card it prints, and
+	// cardWait how long it may wait for the card.
+	cardEvery, cardWait time.Duration
+
+	// cardMu guards cardTrays, the bypass trays that cards went to, by the
+	// model of the printer.
+	cardMu    sync.Mutex
+	cardTrays map[string]*cardTray
 
 	// pollLock guards the poll state: the tick count and the last good data.
 	// It is a channel with one slot, not a mutex, so a page load can stop
@@ -46,12 +54,33 @@ type Server struct {
 	liveMu sync.Mutex
 	live   map[string]printer.Live
 
-	// scanMu guards the scans: the last job of each session, the scanners
-	// last listed and what each of them said it can do, by eSCL root.
-	scanMu   sync.Mutex
-	scanJobs map[string]*scanJob
-	scanners []escl.Scanner
-	scanCaps map[string]escl.Caps
+	// optsMu guards opts, the PPD choices last read for each queue. They are
+	// asked again after a while, or at once when the queue changes.
+	optsMu sync.Mutex
+	opts   map[string]*queueOptionsEntry
+
+	// turnsMu guards turns, which holds one place for each queue that was
+	// changed: a change of its settings or its PPD waits for the one before
+	// (resolveLocked).
+	turnsMu sync.Mutex
+	turns   map[string]chan struct{}
+
+	// who says who a request comes from: always the configured user, as there
+	// is no sign-in.
+	who func(*http.Request) Person
+
+	// deskMu guards desks, the desks made so far by the name of their person,
+	// and making, those on their way. Every request takes it, so it is never
+	// held over the disk or the network.
+	deskMu sync.Mutex
+	desks  map[string]*desk
+	making map[string]*deskMaking
+
+	// scannersMu guards what all desks share of the scanners: the ones last
+	// listed and what each of them said it can do, by eSCL root.
+	scannersMu sync.Mutex
+	scanners   []escl.Scanner
+	scanCaps   map[string]escl.Caps
 
 	// now is the clock that dates a saved scan, and born when the server
 	// was made: a scan from before then was left by an earlier process.
@@ -63,13 +92,8 @@ type Server struct {
 	idleMu sync.Mutex
 	idle   *idleClock
 
-	// plMu guards what the server keeps of Paperless: the lists for the
-	// save row, the scans a wait runs for, and the last sends it filed.
-	plMu    sync.Mutex
-	plLists *paperlessLists
-	waiting map[string]bool
-	filed   []filedSend
-	// waitCtx ends the waits when waitStop is called; waits counts them.
+	// waitCtx ends the waits for Paperless of every desk when waitStop is
+	// called; waits counts them.
 	waitCtx  context.Context
 	waitStop context.CancelFunc
 	waits    sync.WaitGroup
@@ -93,14 +117,26 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		pollLock:  make(chan struct{}, 1),
 		pollEvery: pollEvery,
 		liveEvery: liveEvery,
-		scanJobs:  map[string]*scanJob{},
+		cardEvery: 2 * time.Second,
+		cardWait:  cardTimeout,
+		cardTrays: map[string]*cardTray{},
+		desks:     map[string]*desk{},
+		making:    map[string]*deskMaking{},
 		scanCaps:  map[string]escl.Caps{},
+		opts:      map[string]*queueOptionsEntry{},
+		turns:     map[string]chan struct{}{},
 		now:       time.Now,
 		born:      time.Now(),
-		waiting:   map[string]bool{},
 	}
 	s.waitCtx, s.waitStop = context.WithCancel(context.Background())
+	s.cleanupHeldOnStart()
 	s.hub = s.newHub()
+	self := Person{Name: cfg.User, Admin: true}
+	s.who = func(*http.Request) Person { return self }
+	if deps.Desk == nil {
+		s.desks[self.Name] = newDesk(s, self, DeskDeps{Scans: deps.Scans, Presets: deps.Presets,
+			Paperless: deps.Paperless, Folders: configFolders(cfg), Roots: configRoots(cfg)})
+	}
 	return s
 }
 
@@ -126,7 +162,6 @@ func (s *Server) Handler() http.Handler {
 // handlerOn returns the routes behind the request guard for port.
 func (s *Server) handlerOn(port string) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /static/{file}", s.static) // one file, never the directory listing
 	for path, which := range pages {
 		pattern := "GET " + path
 		if path == "/" {
@@ -136,9 +171,15 @@ func (s *Server) handlerOn(port string) http.Handler {
 	}
 	mux.HandleFunc("GET /events", s.events)
 	s.actionRoutes(mux)
+	s.heldRoutes(mux)
+	s.cardRoutes(mux)
 	s.printerRoutes(mux)
 	s.scanRoutes(mux)
 	s.presetRoutes(mux)
 	s.settingsRoutes(mux)
-	return Guard(mux, port, s.token)
+	// The static files are the same for all, so they need no person.
+	outer := http.NewServeMux()
+	outer.Handle("GET /static/{file}", s.static) // one file, never the directory listing
+	outer.Handle("/", s.withPerson(mux))
+	return Guard(outer, port, s.token)
 }

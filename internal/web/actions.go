@@ -9,10 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,7 +76,7 @@ func (s *Server) actionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /printers/{name}/testpage", s.testPage)
 }
 
-// reply answers with a short text that skra.js shows in the footer.
+// reply answers with a short text that core.js shows in the footer.
 func reply(w http.ResponseWriter, status int, msg string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
@@ -84,9 +85,14 @@ func reply(w http.ResponseWriter, status int, msg string) {
 	io.WriteString(w, msg)
 }
 
-// record logs an action under the configured user. A failure to log is
-// reported on stderr and never turned into a failed action.
+// record logs an action under the name of the person who asked for it.
 func (s *Server) record(r *http.Request, action, target, detail string, err error) {
+	s.recordAs(r.Context(), s.person(r), action, target, detail, err)
+}
+
+// recordAs logs an action of p. A failure to log is reported on stderr and
+// never turned into a failed action.
+func (s *Server) recordAs(ctx context.Context, p Person, action, target, detail string, err error) {
 	if s.deps.Store == nil {
 		return
 	}
@@ -98,11 +104,27 @@ func (s *Server) record(r *http.Request, action, target, detail string, err erro
 			detail += ": " + err.Error()
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	e := store.Event{Actor: s.cfg.User, Action: action, Target: target, Detail: detail, OK: err == nil}
+	e := store.Event{Actor: p.Name, Action: action, Target: target, Detail: detail, OK: err == nil}
 	if lerr := s.deps.Store.Log(ctx, e); lerr != nil {
 		log.Printf("skra: %v", lerr)
+	}
+}
+
+// ownJob notes that the person of the request sent job id. A failure to note it
+// is reported on stderr, as the job is printed either way. The note of the
+// number then stays as it was: none, so the job is nobody's, or, when CUPS
+// started its numbers over, the one of whoever sent the earlier job of that
+// number, who then counts as the owner of this one too.
+func (s *Server) ownJob(r *http.Request, id int) {
+	if s.deps.Store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := s.deps.Store.OwnJob(ctx, id, s.person(r).Name); err != nil {
+		log.Printf("skra: %v", err)
 	}
 }
 
@@ -145,6 +167,12 @@ func shortOf(printers []cups.Printer, name string) string {
 }
 
 func quoted(name string) string { return `"` + name + `"` }
+
+// sentJobText is the answer to a print that CUPS took as a job: the name of the
+// document, the queue's short name and the job number.
+func sentJobText(name, queue string, id int) string {
+	return fmt.Sprintf("Sent %s to %s as job %d.", quoted(name), queue, id)
+}
 
 // jobID reads the {id} of the route. It answers 400 itself when there is none.
 func jobID(w http.ResponseWriter, r *http.Request) (int, bool) {
@@ -210,6 +238,9 @@ func (s *Server) testPage(w http.ResponseWriter, r *http.Request) {
 	printer := p.Name
 	hold, _ := strconv.ParseBool(r.PostFormValue("hold"))
 	id, err := s.deps.CUPS.PrintTestPage(ctx, printer, hold)
+	if err == nil {
+		s.ownJob(r, id)
+	}
 	s.record(r, "print.testpage", printer, fmt.Sprintf("job %d", id), err)
 	s.hub.Refresh()
 	if err != nil {
@@ -291,10 +322,33 @@ func sniffFormat(head []byte) string {
 	return ""
 }
 
-// printFile streams an upload to CUPS. The form fields come first and the file
-// last, so the file never has to be held: the handler reads the multipart body
-// part by part and hands the file part to CUPS as it arrives.
+// printFile sends a file to CUPS: an upload as it arrives, or a file the
+// server already holds from the preview panel. The form fields come first and
+// the file last, so the file never has to be held for an upload.
 func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
+	// A plain form is how the preview panel posts a held file; a plain form
+	// without held is refused as before.
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+		r.Body = http.MaxBytesReader(w, r.Body, presetFormLimit)
+		if err := r.ParseForm(); err != nil {
+			reply(w, http.StatusBadRequest, "That form is too big or not readable.")
+			return
+		}
+		held := strings.TrimSpace(r.PostForm.Get("held"))
+		if held == "" {
+			reply(w, http.StatusBadRequest, notUploadText)
+			return
+		}
+		if _, hasFile := r.PostForm["file"]; hasFile {
+			reply(w, http.StatusBadRequest, heldWithFileText)
+			return
+		}
+		printer := strings.TrimSpace(r.PostForm.Get("printer"))
+		_, sawName := r.PostForm["printer"]
+		s.printHeld(w, r, held, printer, sawName, r.PostForm)
+		return
+	}
+
 	// The tolerance: formOverhead (64 KiB) above maxUpload is let through here
 	// for the form framing. A file that is a little over 200 MB is stopped by
 	// the counter below instead, after CUPS has been called and aborted.
@@ -312,11 +366,16 @@ func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
 	var (
 		printer string
 		sawName bool // the printer field came, even if it came empty
-		opts    cups.JobOptions
+		held    string
+		fields  = url.Values{}
 	)
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
+			if held != "" {
+				s.printHeld(w, r, held, printer, sawName, fields)
+				return
+			}
 			reply(w, http.StatusBadRequest, "No file came with the request.")
 			return
 		}
@@ -330,7 +389,12 @@ func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
 		}
 		field := part.FormName()
 		if field == "file" {
-			s.printPart(w, r, part, printer, sawName, opts)
+			if held != "" {
+				drain(r)
+				reply(w, http.StatusBadRequest, heldWithFileText)
+				return
+			}
+			s.printPart(w, r, part, printer, sawName, fields)
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(part, maxField))
@@ -340,63 +404,68 @@ func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		val := strings.TrimSpace(string(raw))
-		switch field {
-		case "printer":
+		if field == "printer" {
 			printer, sawName = val, true
-		case "sides", "color":
-			if val != "" && !optionValue.MatchString(val) {
-				drain(r)
-				reply(w, http.StatusBadRequest, "That print option is not valid.")
-				return
-			}
-			if field == "sides" {
-				opts.Sides = val
-			} else {
-				opts.Color = val
-			}
-		case "copies", "quality":
-			n, err := strconv.Atoi(val)
-			switch {
-			case val == "": // not sent: the queue's own default applies
-			case field == "copies" && (err != nil || n < minCopies || n > maxCopies):
-				drain(r)
-				reply(w, http.StatusBadRequest, copiesText)
-				return
-			case field == "quality" && (err != nil || n < 1):
-				drain(r)
-				reply(w, http.StatusBadRequest, qualityText)
-				return
-			case field == "copies":
-				opts.Copies = n
-			default:
-				opts.Quality = n
-			}
-		case "paper":
-			opts.Media = val
-		case "hold":
-			opts.Hold, _ = strconv.ParseBool(val)
+			continue
 		}
+		if field == "held" {
+			if val != "" {
+				held = val
+			}
+			continue
+		}
+		fields.Set(field, val)
 	}
 }
 
-func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipart.Part, printer string, sawName bool, opts cups.JobOptions) {
-	name := part.FileName()
-	if printer == "" {
-		drain(r)
-		if sawName {
-			reply(w, http.StatusBadRequest, noPrinterText)
-		} else {
-			reply(w, http.StatusBadRequest, fieldOrderText)
-		}
+// printFinish turns what CUPS.Print returned into the error to log, the
+// status and text to answer, and whether the rest of the body is drained
+// first.
+type printFinish func(all []cups.Printer, printer string, id int, err error) (logErr error, status int, msg string, drainBody bool)
+
+// sendPrint resolves the queue, checks the options and hands doc to CUPS. It
+// is the one path that sends a file to CUPS, for an upload and for a held
+// file.
+func (s *Server) sendPrint(w http.ResponseWriter, r *http.Request, printer, name, format string, fields url.Values, doc io.Reader, finish printFinish) {
+	ctx, cancel := context.WithTimeout(r.Context(), printTimeout)
+	defer cancel()
+	// The printer is found like the queue of every per-queue route, and
+	// named as CUPS knows it. The rest of the body is read first, so the
+	// browser gets the answer and not a reset connection.
+	p, all, ok := s.resolveName(ctx, &drainFirst{ResponseWriter: w, r: r}, printer)
+	if !ok {
 		return
 	}
-	if name == "" {
-		name = "document"
+	printer = p.Name
+	qo := s.queueOptions(ctx, printer)
+	opts, problem := printJobOptions(fields, p, qo)
+	if problem != "" {
+		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, problem)
+		return
 	}
-	counted := &capReader{r: part, max: maxUpload}
+	id, err := s.deps.CUPS.Print(ctx, printer, name, format, opts, doc)
+	if err == nil {
+		s.ownJob(r, id)
+	}
+	logErr, status, msg, drainBody := finish(all, printer, id, err)
+	s.record(r, "print.file", printer, fmt.Sprintf("%s as job %d", quoted(name), id), logErr)
+	s.hub.Refresh()
+	// CUPS may have refused before it read the whole document; the rest of
+	// the upload is read first, as for every other refusal.
+	if drainBody {
+		drain(r)
+	}
+	reply(w, status, msg)
+}
+
+// sniffUpload reads the first bytes of an uploaded file and names its format.
+// br gives the whole file, capped at maxUpload by counted. When the file cannot
+// be taken it answers why, and ok is false.
+func sniffUpload(w http.ResponseWriter, r *http.Request, part io.Reader) (counted *capReader, br *bufio.Reader, format string, ok bool) {
+	counted = &capReader{r: part, max: maxUpload}
 	// A reader of exactly sniffLen bytes buffers no more than it sniffs, and
-	// is the same reader that goes on to CUPS.
-	br := bufio.NewReaderSize(counted, sniffLen)
+	// is the same reader that goes on to CUPS or to the held file.
+	br = bufio.NewReaderSize(counted, sniffLen)
 	head, err := br.Peek(sniffLen)
 	switch {
 	case isTooLarge(err):
@@ -412,53 +481,51 @@ func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipa
 		reply(w, http.StatusBadRequest, emptyFileText)
 		return
 	}
-	format := sniffFormat(head)
-	if format == "" {
+	if format = sniffFormat(head); format == "" {
 		drain(r)
 		reply(w, http.StatusUnsupportedMediaType, badFormatText)
 		return
 	}
+	return counted, br, format, true
+}
 
-	ctx, cancel := context.WithTimeout(r.Context(), printTimeout)
-	defer cancel()
-	// The printer is found like the queue of every per-queue route, and
-	// named as CUPS knows it. The rest of the body is read first, so the
-	// browser gets the answer and not a reset connection.
-	p, all, ok := s.resolveName(ctx, &drainFirst{ResponseWriter: w, r: r}, printer)
+func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipart.Part, printer string, sawName bool, fields url.Values) {
+	name := part.FileName()
+	if printer == "" {
+		drain(r)
+		if sawName {
+			reply(w, http.StatusBadRequest, noPrinterText)
+		} else {
+			reply(w, http.StatusBadRequest, fieldOrderText)
+		}
+		return
+	}
+	if name == "" {
+		name = "document"
+	}
+	counted, br, format, ok := sniffUpload(w, r, part)
 	if !ok {
 		return
 	}
-	printer = p.Name
-	// What the queue lists is the only list there is: a value it does not
-	// list is refused, and a queue that lists none takes none.
-	if opts.Media != "" && !slices.Contains(p.MediaSupported, opts.Media) {
-		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, paperText)
-		return
+
+	finish := func(all []cups.Printer, printer string, id int, err error) (error, int, string, bool) {
+		tooLarge := counted.over || isTooLarge(err)
+		logErr := err
+		if tooLarge {
+			logErr = errors.New(tooLargeText)
+		} else if logErr != nil && ((counted.err != nil && !isTooLarge(counted.err)) || r.Context().Err() != nil) {
+			// The browser left, or the body broke off. CUPS did not fail; it was
+			// handed a file that ended early, and its complaint says nothing.
+			logErr = errors.New(stoppedText)
+		}
+		switch {
+		case tooLarge:
+			return logErr, http.StatusRequestEntityTooLarge, tooLargeText, false
+		case logErr != nil:
+			return logErr, http.StatusBadGateway, logErr.Error(), true
+		default:
+			return nil, http.StatusOK, sentJobText(name, shortOf(all, printer), id), false
+		}
 	}
-	if opts.Quality != 0 && !slices.Contains(p.QualitySupported, opts.Quality) {
-		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, qualityText)
-		return
-	}
-	id, err := s.deps.CUPS.Print(ctx, printer, name, format, opts, br)
-	tooLarge := counted.over || isTooLarge(err)
-	if tooLarge {
-		err = errors.New(tooLargeText)
-	} else if err != nil && ((counted.err != nil && !isTooLarge(counted.err)) || r.Context().Err() != nil) {
-		// The browser left, or the body broke off. CUPS did not fail; it was
-		// handed a file that ended early, and its complaint says nothing.
-		err = errors.New(stoppedText)
-	}
-	s.record(r, "print.file", printer, fmt.Sprintf("%s as job %d", quoted(name), id), err)
-	s.hub.Refresh()
-	switch {
-	case tooLarge:
-		reply(w, http.StatusRequestEntityTooLarge, tooLargeText)
-	case err != nil:
-		// CUPS may have refused before it read the whole document; the rest
-		// of the upload is read first, as for every other refusal.
-		drain(r)
-		reply(w, http.StatusBadGateway, err.Error())
-	default:
-		reply(w, http.StatusOK, fmt.Sprintf("Sent %s to %s as job %d.", quoted(name), shortOf(all, printer), id))
-	}
+	s.sendPrint(w, r, printer, name, format, fields, br, finish)
 }

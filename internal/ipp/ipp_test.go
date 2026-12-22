@@ -178,7 +178,7 @@ func TestDecodeSkippedValueTypesAreNil(t *testing.T) {
 	b = append(b, byte(GroupJob))
 	b = attr(b, 0x31, "time", make([]byte, 11))
 	b = attr(b, 0x32, "res", make([]byte, 9))
-	b = attr(b, 0x33, "rng", make([]byte, 8))
+	b = attr(b, 0x33, "rng", make([]byte, 4))
 	b = attr(b, TagKeyword, "after", []byte("ok"))
 	b = append(b, byte(GroupEnd))
 	resp, err := Decode(b)
@@ -199,6 +199,53 @@ func TestDecodeSkippedValueTypesAreNil(t *testing.T) {
 	}
 	if g.String("after") != "ok" {
 		t.Error("attribute after the skipped ones lost")
+	}
+}
+
+// A rangeOfInteger is two big-endian int32 values, lower then upper, and it
+// comes back as the same Range it went in as. A value of the wrong length is
+// skipped like any other value the decoder does not interpret.
+func TestRangeOfIntegerRoundTrip(t *testing.T) {
+	b := NewRequest(OpPrintJob).
+		Job(RangeOfInteger("page-ranges", Range{1, 3}, Range{5, 5})).Encode()
+	wantWire := []byte{0x33, 0x00, 0x0b}
+	wantWire = append(wantWire, "page-ranges"...)
+	wantWire = append(wantWire, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03)
+	if !bytes.Contains(b, wantWire) {
+		t.Errorf("first range not encoded as tag 0x33, name, length 8, 1, 3:\n% x", b)
+	}
+
+	resp, err := Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := resp.Of(GroupJob)[0]
+	var a *Attr
+	for i := range g.Attrs {
+		if g.Attrs[i].Name == "page-ranges" {
+			a = &g.Attrs[i]
+		}
+	}
+	if a == nil {
+		t.Fatalf("page-ranges missing from %+v", g.Attrs)
+	}
+	if a.Tag != TagRange {
+		t.Errorf("tag = %#x, want %#x", a.Tag, TagRange)
+	}
+	if want := []any{Range{1, 3}, Range{5, 5}}; !reflect.DeepEqual(a.Values, want) {
+		t.Errorf("values = %#v, want %#v", a.Values, want)
+	}
+
+	bad := header(0)
+	bad = append(bad, byte(GroupJob))
+	bad = attr(bad, TagRange, "r", make([]byte, 7))
+	bad = append(bad, byte(GroupEnd))
+	resp, err = Decode(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Of(GroupJob)[0].Attrs[0].Values; !reflect.DeepEqual(got, []any{nil}) {
+		t.Errorf("wrong-length range = %#v, want nil", got)
 	}
 }
 
@@ -426,4 +473,32 @@ func FuzzDecode(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestEncodeCollection: the bytes of media-col as RFC 8010 section 3.1.7 has them,
+// a collection in a collection included.
+func TestEncodeCollection(t *testing.T) {
+	got := NewRequest(OpPrintJob).Job(
+		Collection("media-col",
+			Collection("media-size", Int("x-dimension", 10160)),
+			Keyword("media-type", "photographic-glossy")),
+		Int("copies", 1)).Encode()
+	want := "\x02" +
+		"\x34\x00\x09media-col\x00\x00" +
+		"\x4a\x00\x00\x00\x0amedia-size" + "\x34\x00\x00\x00\x00" +
+		"\x4a\x00\x00\x00\x0bx-dimension" + "\x21\x00\x00\x00\x04\x00\x00\x27\xb0" +
+		"\x37\x00\x00\x00\x00" +
+		"\x4a\x00\x00\x00\x0amedia-type" + "\x44\x00\x00\x00\x13photographic-glossy" +
+		"\x37\x00\x00\x00\x00" +
+		"\x21\x00\x06copies\x00\x04\x00\x00\x00\x01" + "\x03"
+	if !strings.HasSuffix(string(got), want) {
+		t.Errorf("got  %q\nwant %q at the end", got, want)
+	}
+	res, err := Decode(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.Of(GroupJob)[0].Int("copies"); n != 1 {
+		t.Error("what follows a collection is lost")
+	}
 }

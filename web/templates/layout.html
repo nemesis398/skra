@@ -28,12 +28,24 @@
 
   {{template "foot" .V}}
 </div>
-{{if eq .Page "scan"}}{{template "viewer"}}{{end}}<div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title" hidden>
+{{if eq .Page "scan"}}{{template "viewer" .V.Scan}}{{end}}<div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title" hidden>
   <h4 id="dlg-title"></h4>
   <p id="dlg-text"></p>
   <div class="opts" id="dlg-choice" hidden></div>
   <div class="row"><button type="button" class="btn" id="dlg-no">keep printing</button><button type="button" class="btn" id="dlg-yes"></button></div>
 </div>
-<script src="/static/skra.js"></script>
+<script src="/static/core.js" defer></script>
+<script src="/static/printers.js" defer></script>
+<script src="/static/print.js" defer></script>
+{{if eq .Page "overview"}}<script src="/static/held.js" defer></script>
+<script src="/static/cards.js" defer></script>{{end}}
+<script src="/static/scan.js" defer></script>
+{{if eq .Page "scan"}}<script src="/static/addpdf.js" defer></script>{{end}}
+<script src="/static/viewer.js" defer></script>
+<script src="/static/edit.js" defer></script>
+<script src="/static/pages.js" defer></script>
+<script src="/static/presets.js" defer></script>
+<script src="/static/settings.js" defer></script>
+<script src="/static/start.js" defer></script>
 </body>
 </html>

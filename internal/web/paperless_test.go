@@ -177,7 +177,7 @@ func TestSendFilesAndDeletes(t *testing.T) {
 		if len(ev) != 1 || !ev[0].OK || ev[0].Target != "Paperless #"+strconv.Itoa(docs[0].ID) || ev[0].Detail != want {
 			t.Errorf("events = %+v", ev)
 		}
-		frag, err := rig.s.scanFragment()
+		frag, err := rig.s.scanFragment(own(rig.s))
 		if err != nil || !strings.Contains(frag, "In Paperless: Beitragsbescheid") {
 			t.Errorf("scan fragment (%v):\n%s", err, frag)
 		}
@@ -509,7 +509,7 @@ func (lostCorrespondent) CreateCorrespondent(context.Context, string) (paperless
 func TestLostCorrespondentSendsNothing(t *testing.T) {
 	f := newFake(t)
 	rig := newSendRig(t, f, "", "")
-	rig.s.deps.Paperless = lostCorrespondent{rig.s.deps.Paperless}
+	own(rig.s).paperless = lostCorrespondent{own(rig.s).paperless}
 	sess := addPages(t, rig.scans, scannerURL, 1)
 	want := "Paperless may not have made the correspondent: send again, and skrá looks the name up first."
 	rec := rig.send(sess.ID, url.Values{"title": {"Brief"}, "correspondent_new": {"Neu GmbH"}})
@@ -615,6 +615,15 @@ func (stuckPaperless) Upload(ctx context.Context, _ paperless.Upload, _ io.Reade
 func (stuckPaperless) FindByFileName(ctx context.Context, _ string) ([]paperless.Document, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
+}
+func (stuckPaperless) ByASN(ctx context.Context, _ int) (paperless.Document, bool, error) {
+	<-ctx.Done()
+	return paperless.Document{}, false, ctx.Err()
+}
+
+func (stuckPaperless) HighestASN(ctx context.Context, _, _ int) (int, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
 }
 func (stuckPaperless) DocumentURL(int) string { return "" }
 
@@ -760,8 +769,8 @@ func TestFiledLineShowsInTheScanTab(t *testing.T) {
 		if len(docs) != 1 {
 			t.Fatalf("documents = %+v", docs)
 		}
-		frag, err := rig.s.scanFragment()
-		want := `<div class="filed">In Paperless: Brief · <a href="` + f.URL() + "/documents/" + strconv.Itoa(docs[0].ID) + `/details">open</a></div>`
+		frag, err := rig.s.scanFragment(own(rig.s))
+		want := `<div class="filed">In Paperless: Brief · no ASN · 1 page · <a href="` + f.URL() + "/documents/" + strconv.Itoa(docs[0].ID) + `/details">open</a></div>`
 		if err != nil || !strings.Contains(frag, want) {
 			t.Errorf("scan fragment (%v) lacks %s:\n%s", err, want, frag)
 		}
@@ -853,8 +862,10 @@ func TestSplitStackCompleteIsFiled(t *testing.T) {
 		if len(docs) != 2 {
 			t.Fatalf("documents = %+v", docs)
 		}
-		frag, err := rig.s.scanFragment()
-		want := `<div class="filed">In Paperless: Stapel, 2 documents · <a href="` + f.URL() + "/documents/" + strconv.Itoa(docs[0].ID) + `/details">open</a></div>`
+		frag, err := rig.s.scanFragment(own(rig.s))
+		want := `<details class="filed"><summary>In Paperless: Stapel, 2 documents</summary>` +
+			`<div class="fdoc"><a href="` + f.URL() + "/documents/" + strconv.Itoa(docs[0].ID) + `/details">Stapel</a> · no ASN · 2 pages</div>` +
+			`<div class="fdoc"><a href="` + f.URL() + "/documents/" + strconv.Itoa(docs[1].ID) + `/details">Stapel</a> · no ASN · 3 pages</div></details>`
 		if err != nil || !strings.Contains(frag, want) {
 			t.Errorf("scan fragment (%v) lacks %s:\n%s", err, want, frag)
 		}
@@ -875,7 +886,7 @@ func TestSplitStackKeepsTheScanWhenAPartIsMissing(t *testing.T) {
 		if stateOf(sess) != scan.Accepted {
 			t.Errorf("state before the settle time = %q, want accepted", stateOf(sess))
 		}
-		if frag, _ := rig.s.scanFragment(); strings.Contains(frag, "data-kept") {
+		if frag, _ := rig.s.scanFragment(own(rig.s)); strings.Contains(frag, "data-kept") {
 			t.Errorf("a scan that waits has a line of the kept ones:\n%s", frag)
 		}
 		time.Sleep(2 * time.Minute)
@@ -883,7 +894,7 @@ func TestSplitStackKeepsTheScanWhenAPartIsMissing(t *testing.T) {
 		if gone(t, rig.scans, sess.ID) {
 			t.Fatal("the scan went although a part never came")
 		}
-		if frag, err := rig.s.scanFragment(); err != nil || !strings.Contains(frag, scanMsg(partialOne)) {
+		if frag, err := rig.s.scanFragment(own(rig.s)); err != nil || !strings.Contains(frag, scanMsg(partialOne)) {
 			t.Errorf("the message under the scan (%v) lacks the text:\n%s", err, frag)
 		}
 		if stateOf(sess) != scan.Partial {
@@ -1020,7 +1031,7 @@ func TestRefusedTokenAfterSomeDocumentsIsPartial(t *testing.T) {
 			t.Fatalf("send = %+v, want a partial send of 1 document with 2 of 5 pages", send)
 		}
 		both := sentence(paperless.TokenRefused) + " " + partialOne
-		if frag, err := first.s.scanFragment(); err != nil || !strings.Contains(frag, scanMsg(both)) {
+		if frag, err := first.s.scanFragment(own(first.s)); err != nil || !strings.Contains(frag, scanMsg(both)) {
 			t.Errorf("the message under the scan (%v) lacks %q:\n%s", err, both, frag)
 		}
 		if ev := first.sends(t); len(ev) != 1 || ev[0].OK || !strings.HasSuffix(ev[0].Detail, ": "+both) {
@@ -1053,7 +1064,7 @@ func TestPartialTextChangesWithThePages(t *testing.T) {
 		check := func(rig *sendRig, want, notWant string) {
 			t.Helper()
 			body := get(rig.h, "/scan").Body.String()
-			frag, err := rig.s.scanFragment()
+			frag, err := rig.s.scanFragment(own(rig.s))
 			if err != nil || !strings.Contains(body, want) || strings.Contains(body, notWant) ||
 				!strings.Contains(frag, scanMsg(want)) || strings.Contains(frag, notWant) {
 				t.Errorf("want %q and not %q (%v) in the row:\n%s\nand the fragment:\n%s", want, notWant, err, body, frag)
@@ -1109,7 +1120,7 @@ func TestUnfiledScansHaveALineForEveryTab(t *testing.T) {
 			_, rig, sess := splitFixture(t, fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 3, Never: true})
 			time.Sleep(sendSettle + time.Minute)
 			synctest.Wait()
-			frag, err := rig.s.scanFragment()
+			frag, err := rig.s.scanFragment(own(rig.s))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1125,7 +1136,7 @@ func TestUnfiledScansHaveALineForEveryTab(t *testing.T) {
 			if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/drop", url.Values{}); rec.Code != http.StatusOK {
 				t.Fatalf("drop: %d %q", rec.Code, rec.Body.String())
 			}
-			frag, _ = rig.s.scanFragment()
+			frag, _ = rig.s.scanFragment(own(rig.s))
 			if !strings.Contains(frag, "Stapel: "+partialChanged) {
 				t.Errorf("the line after a drop:\n%s", frag)
 			}
@@ -1142,7 +1153,7 @@ func TestUnfiledScansHaveALineForEveryTab(t *testing.T) {
 			}
 			time.Sleep(sendWaitCap + time.Minute)
 			synctest.Wait()
-			frag, err := rig.s.scanFragment()
+			frag, err := rig.s.scanFragment(own(rig.s))
 			send, _ := sess.Send()
 			for _, want := range append(buttons(sess.ID, "2 pages"), "Brief: "+overdueText(send)) {
 				if err != nil || !strings.Contains(frag, want) {
@@ -1162,7 +1173,7 @@ func TestUnfiledScansHaveALineForEveryTab(t *testing.T) {
 			}
 			time.Sleep(sendWaitCap + time.Minute)
 			synctest.Wait()
-			frag, _ := rig.s.scanFragment()
+			frag, _ := rig.s.scanFragment(own(rig.s))
 			if strings.Contains(frag, "<b>") || !strings.Contains(frag, "&lt;b&gt;") {
 				t.Errorf("the title is not escaped:\n%s", frag)
 			}
@@ -1178,7 +1189,7 @@ func TestUnfiledScansHaveALineForEveryTab(t *testing.T) {
 			}
 			time.Sleep(time.Minute)
 			synctest.Wait()
-			if frag, _ := rig.s.scanFragment(); strings.Contains(frag, "data-kept") {
+			if frag, _ := rig.s.scanFragment(own(rig.s)); strings.Contains(frag, "data-kept") {
 				t.Errorf("a filed scan has a line of the kept ones:\n%s", frag)
 			}
 		})
@@ -1204,14 +1215,14 @@ func TestSendTextUnderTheScan(t *testing.T) {
 
 		second := newSendRig(t, f, dir, "")
 		get(second.h, "/scan") // the row of the Scan tab takes the scan in
-		if frag, err := second.s.scanFragment(); err != nil || !strings.Contains(frag, scanMsg(partialOne)) {
+		if frag, err := second.s.scanFragment(own(second.s)); err != nil || !strings.Contains(frag, scanMsg(partialOne)) {
 			t.Errorf("after the restart (%v) the message under the scan lacks the text:\n%s", err, frag)
 		}
 		// Sent again, the scan says nothing of the send before.
 		if rec := second.send(sess.ID, url.Values{"title": {"Stapel"}}); rec.Code != http.StatusOK {
 			t.Fatalf("send again: %d %q", rec.Code, rec.Body.String())
 		}
-		if frag, _ := second.s.scanFragment(); strings.Contains(frag, "Paperless made") {
+		if frag, _ := second.s.scanFragment(own(second.s)); strings.Contains(frag, "Paperless made") {
 			t.Errorf("the send before still speaks:\n%s", frag)
 		}
 	})
@@ -1231,7 +1242,7 @@ func TestSendTextUnderTheScan(t *testing.T) {
 			first.stop()
 			second := newSendRig(t, f, dir, "")
 			get(second.h, "/scan")
-			if frag, err := second.s.scanFragment(); err != nil || !strings.Contains(frag, scanMsg(overdueText(send))) {
+			if frag, err := second.s.scanFragment(own(second.s)); err != nil || !strings.Contains(frag, scanMsg(overdueText(send))) {
 				t.Errorf("after the restart (%v) the message under the scan lacks the text:\n%s", err, frag)
 			}
 		})
@@ -1343,5 +1354,146 @@ func TestSettleEndsAtItsTime(t *testing.T) {
 				t.Errorf("done %v, err %v, after %v, %d looks; want errOverdue at the cap", w.done, w.err, w.at, w.looks)
 			}
 		})
+	})
+}
+
+// asnPaperless gives the documents a find returns the archive serial numbers
+// asns, in order, so a test can choose what Paperless filed.
+type asnPaperless struct {
+	Paperless
+	asns []int
+}
+
+func (p *asnPaperless) FindByFileName(ctx context.Context, name string) ([]paperless.Document, error) {
+	docs, err := p.Paperless.FindByFileName(ctx, name)
+	for i := range docs {
+		if i < len(p.asns) {
+			docs[i].ASN = p.asns[i]
+		}
+	}
+	return docs, err
+}
+
+// setPageASN writes asn on page n of sess, as the code reader would have.
+func setPageASN(t *testing.T, sess *scan.Session, n, asn int) {
+	t.Helper()
+	p := sess.PageList()[n-1]
+	if err := sess.Update(n, p.File, func(q *scan.Page) error {
+		q.ASN, q.CodesRead = asn, true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One filed document stands in the line itself with its number and pages, and
+// its record holds the document's id and number.
+func TestReceiptOneDocument(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		rig := newSendRig(t, f, "", "")
+		own(rig.s).paperless = &asnPaperless{Paperless: own(rig.s).paperless, asns: []int{123}}
+		sess := addPages(t, rig.scans, scannerURL, 4)
+		setPageASN(t, sess, 1, 123)
+		if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != http.StatusOK {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		docs := f.Documents()
+		if len(docs) != 1 || docs[0].Pages != 4 {
+			t.Fatalf("documents = %+v", docs)
+		}
+		frag, err := rig.s.scanFragment(own(rig.s))
+		want := `<div class="filed">In Paperless: Brief · ASN 123 · 4 pages · <a href="` +
+			f.URL() + "/documents/" + strconv.Itoa(docs[0].ID) + `/details">open</a></div>`
+		if err != nil || !strings.Contains(frag, want) {
+			t.Errorf("scan fragment (%v) lacks %s:\n%s", err, want, frag)
+		}
+		if strings.Contains(frag, "no ASN") || strings.Contains(frag, "was on the scan") {
+			t.Errorf("the receipt of the one document has stray text:\n%s", frag)
+		}
+		ev := rig.sends(t)
+		target := "Paperless #" + strconv.Itoa(docs[0].ID) + " ASN 123"
+		if len(ev) != 1 || !ev[0].OK || ev[0].Target != target {
+			t.Errorf("events = %+v, want the target %q", ev, target)
+		}
+	})
+}
+
+// Several filed documents are a list that opens, one row each with title,
+// link, number and pages.
+func TestReceiptSplit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		f.SplitNext(fakepaperless.Part{Pages: 2}, fakepaperless.Part{Pages: 2})
+		rig := newSendRig(t, f, "", "")
+		own(rig.s).paperless = &asnPaperless{Paperless: own(rig.s).paperless, asns: []int{111, 0}}
+		sess := addPages(t, rig.scans, scannerURL, 4)
+		setPageASN(t, sess, 1, 111)
+		if rec := rig.send(sess.ID, url.Values{"title": {"Stapel"}}); rec.Code != http.StatusOK {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		docs := f.Documents()
+		if len(docs) != 2 {
+			t.Fatalf("documents = %+v", docs)
+		}
+		frag, err := rig.s.scanFragment(own(rig.s))
+		url := func(i int) string {
+			return f.URL() + "/documents/" + strconv.Itoa(docs[i].ID) + "/details"
+		}
+		for _, want := range []string{
+			`<details class="filed"><summary>In Paperless: Stapel, 2 documents</summary>`,
+			`<div class="fdoc"><a href="` + url(0) + `">Stapel</a> · ASN 111 · 2 pages</div>`,
+			`<div class="fdoc"><a href="` + url(1) + `">Stapel</a> · no ASN · 2 pages</div>`,
+		} {
+			if err != nil || !strings.Contains(frag, want) {
+				t.Errorf("scan fragment (%v) lacks %s:\n%s", err, want, frag)
+			}
+		}
+		ev := rig.sends(t)
+		target := "Paperless #" + strconv.Itoa(docs[0].ID) + " ASN 111, #" + strconv.Itoa(docs[1].ID)
+		if len(ev) != 1 || !ev[0].OK || ev[0].Target != target {
+			t.Errorf("events = %+v, want the target %q", ev, target)
+		}
+	})
+}
+
+// A number skrá read on a page that was sent, which no document got, is
+// named; a number on a page left out is not missed.
+func TestReceiptMissingASN(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		rig := newSendRig(t, f, "", "")
+		sess := addPages(t, rig.scans, scannerURL, 3)
+		setPageASN(t, sess, 1, 123)
+		setPageASN(t, sess, 3, 999)
+		p := sess.PageList()[2]
+		if err := sess.Update(3, p.File, func(q *scan.Page) error { q.Skip = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if rec := rig.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != http.StatusOK {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		docs := f.Documents()
+		if len(docs) != 1 || docs[0].Pages != 2 {
+			t.Fatalf("documents = %+v, want one of 2 pages", docs)
+		}
+		frag, err := rig.s.scanFragment(own(rig.s))
+		want := "ASN 123 was on the scan, but no document has it."
+		if err != nil || !strings.Contains(frag, want) {
+			t.Errorf("scan fragment (%v) lacks %q:\n%s", err, want, frag)
+		}
+		if strings.Contains(frag, "ASN 999") {
+			t.Errorf("a number on a page left out was missed:\n%s", frag)
+		}
+		ev := rig.sends(t)
+		if len(ev) != 1 || !strings.Contains(ev[0].Detail, want) {
+			t.Errorf("events = %+v, want the record to name the missing number", ev)
+		}
 	})
 }

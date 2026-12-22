@@ -39,15 +39,19 @@ type Field struct {
 var ScanFields = []Field{
 	{Key: "scanner", Kind: Text, Fills: "start"},
 	{Key: "source", Kind: Enum, Allowed: []string{"glass", "feeder", "feeder-duplex"}, Fills: "start"},
+	{Key: "blank", Kind: Enum, Allowed: []string{"leave-out", "keep"}, Fills: "start"},
 	{Key: "color", Kind: Enum, Allowed: []string{"color", "gray", "bw"}, Fills: "start"},
 	// The bounds are minDPI and maxDPI of internal/web, which refuses a scan
 	// outside them.
 	{Key: "resolution", Kind: Int, Min: 100, Max: 600, Fills: "start"},
-	{Key: "size", Kind: Enum, Allowed: []string{"A4", "Letter", "A3"}, Fills: "start"},
+	{Key: "size", Kind: Enum, Allowed: []string{"Auto", "A4", "Letter", "A3"}, Fills: "start"},
+	{Key: "turn", Kind: Enum, Allowed: []string{"none", "upright", "a3-90", "a3-180", "a3-270"}, Fills: "start"},
 	{Key: "format", Kind: Enum, Allowed: []string{"pdf", "png", "jpeg"}, Fills: "save"},
 	{Key: "destination", Kind: Enum, Allowed: []string{"folder", "paperless"}, Fills: "save"},
 	{Key: "folder", Kind: Text, Fills: "save"},
 	{Key: "title", Kind: Text, Fills: "save"},
+	{Key: "split_name", Kind: Text, Fills: "save"},
+	{Key: "searchable", Kind: Bool, Fills: "save"},
 	{Key: "document_type", Kind: Text, Fills: "send"},
 	{Key: "correspondent", Kind: Text, Fills: "send"},
 }
@@ -59,6 +63,12 @@ var PrintFields = []Field{
 	{Key: "color", Kind: Enum, Allowed: []string{"color", "monochrome"}},
 	{Key: "quality", Kind: Enum, Allowed: []string{"draft", "normal", "high"}},
 	{Key: "paper", Kind: Text},
+	{Key: "tray", Kind: Text},
+	{Key: "type", Kind: Text},
+	{Key: "borderless", Kind: Bool},
+	{Key: "pages", Kind: Text},
+	{Key: "per_sheet", Kind: Int, Min: 1, Max: 16},
+	{Key: "scaling", Kind: Enum, Allowed: []string{"fit", "actual"}},
 	{Key: "copies", Kind: Int, Min: 1, Max: 99},
 	{Key: "hold", Kind: Bool},
 }

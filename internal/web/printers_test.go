@@ -726,7 +726,7 @@ func TestPrintersPageIsAFullPageWithTheTabBar(t *testing.T) {
 	}
 	page := rec.Body.String()
 	for _, want := range []string{`<meta name="skra-token"`, `href="/"`, `href="/printers"`, `id="queues"`, `id="panel"`, `id="foot"`, `id="dialog"`,
-		`<a class="tab on" id="tab-printers"`, `<script src="/static/skra.js">`} {
+		`<a class="tab on" id="tab-printers"`, `<script src="/static/core.js" defer></script>`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the printers page lacks %q", want)
 		}

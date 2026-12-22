@@ -72,7 +72,7 @@ func TestReadToken(t *testing.T) {
 			for _, want := range []string{
 				path,
 				"install -m 0600 /dev/null " + path,
-				"rbw get 'Paperless - API token' mboehme > " + path,
+				"cat > " + path,
 			} {
 				if !strings.Contains(msg, want) {
 					t.Errorf("error %q lacks %q", msg, want)

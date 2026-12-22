@@ -16,11 +16,13 @@ import (
 	"net/textproto"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/nemesis398/skra/internal/config"
@@ -417,7 +419,7 @@ func TestPrintStreamsTheFileToCUPS(t *testing.T) {
 		t.Errorf("Print got %+v", got)
 	}
 	want := cups.JobOptions{Sides: "two-sided-long-edge", Color: "monochrome", Hold: true}
-	if got.o != want {
+	if !reflect.DeepEqual(got.o, want) {
 		t.Errorf("options = %+v, want %+v", got.o, want)
 	}
 	if got.doc != pdf {
@@ -1007,7 +1009,7 @@ func TestPrintPassesCopiesQualityPaper(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
 	}
-	if want := (cups.JobOptions{Copies: 2, Quality: 3, Media: "iso_a5_148x210mm"}); got != want {
+	if want := (cups.JobOptions{Copies: 2, Quality: 3, Media: "iso_a5_148x210mm"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("CUPS was given %+v, want %+v", got, want)
 	}
 	// Empty fields are not sent: the queue's own defaults apply.
@@ -1015,7 +1017,7 @@ func TestPrintPassesCopiesQualityPaper(t *testing.T) {
 	if rec = printWith(s, h, [2]string{"copies", ""}, [2]string{"quality", ""}, [2]string{"paper", ""}); rec.Code != 200 {
 		t.Fatalf("empty fields: status %d, body %q", rec.Code, rec.Body.String())
 	}
-	if want := (cups.JobOptions{}); got != want {
+	if want := (cups.JobOptions{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("empty fields gave %+v, want %+v", got, want)
 	}
 }
@@ -1071,8 +1073,205 @@ func TestPrintWithoutOptionsStaysAsToday(t *testing.T) {
 	if rec := printWith(s, h, [2]string{"sides", "one-sided"}); rec.Code != 200 {
 		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
 	}
-	if want := (cups.JobOptions{Sides: "one-sided"}); got != want {
+	if want := (cups.JobOptions{Sides: "one-sided"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("CUPS was given %+v, want %+v", got, want)
+	}
+}
+
+// printQueueWithOptions is a queue that lists sides, trays, types and
+// borderless paper, with the options its PPD gives.
+func printQueueWithOptions() (cups.Printer, cups.QueueOptions) {
+	p := withOptions()
+	p.SidesSupported = []string{"one-sided", "two-sided-long-edge", "two-sided-short-edge"}
+	p.SidesDefault = "one-sided"
+	qo := cups.QueueOptions{
+		Trays: []cups.Choice{{Value: "Tray1", Label: "Tray 1"}, {Value: "Auto", Label: "Automatic"}},
+		Types: []cups.Choice{{Value: "Plain", Label: "Plain Paper"}, {Value: "Glossy", Label: "Glossy Photo"}},
+		Borderless: []cups.Size{
+			{Name: "A4.Borderless", Width: 210, Height: 297},
+			{Name: "Letter.Borderless", Width: 215.9, Height: 279.4},
+		},
+	}
+	return p, qo
+}
+
+func TestParseRanges(t *testing.T) {
+	valid := []struct {
+		in   string
+		want [][2]int
+	}{
+		{"", nil},
+		{"   ", nil},
+		{"5", [][2]int{{5, 5}}},
+		{"1-3, 5", [][2]int{{1, 3}, {5, 5}}},
+		{" 3-5 , 1-2 ", [][2]int{{1, 2}, {3, 5}}},
+		{"5-", [][2]int{{5, 2147483647}}},
+		{"2, 1", [][2]int{{1, 1}, {2, 2}}},
+		{"1-5, 2-3", [][2]int{{1, 5}}},
+		{"1 - 3, 7", [][2]int{{1, 3}, {7, 7}}},
+	}
+	for _, tc := range valid {
+		got, err := ParseRanges(tc.in)
+		if err != nil {
+			t.Errorf("ParseRanges(%q): %v", tc.in, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ParseRanges(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+	var tooMany []string
+	for range 101 {
+		tooMany = append(tooMany, "1")
+	}
+	invalid := []string{"0", "3-1", "a", "1,,2", "a-3", "1-2-3", "2147483648", "-1", "1,2,", strings.Join(tooMany, ",")}
+	for _, in := range invalid {
+		if got, err := ParseRanges(in); err == nil {
+			t.Errorf("ParseRanges(%.30q) = %v, want an error", in, got)
+		} else if err.Error() != "Write the pages like 1-3, 5." {
+			t.Errorf("ParseRanges(%.30q) error = %q", in, err.Error())
+		}
+	}
+}
+
+func TestPrintPassesTheNewOptions(t *testing.T) {
+	p, qo := printQueueWithOptions()
+	var got cups.JobOptions
+	f := &fakeCUPS{printers: []cups.Printer{p}, def: "Virtual-MFC",
+		options: map[string]cups.QueueOptions{p.Name: qo},
+		print: func(_, _, _ string, o cups.JobOptions, doc io.Reader) (int, error) {
+			got = o
+			io.Copy(io.Discard, doc)
+			return 5, nil
+		}}
+	s, h := actionServer(t, f)
+	rec := printWith(s, h,
+		[2]string{"sides", "one-sided"},
+		[2]string{"tray", "Auto"},
+		[2]string{"type", "Glossy"},
+		[2]string{"paper", "iso_a4_210x297mm"},
+		[2]string{"borderless", "true"},
+		[2]string{"pages", "1-3, 5"},
+		[2]string{"per_sheet", "4"},
+		[2]string{"scaling", "actual"})
+	if rec.Code != 200 {
+		t.Fatalf("status %d, body %q", rec.Code, rec.Body.String())
+	}
+	want := cups.JobOptions{
+		Sides: "one-sided", Media: "iso_a4_210x297mm", Tray: "Auto", Type: "Glossy",
+		PageSize: "A4.Borderless", Ranges: [][2]int{{1, 3}, {5, 5}}, NumberUp: 4, Scaling: "none",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CUPS was given %+v, want %+v", got, want)
+	}
+	// Without a picked paper, borderless uses the queue's default paper,
+	// without picked sides it is one-sided, and fit to page and one page per
+	// sheet send no value.
+	got = cups.JobOptions{}
+	rec = printWith(s, h, [2]string{"borderless", "true"}, [2]string{"per_sheet", "1"}, [2]string{"scaling", "fit"})
+	if rec.Code != 200 {
+		t.Fatalf("borderless on the default paper: status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if want := (cups.JobOptions{Sides: "one-sided", PageSize: "A4.Borderless"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("CUPS was given %+v, want %+v", got, want)
+	}
+}
+
+func TestPrintRefusesWhatTheQueueLacks(t *testing.T) {
+	const (
+		tray   = "That tray is not one this printer offers."
+		typ    = "That paper type is not one this printer offers."
+		page   = "Write the pages like 1-3, 5."
+		sheet  = "Pages per sheet are 1, 2, 4, 6, 9 or 16."
+		scal   = "Pick fit to page or actual size."
+		border = "This printer cannot print borderless on that paper."
+	)
+	p, qo := printQueueWithOptions()
+	bare := brother()
+	tests := []struct {
+		name  string
+		p     cups.Printer
+		qo    cups.QueueOptions
+		field [2]string
+		want  string
+	}{
+		{"tray not listed", p, qo, [2]string{"tray", "Tray9"}, tray},
+		{"tray on a queue with no PPD", bare, cups.QueueOptions{}, [2]string{"tray", "Tray1"}, tray},
+		{"type not listed", p, qo, [2]string{"type", "Card"}, typ},
+		{"type on a queue with no PPD", bare, cups.QueueOptions{}, [2]string{"type", "Glossy"}, typ},
+		{"borderless on paper without it", p, qo, [2]string{"paper", "iso_a5_148x210mm"}, border},
+		{"borderless on a queue with no PPD", bare, cups.QueueOptions{}, [2]string{"borderless", "true"}, border},
+		{"pages with zero", p, qo, [2]string{"pages", "0"}, page},
+		{"pages backwards", p, qo, [2]string{"pages", "3-1"}, page},
+		{"pages not a range", p, qo, [2]string{"pages", "one"}, page},
+		{"pages zero per sheet", p, qo, [2]string{"per_sheet", "0"}, sheet},
+		{"pages too many per sheet", p, qo, [2]string{"per_sheet", "17"}, sheet},
+		{"pages per sheet not a number", p, qo, [2]string{"per_sheet", "four"}, sheet},
+		{"three pages per sheet", p, qo, [2]string{"per_sheet", "3"}, sheet},
+		{"scaling unknown", p, qo, [2]string{"scaling", "stretch"}, scal},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeCUPS{printers: []cups.Printer{tc.p}, def: tc.p.Name,
+				options: map[string]cups.QueueOptions{tc.p.Name: tc.qo}}
+			s, h := actionServer(t, f)
+			fields := [][2]string{}
+			if tc.field[0] == "borderless" {
+				fields = append(fields, [2]string{"borderless", "true"})
+			}
+			if tc.field[0] != "borderless" {
+				fields = append(fields, tc.field)
+			}
+			if tc.name == "borderless on paper without it" {
+				fields = [][2]string{{"paper", "iso_a5_148x210mm"}, {"borderless", "true"}}
+			}
+			rec := printWith(s, h, fields...)
+			if rec.Code != 400 || rec.Body.String() != tc.want {
+				t.Errorf("status %d, body %q, want 400 %q", rec.Code, rec.Body.String(), tc.want)
+			}
+			if n := f.prints(); n != 0 {
+				t.Errorf("%d jobs were sent", n)
+			}
+		})
+	}
+}
+
+func TestBorderlessTwoSided(t *testing.T) {
+	const both = "The printer cannot print borderless on both sides."
+	p, qo := printQueueWithOptions()
+	for _, sides := range []string{"two-sided-long-edge", "two-sided-short-edge"} {
+		var got cups.JobOptions
+		called := false
+		f := &fakeCUPS{printers: []cups.Printer{p}, def: p.Name,
+			options: map[string]cups.QueueOptions{p.Name: qo},
+			print: func(_, _, _ string, o cups.JobOptions, doc io.Reader) (int, error) {
+				got, called = o, true
+				io.Copy(io.Discard, doc)
+				return 5, nil
+			}}
+		s, h := actionServer(t, f)
+		rec := printWith(s, h, [2]string{"borderless", "true"}, [2]string{"sides", sides})
+		if rec.Code != 400 || rec.Body.String() != both {
+			t.Errorf("%s: status %d, body %q, want 400 %q", sides, rec.Code, rec.Body.String(), both)
+		}
+		if called || f.prints() != 0 {
+			t.Errorf("%s: a job was sent", sides)
+		}
+		// One-sided with borderless goes through, with the borderless size.
+		got = cups.JobOptions{}
+		rec = printWith(s, h, [2]string{"borderless", "true"}, [2]string{"sides", "one-sided"}, [2]string{"paper", "iso_a4_210x297mm"})
+		if rec.Code != 200 || got.PageSize != "A4.Borderless" || got.Media != "iso_a4_210x297mm" || got.Sides != "one-sided" {
+			t.Errorf("%s one-sided: status %d, body %q, options %+v", sides, rec.Code, rec.Body.String(), got)
+		}
+	}
+	// Borderless is refused when the default paper has none.
+	p2 := p
+	p2.MediaDefault = "iso_a5_148x210mm"
+	f := &fakeCUPS{printers: []cups.Printer{p2}, def: p2.Name, options: map[string]cups.QueueOptions{p2.Name: qo}}
+	s, h := actionServer(t, f)
+	rec := printWith(s, h, [2]string{"borderless", "true"})
+	if rec.Code != 400 || rec.Body.String() != "This printer cannot print borderless on that paper." {
+		t.Errorf("default paper without borderless: status %d, body %q", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1090,11 +1289,12 @@ func TestOptsCarryQualityAndMedia(t *testing.T) {
 	if !slices.Equal(rich.Quality, []int{3, 4, 5}) || rich.QualityDefault != 4 {
 		t.Errorf("quality = %v, default %d", rich.Quality, rich.QualityDefault)
 	}
-	// The printer's default is first, the rest keep the order the printer sent.
-	if want := []string{"iso_a4_210x297mm", "na_letter_8.5x11in", "iso_a5_148x210mm", "custom_min_75x127mm"}; !slices.Equal(rich.Media, want) || rich.MediaDefault != "iso_a4_210x297mm" {
+	// The printer's default is first, the rest keep the order the printer sent,
+	// and the smallest size of a printer that takes any is no paper.
+	if want := []string{"iso_a4_210x297mm", "na_letter_8.5x11in", "iso_a5_148x210mm"}; !slices.Equal(rich.Media, want) || rich.MediaDefault != "iso_a4_210x297mm" {
 		t.Errorf("media = %v, default %q", rich.Media, rich.MediaDefault)
 	}
-	for k, want := range map[string]string{"3": "draft", "4": "normal", "5": "high", "iso_a4_210x297mm": "A4", "na_letter_8.5x11in": "Letter", "custom_min_75x127mm": "custom_min_75x127mm"} {
+	for k, want := range map[string]string{"3": "draft", "4": "normal", "5": "high", "iso_a4_210x297mm": "A4", "na_letter_8.5x11in": "Letter"} {
 		if rich.Words[k] != want {
 			t.Errorf("words[%q] = %q, want %q", k, rich.Words[k], want)
 		}
@@ -1102,6 +1302,71 @@ func TestOptsCarryQualityAndMedia(t *testing.T) {
 	// A printer that lists none sends none, so the row leaves the controls out.
 	if len(bare.Quality) != 0 || len(bare.Media) != 0 || len(bare.Words) != 0 {
 		t.Errorf("the bare printer carries %+v", bare)
+	}
+}
+
+func TestOptsCarryQueueOptions(t *testing.T) {
+	p, qo := printQueueWithOptions()
+	f := &fakeCUPS{printers: []cups.Printer{p}, def: p.Name, options: map[string]cups.QueueOptions{p.Name: qo}}
+	body := pageFor(t, f)
+	m := regexp.MustCompile(`data-printers="([^"]*)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("the page has no data-printers")
+	}
+	var list []optPrinter
+	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &list); err != nil || len(list) != 1 {
+		t.Fatalf("data-printers: %v, %s", err, m[1])
+	}
+	got := list[0]
+	if len(got.Trays) != 2 || got.Trays[0] != (optChoice{"Tray1", "Tray 1"}) || got.Trays[1] != (optChoice{"Auto", "Automatic"}) {
+		t.Errorf("trays = %+v", got.Trays)
+	}
+	if len(got.Types) != 2 || got.Types[0] != (optChoice{"Plain", "Plain Paper"}) {
+		t.Errorf("types = %+v", got.Types)
+	}
+	if !slices.Contains(got.Borderless, "iso_a4_210x297mm") || !slices.Contains(got.Borderless, "") ||
+		slices.Contains(got.Borderless, "iso_a5_148x210mm") {
+		t.Errorf("borderless = %q", got.Borderless)
+	}
+}
+
+func TestQueueOptionsAreKeptAndAskedAgain(t *testing.T) {
+	p, qo := printQueueWithOptions()
+	f := &fakeCUPS{printers: []cups.Printer{p}, def: p.Name, options: map[string]cups.QueueOptions{p.Name: qo}}
+	s, h := actionServer(t, f)
+	if got := f.optionCalls[p.Name]; got != 1 {
+		t.Fatalf("Options asked %d times on the first page, want 1", got)
+	}
+	get(h, "/")
+	get(h, "/printers")
+	if got := f.optionCalls[p.Name]; got != 1 {
+		t.Errorf("Options asked %d times while cached, want 1", got)
+	}
+	// Ten minutes later the answer is read again.
+	s.now = func() time.Time { return time.Now().Add(queueOptionsTTL + time.Minute) }
+	get(h, "/")
+	if got := f.optionCalls[p.Name]; got != 2 {
+		t.Errorf("Options asked %d times after the cache expired, want 2", got)
+	}
+	// A change of the queue asks again at once.
+	f.set(func(f *fakeCUPS) { f.options[p.Name] = cups.QueueOptions{} })
+	rec := postTo(s, h, "/printers/Virtual-MFC/settings", url.Values{"info": {"New"}})
+	if rec.Code != 200 {
+		t.Fatalf("save settings: %d %s", rec.Code, rec.Body.String())
+	}
+	get(h, "/")
+	if got := f.optionCalls[p.Name]; got != 3 {
+		t.Errorf("Options asked %d times after a change of the queue, want 3", got)
+	}
+	// A CUPS that did not answer is asked again soon, not in ten minutes.
+	f.set(func(f *fakeCUPS) { f.optionsErr = errors.New("away") })
+	s.now = func() time.Time { return time.Now().Add(2*queueOptionsTTL + 2*time.Minute) }
+	get(h, "/")
+	f.set(func(f *fakeCUPS) { f.optionsErr = nil })
+	s.now = func() time.Time { return time.Now().Add(2*queueOptionsTTL + 3*time.Minute) }
+	get(h, "/")
+	if got := f.optionCalls[p.Name]; got != 5 {
+		t.Errorf("Options asked %d times after CUPS was away, want 5", got)
 	}
 }
 
@@ -1114,7 +1379,7 @@ func TestOptsInventNoPaper(t *testing.T) {
 		p.MediaDefault = def
 		var o optPrinter
 		printOptions(&o, p)
-		if want := append([]string{""}, p.MediaSupported...); !slices.Equal(o.Media, want) || o.MediaDefault != "" || o.Words[""] != "printer's default" {
+		if want := append([]string{""}, slices.DeleteFunc(slices.Clone(p.MediaSupported), sizeLimit)...); !slices.Equal(o.Media, want) || o.MediaDefault != "" || o.Words[""] != "printer's default" {
 			t.Errorf("default %q: media = %q, default %q, words %q", def, o.Media, o.MediaDefault, o.Words)
 		}
 	}
@@ -1149,8 +1414,71 @@ func TestWords(t *testing.T) {
 		{"sides", `"two-sided-long-edge"`, "2-sided, long edge"},
 		{"quality", `"high"`, "high"},
 	} {
-		if got := factWords(tc.key, json.RawMessage(tc.raw)); got != tc.want {
+		if got := factWords(tc.key, json.RawMessage(tc.raw), cups.QueueOptions{}); got != tc.want {
 			t.Errorf("factWords(%q, %s) = %q, want %q", tc.key, tc.raw, got, tc.want)
 		}
 	}
+}
+
+// TestAFailedReadKeepsTheChoices: choices that vanished for a moment would
+// reset what people have picked, so a read that fails keeps the last answer.
+func TestAFailedReadKeepsTheChoices(t *testing.T) {
+	p, qo := printQueueWithOptions()
+	f := &fakeCUPS{printers: []cups.Printer{p}, def: p.Name, options: map[string]cups.QueueOptions{p.Name: qo}}
+	s, h := actionServer(t, f)
+	f.set(func(f *fakeCUPS) { f.optionsErr = errors.New("away") })
+	s.now = func() time.Time { return time.Now().Add(queueOptionsTTL + time.Minute) }
+	if body := get(h, "/").Body.String(); !strings.Contains(body, "Glossy Photo") {
+		t.Error("the page lost the paper types while CUPS was away")
+	}
+	if got := s.queueOptions(t.Context(), p.Name); len(got.Trays) != 2 {
+		t.Errorf("trays = %+v, want the last ones known", got.Trays)
+	}
+}
+
+// TestAHangingCUPSHoldsNoPage: with several queues whose choices do not come,
+// a page waits a moment once, the event stream not at all, and a request that
+// gives up takes nothing from the others.
+func TestAHangingCUPSHoldsNoPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, qo := printQueueWithOptions()
+		f := &fakeCUPS{def: p.Name}
+		for i := range 4 {
+			q := p
+			q.Name = fmt.Sprintf("Queue-%d", i)
+			f.printers = append(f.printers, q)
+		}
+		f.optionsFn = func(ctx context.Context, _ string) (cups.QueueOptions, error) {
+			select {
+			case <-time.After(3 * time.Second):
+				return qo, nil
+			case <-ctx.Done():
+				return cups.QueueOptions{}, ctx.Err()
+			}
+		}
+		s := serverFor(f)
+		start := time.Now()
+		if rec := get(s.Handler(), "/"); rec.Code != 200 {
+			t.Fatal(rec.Code)
+		}
+		if took := time.Since(start); took > queueOptionsFirst {
+			t.Errorf("the page took %v", took)
+		}
+		start = time.Now()
+		s.view(s.poll(t.Context(), false))
+		if took := time.Since(start); took != 0 {
+			t.Errorf("drawing for the stream waited %v", took)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		s.queueOptions(ctx, "Queue-0")
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		if got := s.queueOptions(t.Context(), "Queue-0"); len(got.Trays) != 2 {
+			t.Errorf("trays = %+v, want them after the read ended", got.Trays)
+		}
+		if n := f.optionCalls["Queue-0"]; n != 1 {
+			t.Errorf("the choices were read %d times, want once", n)
+		}
+	})
 }

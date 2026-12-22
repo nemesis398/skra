@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/presets"
 )
 
@@ -80,7 +81,7 @@ func TestSettingsTabInTheBar(t *testing.T) {
 
 func TestSettingsWithoutPresets(t *testing.T) {
 	rig, _ := settingsRig(t)
-	rig.s.deps.Presets = ""
+	own(rig.s).presets = ""
 	body := get(rig.h, "/settings").Body.String()
 	if !strings.Contains(body, "Presets are not set up.") || strings.Contains(body, "data-src") {
 		t.Errorf("page without presets:\n%s", body)
@@ -1018,7 +1019,7 @@ func TestShortFactsPutValuesFirst(t *testing.T) {
 		{[]presets.Resolved{null("title"), kasse}, "Nordlicht Kasse · title: default"},
 		{[]presets.Resolved{null("source"), null("color"), null("document_type"), kasse}, "Nordlicht Kasse · 3 fields: default"},
 	} {
-		if got := shortFacts(c.rs); got != c.want {
+		if got := shortFacts(c.rs, cups.QueueOptions{}); got != c.want {
 			t.Errorf("shortFacts = %q, want %q", got, c.want)
 		}
 	}

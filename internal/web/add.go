@@ -372,7 +372,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 // renderFailedText is the answer when a fragment of the add panel does not render.
 const renderFailedText = "Could not render that."
 
-// fragment renders a template of the page as HTML for skra.js to put in place.
+// fragment renders a template of the page as HTML for printers.js to put in place.
 // When the template fails it answers 500 with failed.
 func (s *Server) fragment(w http.ResponseWriter, name string, data any, failed string) {
 	var buf bytes.Buffer
@@ -662,6 +662,9 @@ func (s *Server) addPrinter(w http.ResponseWriter, r *http.Request) {
 	// Credentials in the address stay out of the log and the answers.
 	var late *cups.SetDefaultError
 	isLate := errors.As(err, &late)
+	if err == nil || isLate {
+		s.invalidateQueueOptions(name)
+	}
 	said := ""
 	if err != nil {
 		said = scrub(err.Error(), addr)

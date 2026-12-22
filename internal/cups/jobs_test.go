@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -183,6 +184,83 @@ func TestPrintSendsEveryOption(t *testing.T) {
 	}
 }
 
+func TestPrintSendsTheOptions(t *testing.T) {
+	c, got := capture(t, 5)
+	_, err := c.Print(context.Background(), "q", "n", "application/pdf", JobOptions{
+		Sides: "two-sided-long-edge", Tray: "Tray2", Type: "Glossy", PageSize: "A4.Borderless",
+		Media: "iso_a4_210x297mm", Ranges: [][2]int{{1, 3}, {5, 5}}, NumberUp: 4, Scaling: "none",
+	}, strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := got.group(ipp.GroupJob)
+	find := func(name string) *ipp.Attr {
+		for i := range job.Attrs {
+			if job.Attrs[i].Name == name {
+				return &job.Attrs[i]
+			}
+		}
+		return nil
+	}
+	for _, want := range []struct {
+		name, value string
+		tag         ipp.Tag
+	}{
+		{"InputSlot", "Tray2", ipp.TagName},
+		{"MediaType", "Glossy", ipp.TagName},
+		{"PageSize", "A4.Borderless", ipp.TagName},
+		{"print-scaling", "none", ipp.TagKeyword},
+	} {
+		a := find(want.name)
+		if a == nil || a.Tag != want.tag || len(a.Values) != 1 || a.Values[0] != want.value {
+			t.Errorf("%s = %+v, want tag %#x and %q", want.name, a, want.tag, want.value)
+		}
+	}
+	// With several pages on a sheet the ranges count the document's pages.
+	ranges := []any{ipp.Range{Lower: 1, Upper: 3}, ipp.Range{Lower: 5, Upper: 5}}
+	if a := find("input-page-ranges"); a == nil || a.Tag != ipp.TagRange || !reflect.DeepEqual(a.Values, ranges) {
+		t.Errorf("input-page-ranges = %+v", a)
+	}
+	if a := find("page-ranges"); a != nil {
+		t.Errorf("page-ranges sent with several pages on a sheet: %+v", a)
+	}
+	if a := find("number-up"); a == nil || a.Tag != ipp.TagInteger || len(a.Values) != 1 || a.Values[0] != int32(4) {
+		t.Errorf("number-up = %+v", a)
+	}
+	if a := find("media"); a != nil {
+		t.Errorf("media sent alongside PageSize: %+v", a)
+	}
+
+	cOne, gotOne := capture(t, 7)
+	if _, err := cOne.Print(context.Background(), "q", "n", "application/pdf",
+		JobOptions{Ranges: [][2]int{{1, 3}, {5, 5}}}, strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	job = gotOne.group(ipp.GroupJob)
+	if a := find("page-ranges"); a == nil || a.Tag != ipp.TagRange || !reflect.DeepEqual(a.Values, ranges) {
+		t.Errorf("page-ranges = %+v", a)
+	}
+
+	// Without PageSize the media keyword goes as before, and unset options are
+	// left out.
+	c2, got2 := capture(t, 6)
+	if _, err := c2.Print(context.Background(), "q", "n", "application/pdf",
+		JobOptions{Media: "iso_a5_148x210mm"}, strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	job2 := got2.group(ipp.GroupJob)
+	if job2.String("media") != "iso_a5_148x210mm" {
+		t.Errorf("media = %q", job2.String("media"))
+	}
+	for _, a := range job2.Attrs {
+		for _, unset := range []string{"InputSlot", "MediaType", "PageSize", "page-ranges", "number-up", "print-scaling"} {
+			if a.Name == unset {
+				t.Errorf("%s was sent although it is zero", unset)
+			}
+		}
+	}
+}
+
 func TestPrintClipsALongName(t *testing.T) {
 	c, got := capture(t, 1)
 	long := strings.Repeat("ü", 200) // 400 bytes
@@ -199,15 +277,15 @@ func TestPrintClipsALongName(t *testing.T) {
 // a short name with one is made valid too.
 func TestClipNameWithInvalidUTF8(t *testing.T) {
 	long := "Brief\xffan " + strings.Repeat("ü", 150) // 309 bytes, invalid at byte 5
-	got := clipName(long)
+	got := ClipName(long)
 	if !utf8.ValidString(got) || len(got) > 255 || len(got) < 252 || !strings.HasPrefix(got, "Brief\uFFFDan ü") {
-		t.Errorf("clipName(long) = %d bytes, valid %v, %q…", len(got), utf8.ValidString(got), got[:min(len(got), 16)])
+		t.Errorf("ClipName(long) = %d bytes, valid %v, %q…", len(got), utf8.ValidString(got), got[:min(len(got), 16)])
 	}
-	if got := clipName("Brief\xffan"); got != "Brief\uFFFDan" {
-		t.Errorf("clipName(short) = %q, want %q", got, "Brief\uFFFDan")
+	if got := ClipName("Brief\xffan"); got != "Brief\uFFFDan" {
+		t.Errorf("ClipName(short) = %q, want %q", got, "Brief\uFFFDan")
 	}
-	if got := clipName(strings.Repeat("a", 254) + "ü"); got != strings.Repeat("a", 254) {
-		t.Errorf("clipName cut inside ü: %q", got[250:])
+	if got := ClipName(strings.Repeat("a", 254) + "ü"); got != strings.Repeat("a", 254) {
+		t.Errorf("ClipName cut inside ü: %q", got[250:])
 	}
 }
 

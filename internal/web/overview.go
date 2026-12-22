@@ -123,19 +123,29 @@ func (s *Server) tickPoll(ctx context.Context) Snapshot { return s.poll(ctx, fal
 // render draws a full page, the overview, the printers tab or the history,
 // with the shared tab bar around it.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
+	d := s.desk(r)
+	d.expireHeld(s.now())
 	snap := s.poll(r.Context(), true)
 	if r.Context().Err() != nil {
 		return // the request ended while it waited: nobody reads the page
 	}
+	if which == "overview" {
+		s.warmQueueOptions(r.Context(), snap.Printers)
+	}
 	var buf bytes.Buffer
+	v := s.view(snap)
+	if which == "overview" {
+		v.Preview = s.previewAvailable()
+	}
 	data := struct {
 		Token, Page string
 		V           view
-	}{s.token, which, s.view(snap)}
+	}{s.token, which, v}
 	if which == "scan" {
-		data.V.Scan = s.scanPage()
+		data.V.Scan = s.scanPage(d)
 	}
-	data.V.PresetsOn = s.deps.Presets != ""
+	data.V.PresetsOn = d.presets != ""
+	s.fillASN(r.Context(), s.person(r).Name, d, &data.V)
 	if err := s.tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "Could not render the page.", http.StatusInternalServerError)
 		return
@@ -153,14 +163,14 @@ type fragment struct{ event, html string }
 var (
 	overviewSlots = []string{"printers", "opts", "queue", "queues", "recent", "need", "foot"}
 	historySlots  = []string{"history", "need", "foot"}
-	scanSlots     = []string{"scan", "need", "foot"}
+	scanSlots     = []string{"scan", "opts", "need", "foot"}
 	settingsSlots = []string{"need", "foot"}
 )
 
-// fragmentsFor renders the pieces the event stream of the page swaps; page is
-// "history" for the history tab, "scan" for the scan tab and anything else
-// for the rest. Only the scan tab gets the scan fragment.
-func (s *Server) fragmentsFor(page string, snap Snapshot) []fragment {
+// fragmentsFor renders the pieces the event stream of the page swaps for the
+// person of d; page is "history" for the history tab, "scan" for the scan tab
+// and anything else for the rest. Only the scan tab gets the scan fragment.
+func (s *Server) fragmentsFor(d *desk, page string, snap Snapshot) []fragment {
 	v := s.view(snap)
 	var out []fragment
 	slots := overviewSlots
@@ -176,7 +186,7 @@ func (s *Server) fragmentsFor(page string, snap Snapshot) []fragment {
 		var html string
 		var err error
 		if name == "scan" {
-			html, err = s.scanFragment()
+			html, err = s.scanFragment(d)
 		} else {
 			var buf bytes.Buffer
 			err = s.tpl.ExecuteTemplate(&buf, name, v)
@@ -217,11 +227,24 @@ type view struct {
 	// PresetsOn says the config has a presets file; the Settings tab shows
 	// its tree only then.
 	PresetsOn bool
+	// ASN is the Settings tab's label section, nil without asn_range.
+	ASN *asnView
+	// ASNNote says labels are made on another skrá.
+	ASNNote bool
+	// Preview says the overview has the panel before printing, which needs
+	// pdftoppm to draw a PDF page.
+	Preview bool
 }
 
 // moveTarget is a queue the move dialog offers.
 type moveTarget struct {
 	Name  string `json:"name"`
+	Label string `json:"label"`
+}
+
+// optChoice is one value the queue offers in the print form.
+type optChoice struct {
+	Value string `json:"value"`
 	Label string `json:"label"`
 }
 
@@ -244,6 +267,17 @@ type optPrinter struct {
 	Media          []string          `json:"media,omitempty"`
 	MediaDefault   string            `json:"mediaDefault,omitempty"`
 	Words          map[string]string `json:"words,omitempty"`
+	// Trays and Types are the PPD choices, default first. Borderless lists
+	// the media keywords that have a borderless page size, and "" when the
+	// queue's default paper does.
+	Trays      []optChoice `json:"trays,omitempty"`
+	Types      []optChoice `json:"types,omitempty"`
+	Borderless []string    `json:"borderless,omitempty"`
+	// Edge lists the papers that are borderless themselves, in the same way.
+	// They have no switch, and like a borderless print they take one side only.
+	Edge []string `json:"edge,omitempty"`
+	// Card says that the printer can print cut cards without a border.
+	Card bool `json:"card,omitempty"`
 }
 
 // printOptions fills the quality and paper part of an optPrinter.
@@ -262,7 +296,7 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	if o.Words == nil {
 		o.Words = make(map[string]string)
 	}
-	o.Media = slices.Clone(p.MediaSupported)
+	o.Media = slices.DeleteFunc(slices.Clone(p.MediaSupported), sizeLimit)
 	for _, m := range o.Media {
 		o.Words[m] = words("paper", m)
 	}
@@ -275,11 +309,67 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	o.Words[""] = "printer's default"
 }
 
+// sizeLimit says that a paper of media-supported is no paper: a queue that
+// takes any size lists its smallest and its largest as custom_min_ and
+// custom_max_.
+func sizeLimit(media string) bool {
+	return strings.HasPrefix(media, "custom_min_") || strings.HasPrefix(media, "custom_max_")
+}
+
+// printQueueOptions fills the PPD choices of an optPrinter.
+func printQueueOptions(o *optPrinter, p cups.Printer, qo cups.QueueOptions) {
+	choices := func(cs []cups.Choice) []optChoice {
+		var out []optChoice
+		for _, c := range cs {
+			label := c.Label
+			if label == "" {
+				label = c.Value
+			}
+			out = append(out, optChoice{Value: c.Value, Label: label})
+		}
+		return out
+	}
+	o.Trays = choices(qo.Trays)
+	o.Types = choices(qo.Types)
+	// A size a person added has the name they gave. One that prints to the edge
+	// does so without being asked, so the row has no switch for it.
+	edge := func(media string) bool { return edgePaper(qo, media) }
+	for _, m := range o.Media {
+		if edge(m) || m == "" && edge(p.MediaDefault) {
+			o.Edge = append(o.Edge, m)
+		}
+		if own, ok := qo.OwnFor(m); ok && own.Name != "" {
+			o.Words[m] = own.Name
+		}
+	}
+	seen := map[string]bool{}
+	add := func(media string) {
+		if !seen[media] && !edge(media) && qo.BorderlessFor(media) != "" {
+			seen[media] = true
+			o.Borderless = append(o.Borderless, media)
+		}
+	}
+	for _, m := range p.MediaSupported {
+		add(m)
+	}
+	if p.MediaDefault != "" && !edge(p.MediaDefault) && qo.BorderlessFor(p.MediaDefault) != "" {
+		// The row's empty paper is the queue's default paper.
+		if !seen[""] {
+			seen[""] = true
+			o.Borderless = append(o.Borderless, "")
+		}
+		add(p.MediaDefault)
+	}
+}
+
 type printerView struct {
 	Name, Display, State, Class, Facts, AsOf, Link string
 	// Why is the printer's message, one line under the state, and WhyClass
 	// its color; both are empty when the state needs no reason.
-	Why, WhyClass         string
+	Why, WhyClass string
+	// Tray is one line about the input trays that have something to say, and
+	// TrayClass its color; both are empty when the trays are fine.
+	Tray, TrayClass       string
 	Default, Away, Paused bool
 	Inks                  []inkView
 }
@@ -304,6 +394,8 @@ type jobView struct {
 	MoveTo, MoveTitle string
 }
 
+// view is what the pages and the event stream draw from snap. It never waits:
+// PPD choices that are not read yet are left out and come with a later poll.
 func (s *Server) view(snap Snapshot) view {
 	now := snap.At
 	if now.IsZero() {
@@ -333,6 +425,9 @@ func (s *Server) view(snap Snapshot) view {
 		o := optPrinter{Name: p.Name, Label: names[p.Name], Sides: p.SidesSupported, Color: p.ColorSupported,
 			SidesDefault: p.SidesDefault, ColorDefault: p.ColorDefault}
 		printOptions(&o, p)
+		choices, _ := s.readQueueOptions(p.Name)
+		printQueueOptions(&o, p, choices)
+		_, o.Card = s.cardProfile(p)
 		opts = append(opts, o)
 	}
 	if raw, err := json.Marshal(opts); err == nil {
@@ -439,7 +534,14 @@ func printerState(p cups.Printer) (word, class string) {
 			continue
 		}
 		reasons = append(reasons, r)
-		plain = append(plain, reasonSuffix.ReplaceAllString(r, ""))
+		base := reasonSuffix.ReplaceAllString(r, "")
+		// A reason ending in -report is a remark and no state. CUPS's
+		// offline-report is how the queue's device is said to be unreachable,
+		// so it still counts as away.
+		if strings.HasSuffix(r, "-report") && base != "offline" {
+			continue
+		}
+		plain = append(plain, base)
 	}
 	has := func(names ...string) bool {
 		return slices.ContainsFunc(plain, func(r string) bool { return slices.Contains(names, r) })
@@ -499,6 +601,9 @@ func printerCell(p cups.Printer, def string, now time.Time, live map[string]prin
 		pv.Display = p.Name
 	}
 	pv.Why, pv.WhyClass = whyLine(p, state.Reasons, l, asked && l.Reachable, word, class)
+	if asked && l.Reachable {
+		pv.Tray, pv.TrayClass = trayLine(l.Trays)
+	}
 	var facts []string
 	for _, f := range []string{p.Location, connection(p.DeviceURI), model(p.MakeModel)} {
 		if f != "" {
@@ -561,6 +666,54 @@ func whyLine(p cups.Printer, reasons []string, l printer.Live, answered bool, wo
 		return "", ""
 	}
 	return msg, pick(class != "", class, worst)
+}
+
+// The bits of the Printer MIB's subunit status that say something about a
+// tray. The low three are its availability, and a tray that is only empty
+// comes with a critical alert as well.
+const (
+	trayCriticalAlert = 16
+	trayOffline       = 32
+	trayTransition    = 64
+)
+
+// trayLine is one line about the input trays that have something to say: an
+// empty tray in the quiet color, as the bypass tray is mostly empty and the
+// printer itself says when a job lacks paper; a tray that is missing or has an
+// alert of another kind as need. A status skrá does not know says nothing
+// rather than something wrong.
+func trayLine(trays []printer.Tray) (text, class string) {
+	var parts []string
+	for _, tr := range trays {
+		name := trayName(tr.Name)
+		switch {
+		case tr.Status&trayTransition != 0:
+		case tr.Status&trayOffline != 0:
+			parts = append(parts, name+" is missing")
+			class = "need"
+		case tr.Level == 0:
+			parts = append(parts, name+" empty")
+		case tr.Status&trayCriticalAlert != 0:
+			parts = append(parts, name+" needs a look")
+			class = "need"
+		}
+	}
+	return strings.Join(parts, " · "), class
+}
+
+// trayName writes a tray's name plainly: known names get their skrá words,
+// and any other name is left as the printer sent it.
+func trayName(name string) string {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "MP" || upper == "MP TRAY" {
+		return "bypass tray"
+	}
+	if rest, ok := strings.CutPrefix(upper, "TRAY"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(rest)); err == nil {
+			return fmt.Sprintf("tray %d", n)
+		}
+	}
+	return name
 }
 
 var driverless = regexp.MustCompile(`(?i)driverless|everywhere`)
@@ -640,6 +793,40 @@ func inkCell(m cups.Marker, i int) inkView {
 
 var jobWords = map[int]string{3: "waiting", 4: "held", 5: "printing", 6: "stopped", 7: "canceled", 8: "failed", 9: "printed"}
 
+// jobReasonWords are the reasons a job waits or stops in words where skrá
+// knows them; any other keyword loses its hyphens.
+var jobReasonWords = map[string]string{
+	"media-needed":        "needs paper",
+	"media-empty":         "out of paper",
+	"input-tray-missing":  "tray missing",
+	"cover-open":          "cover open",
+	"marker-supply-low":   "ink low",
+	"marker-supply-empty": "ink empty",
+	"offline":             "offline",
+}
+
+// jobReason is why a job waits or stopped: the printer's own message when it
+// sent one, else its job-state-reasons without those that only say the state
+// again.
+func jobReason(j cups.Job) string {
+	if msg := strings.Join(strings.Fields(j.Message), " "); msg != "" {
+		return msg
+	}
+	var out []string
+	for _, r := range j.Reasons {
+		base := reasonSuffix.ReplaceAllString(r, "")
+		if base == "none" || base == "aborted-by-system" || strings.HasPrefix(base, "cups-") || strings.HasPrefix(base, "job-") {
+			continue
+		}
+		if w, ok := jobReasonWords[base]; ok {
+			out = append(out, w)
+		} else {
+			out = append(out, strings.ReplaceAll(base, "-", " "))
+		}
+	}
+	return strings.Join(out, " · ")
+}
+
 func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) jobView {
 	jv := jobView{
 		ID:      j.ID,
@@ -659,6 +846,9 @@ func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) job
 	switch j.State {
 	case 3:
 		jv.CanHold = true
+		if r := jobReason(j); r != "" {
+			jv.State += " · " + r
+		}
 	case 4:
 		jv.State, jv.Class = glyphHeld+" held · waits for you", "held"
 		jv.CanRelease = true
@@ -671,8 +861,8 @@ func jobRow(j cups.Job, names map[string]string, now time.Time, active bool) job
 		jv.Class = "off"
 	case 6, 8:
 		jv.Class = "bad"
-		if j.Message != "" {
-			jv.State += " · " + j.Message
+		if r := jobReason(j); r != "" {
+			jv.State += " · " + r
 		}
 	}
 	if active {

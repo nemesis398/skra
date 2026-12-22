@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -48,7 +49,14 @@ type scanRig struct {
 
 func newScanRig(t *testing.T, pages int, wrap func(next http.Handler) http.Handler) *scanRig {
 	t.Helper()
-	rig := &scanRig{fake: fakescanner.New(fakescanner.Options{AdfPages: pages})}
+	return newScanRigWith(t, fakescanner.Options{AdfPages: pages}, wrap)
+}
+
+// newScanRigWith is newScanRig with the fake scanner's own options, such as
+// the drawn sheet.
+func newScanRigWith(t *testing.T, opts fakescanner.Options, wrap func(next http.Handler) http.Handler) *scanRig {
+	t.Helper()
+	rig := &scanRig{fake: fakescanner.New(opts)}
 	var inner http.Handler = rig.fake
 	if wrap != nil {
 		inner = wrap(rig.fake)
@@ -97,18 +105,41 @@ func newScanRig(t *testing.T, pages int, wrap func(next http.Handler) http.Handl
 	// Runs before the fake's server closes, which waits for the requests
 	// a running job still has open.
 	t.Cleanup(rig.s.stopScans)
+	// A page may still be read when a test ends. The reader writes into the
+	// scans directory, which the test removes next.
+	t.Cleanup(func() {
+		d := own(rig.s)
+		d.scanMu.Lock()
+		var reading []<-chan struct{}
+		for _, j := range d.scanJobs {
+			if j.looking && j.lookDone != nil {
+				reading = append(reading, j.lookDone)
+			}
+		}
+		d.scanMu.Unlock()
+		for _, done := range reading {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
 	return rig
 }
 
 // stopScans stops every running scan and waits for it to end, so no job
 // outlives its test.
 func (s *Server) stopScans() {
-	s.scanMu.Lock()
 	var jobs []*scanJob
-	for _, j := range s.scanJobs {
-		jobs = append(jobs, j)
+	s.deskMu.Lock()
+	for _, d := range s.desks {
+		d.scanMu.Lock()
+		for _, j := range d.scanJobs {
+			jobs = append(jobs, j)
+		}
+		d.scanMu.Unlock()
 	}
-	s.scanMu.Unlock()
+	s.deskMu.Unlock()
 	for _, j := range jobs {
 		j.cancel()
 		select {
@@ -173,7 +204,7 @@ func (rig *scanRig) waitDone(t *testing.T, id string) (msg, class string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		msg, class, running, ok := rig.s.scanState(id)
+		msg, class, running, ok := own(rig.s).scanState(id)
 		if ok && !running {
 			return msg, class
 		}
@@ -253,6 +284,31 @@ func TestScannerList(t *testing.T) {
 	}
 	if _, made, reqs := rig.counts(); made != 0 || len(reqs) != 0 {
 		t.Errorf("listing scanners spoke to one: made %d, sent %v", made, reqs)
+	}
+}
+
+// The last scanner list is kept on the server. A page reads it without a
+// search; before the first search there is none.
+func TestScannersFromCache(t *testing.T) {
+	rig := newScanRig(t, 3, nil)
+	rec := get(rig.h, "/scan/scanners?cached=1")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("cached list before any search: status %d, want 204: %s", rec.Code, rec.Body.String())
+	}
+	if listed, made, reqs := rig.counts(); listed != 0 || made != 0 || len(reqs) != 0 {
+		t.Errorf("cached list before any search listed %d times, made %d clients, sent %v", listed, made, reqs)
+	}
+
+	fresh := get(rig.h, "/scan/scanners")
+	if fresh.Code != http.StatusOK || !strings.Contains(fresh.Body.String(), `<option value="`+rig.url+`">`+fakeScannerName+`</option>`) {
+		t.Fatalf("fresh list: status %d:\n%s", fresh.Code, fresh.Body.String())
+	}
+	rec = get(rig.h, "/scan/scanners?cached=1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<option value="`+rig.url+`">`+fakeScannerName+`</option>`) {
+		t.Errorf("cached list: status %d:\n%s", rec.Code, rec.Body.String())
+	}
+	if listed, made, reqs := rig.counts(); listed != 1 || made != 0 || len(reqs) != 0 {
+		t.Errorf("the cached list searched: listed %d times, made %d clients, sent %v", listed, made, reqs)
 	}
 }
 
@@ -391,7 +447,7 @@ func TestScanMoreAppends(t *testing.T) {
 	if rec := postTo(rig.s, rig.h, "/scan/start", form); rec.Header().Get("X-Skra-Class") != "need" {
 		t.Errorf("the refusal of another resolution has class %q, want need", rec.Header().Get("X-Skra-Class"))
 	}
-	frag, err := rig.s.scanFragment()
+	frag, err := rig.s.scanFragment(own(rig.s))
 	if err != nil || !strings.Contains(frag, `data-gone="false" data-scanner="`+rig.url+`" data-dpi="100"`) {
 		t.Errorf("the fragment does not say which scanner and resolution the scan keeps (%v):\n%s", err, frag)
 	}
@@ -526,7 +582,7 @@ func TestAwayIsGray(t *testing.T) {
 	if msg != escl.ErrAway.Error() || class != "away" {
 		t.Errorf("away gives %q in %q, want the sentinel's own text in away", msg, class)
 	}
-	frag, err := rig.s.scanFragment()
+	frag, err := rig.s.scanFragment(own(rig.s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +628,7 @@ func TestStopCancelsTheJob(t *testing.T) {
 		_, _, reqs := rig.counts()
 		t.Errorf("stop sent no DELETE to the job: %v", reqs)
 	}
-	if msg, _, running, _ := rig.s.scanState(id); running || msg != "Stopped after 1 page." {
+	if msg, _, running, _ := own(rig.s).scanState(id); running || msg != "Stopped after 1 page." {
 		t.Errorf("after stop: %q, running %t", msg, running)
 	}
 	if e := lastEvent(t, rig.s); e.Action != "scan.stop" || e.Target != fakeScannerName {
@@ -654,7 +710,7 @@ func TestAFailedFirstScanLeavesNoSession(t *testing.T) {
 	if sessions, _ := rig.s.deps.Scans.List(); len(sessions) != 0 {
 		t.Errorf("an empty first scan left %d sessions", len(sessions))
 	}
-	frag, err := rig.s.scanFragment()
+	frag, err := rig.s.scanFragment(own(rig.s))
 	if err != nil || !strings.Contains(frag, `data-session="`+id+`" data-running="false" data-gone="true"`) {
 		t.Errorf("the fragment does not mark the scan gone (%v):\n%s", err, frag)
 	}
@@ -693,7 +749,7 @@ func TestScanAfterDroppingEveryPageStartsAfresh(t *testing.T) {
 	if _, err := rig.s.deps.Scans.Get(id); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the emptied session is still kept: %v", err)
 	}
-	if _, _, _, ok := rig.s.scanState(id); ok {
+	if _, _, _, ok := own(rig.s).scanState(id); ok {
 		t.Error("the service still lists the emptied scan")
 	}
 	sess, err := rig.s.deps.Scans.Get(again)
@@ -713,7 +769,7 @@ func TestScanMoreThatTakesNothingKeepsTheSession(t *testing.T) {
 	if n := rig.pages(t, id); n != 2 {
 		t.Errorf("session holds %d pages, want 2", n)
 	}
-	if frag, _ := rig.s.scanFragment(); !strings.Contains(frag, `data-gone="false"`) {
+	if frag, _ := rig.s.scanFragment(own(rig.s)); !strings.Contains(frag, `data-gone="false"`) {
 		t.Errorf("the session is marked gone:\n%s", frag)
 	}
 }
@@ -779,6 +835,7 @@ func newSaveRig(t *testing.T, wrap func(http.Handler) http.Handler) (rig *scanRi
 	rig = newScanRig(t, 3, wrap)
 	folder = filepath.Join(home, "Nextcloud", "Documents", "Scans")
 	rig.s.cfg.ScanFolder = folder
+	own(rig.s).folders = configFolders(rig.s.cfg)
 	rig.s.now = func() time.Time { return saveDay }
 	return rig, folder
 }
@@ -849,9 +906,9 @@ func TestSaveShowsThePathFirst(t *testing.T) {
 func TestSaveWritesAndForgets(t *testing.T) {
 	rig, folder := newSaveRig(t, nil)
 	sess := rig.session(t, 2)
-	rig.s.adopt(sess)
+	own(rig.s).adopt(sess)
 	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}})
-	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in Scans.` {
+	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in ~/Nextcloud/Documents/Scans.` {
 		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
 	}
 	file := filepath.Join(folder, "2026-11-14 X.pdf")
@@ -861,7 +918,7 @@ func TestSaveWritesAndForgets(t *testing.T) {
 	if _, err := rig.s.deps.Scans.Get(sess.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the session is still kept: %v", err)
 	}
-	if _, _, _, ok := rig.s.scanState(sess.ID); ok {
+	if _, _, _, ok := own(rig.s).scanState(sess.ID); ok {
 		t.Error("the service still lists the saved scan")
 	}
 	if e := lastEvent(t, rig.s); e.Action != "scan.save" || e.Target != file || e.Actor != "mika" || !e.OK {
@@ -870,11 +927,11 @@ func TestSaveWritesAndForgets(t *testing.T) {
 
 	three := rig.session(t, 3)
 	rec = postTo(rig.s, rig.h, "/scan/"+three.ID+"/save", url.Values{"title": {"Y"}, "format": {"jpeg"}})
-	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 Y 1.jpg" and 2 more in Scans.` {
+	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 Y 1.jpg" and 2 more in ~/Nextcloud/Documents/Scans.` {
 		t.Errorf("save as JPEG: status %d, %q", rec.Code, rec.Body.String())
 	}
-	if e := lastEvent(t, rig.s); e.Action != "scan.save" || !strings.Contains(e.Target, filepath.Join(folder, "2026-11-14 Y 3.jpg")) {
-		t.Errorf("logged %+v, want every path", e)
+	if e := lastEvent(t, rig.s); e.Action != "scan.save" || e.Target != filepath.Join(folder, "2026-11-14 Y 1.jpg")+" and 2 more" {
+		t.Errorf("logged %+v, want the first path and how many follow", e)
 	}
 
 	for _, c := range []struct {
@@ -922,7 +979,7 @@ func TestRotateAndDrop(t *testing.T) {
 		return postTo(rig.s, rig.h, "/scan/"+id+"/page/"+path, form)
 	}
 	frag := func() string {
-		f, err := rig.s.scanFragment()
+		f, err := rig.s.scanFragment(own(rig.s))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -931,7 +988,7 @@ func TestRotateAndDrop(t *testing.T) {
 	if rec := edit("2/rotate", url.Values{"by": {"90"}}); rec.Code != 200 {
 		t.Fatalf("rotate: status %d, %q", rec.Code, rec.Body.String())
 	}
-	if f := frag(); !strings.Contains(f, `<img class="turn90" src="/scan/`+id+`/page/2?`) || strings.Count(f, "turn") != 1 {
+	if f := frag(); !strings.Contains(f, `<img class="turn90" src="/scan/`+id+`/page/2?`) || strings.Count(f, `class="turn`) != 1 {
 		t.Errorf("page 2 is not shown turned:\n%s", f)
 	}
 	edit("2/rotate", url.Values{"by": {"-90"}})
@@ -1074,7 +1131,7 @@ func TestUnsavedScanComesBack(t *testing.T) {
 	if _, err := after.Get(empty.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the empty scan is still kept: %v", err)
 	}
-	if f, _ := s.scanFragment(); !strings.Contains(f, `data-session="`+kept.ID+`"`) || strings.Count(f, `class="pg"`) != 3 {
+	if f, _ := s.scanFragment(own(s)); !strings.Contains(f, `data-session="`+kept.ID+`"`) || strings.Count(f, `class="pg"`) != 3 {
 		t.Errorf("the scan fragment lacks the scan to continue:\n%s", f)
 	}
 
@@ -1085,7 +1142,7 @@ func TestUnsavedScanComesBack(t *testing.T) {
 	if _, err := after.Get(kept.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the discarded scan is still kept: %v", err)
 	}
-	if _, _, _, ok := s.scanState(kept.ID); ok {
+	if _, _, _, ok := own(s).scanState(kept.ID); ok {
 		t.Error("the service still lists the discarded scan")
 	}
 	if e := lastEvent(t, s); e.Action != "scan.discard" || !e.OK {
@@ -1183,7 +1240,7 @@ func TestShownPathIsTheWrittenPath(t *testing.T) {
 		if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", q); rec.Code != 200 {
 			t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
 		}
-		first, _, _ := strings.Cut(lastEvent(t, rig.s).Target, ", ")
+		first, _, _ := strings.Cut(lastEvent(t, rig.s).Target, " and ")
 		if want := "~" + strings.TrimPrefix(first, home) + c.more; shown != want {
 			t.Errorf("%.20q as %s: shown %q, written %q", c.title, c.format, shown, want)
 		}
@@ -1197,12 +1254,12 @@ func TestScanMoreWaitsForTheSave(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	sess := rig.session(t, 2)
 	begun, release := make(chan struct{}), make(chan struct{})
-	saveScanFiles = func(s *scan.Session, folder, title, format string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time, words func(scan.Page) ([]scan.Word, error)) ([]string, error) {
 		close(begun)
 		<-release
-		return scan.Save(s, folder, title, format, now)
+		return scan.SaveSearchable(s, folder, title, format, docs, names, now, words)
 	}
-	t.Cleanup(func() { saveScanFiles = scan.Save })
+	t.Cleanup(func() { saveScanFiles = scan.SaveSearchable })
 
 	saved := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1257,6 +1314,7 @@ func twoFolders(t *testing.T, rig *scanRig) (first, second string) {
 	first, second = filepath.Join(base, "first"), filepath.Join(base, "second")
 	rig.s.cfg.ScanFolder = first
 	rig.s.cfg.ScanFolders = []config.Folder{{Name: "First", Path: first}, {Name: "Second", Path: second}}
+	own(rig.s).folders = configFolders(rig.s.cfg)
 	return first, second
 }
 
@@ -1264,8 +1322,8 @@ func TestSaveIntoANamedFolder(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	first, second := twoFolders(t, rig)
 	sess := rig.session(t, 1)
-	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "folder": {"Second"}})
-	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in second.` {
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "path": {second}})
+	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in `+second+`.` {
 		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
 	}
 	file := filepath.Join(second, "2026-11-14 X.pdf")
@@ -1284,7 +1342,7 @@ func TestSaveRefusesAnUnknownFolder(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	first, second := twoFolders(t, rig)
 	sess := rig.session(t, 1)
-	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "folder": {"Elsewhere"}})
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "path": {"Elsewhere"}})
 	if rec.Code != 400 || rec.Body.String() != "Pick one of the folders in the list." {
 		t.Errorf("an unknown folder: status %d, %q", rec.Code, rec.Body.String())
 	}
@@ -1296,7 +1354,7 @@ func TestSaveRefusesAnUnknownFolder(t *testing.T) {
 	if n := rig.pages(t, sess.ID); n != 1 {
 		t.Errorf("the refused save left %d pages, want 1", n)
 	}
-	if rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&folder=Elsewhere"); rec.Code != 400 ||
+	if rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&path=Elsewhere"); rec.Code != 400 ||
 		rec.Body.String() != "Pick one of the folders in the list." {
 		t.Errorf("the name of an unknown folder: status %d, %q", rec.Code, rec.Body.String())
 	}
@@ -1322,12 +1380,12 @@ func TestNameFollowsTheFolder(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	_, second := twoFolders(t, rig)
 	sess := rig.session(t, 1)
-	rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&folder=Second")
+	rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&path="+url.QueryEscape(second))
 	if want := filepath.Join(second, "2026-11-14 t.pdf"); rec.Code != 200 || rec.Body.String() != want {
 		t.Errorf("name: status %d, %q; want %q", rec.Code, rec.Body.String(), want)
 	}
-	v := rig.s.scanPage()
-	if len(v.Folders) != 2 || v.Folders[1] != (folderView{Name: "Second", Path: second + "/"}) {
+	v := rig.s.scanPage(own(rig.s))
+	if len(v.Folders) != 2 || v.Folders[1] != (folderView{Name: "Second", Path: second + "/", Value: second}) {
 		t.Errorf("the page's folders: %+v", v.Folders)
 	}
 }
@@ -1359,13 +1417,14 @@ func TestSaveRowFolderSelect(t *testing.T) {
 		not     []string
 	}{
 		{"two folders", []config.Folder{{Name: "Scans", Path: "/srv/scans"}, {Name: "Haushalt", Path: "/srv/haushalt"}},
-			[]string{`<select class="f" name="folder" id="scan-folder">`, `<option value="Scans">Scans</option>`,
-				`<option value="Haushalt">Haushalt</option>`}, nil},
+			[]string{`<select class="f" name="path" id="scan-folder">`, `<option value="/srv/scans">Scans</option>`,
+				`<option value="/srv/haushalt">Haushalt</option>`}, nil},
 		{"one folder", []config.Folder{{Name: "Scans", Path: "/srv/scans"}}, nil, []string{"<select", `name="folder"`, "scan-folder"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newScanRig(t, 1, nil)
 			rig.s.cfg.ScanFolders = tc.folders
+			own(rig.s).folders = configFolders(rig.s.cfg)
 			body := get(rig.h, "/scan").Body.String()
 			body = body[strings.Index(body, `id="scan-save"`):]
 			body = body[:strings.Index(body, `data-scan="save"`)]
@@ -1400,7 +1459,7 @@ func TestPaperlessPartFields(t *testing.T) {
 		`>Official notice</option>`,
 		`list="paperless-correspondents"`, `<datalist id="paperless-correspondents">`,
 		`<option value="Nordlicht Kasse" data-id="`,
-		`→ 127.0.0.1:1 as mboehme`,
+		`→ 127.0.0.1:1 as alex`,
 		`id="paperless-new" hidden>new</span>`,
 	} {
 		if !strings.Contains(body, want) {
@@ -1420,8 +1479,8 @@ func TestPaperlessPartFields(t *testing.T) {
 func TestPageOpensInTheViewer(t *testing.T) {
 	rig := newScanRig(t, 1, nil)
 	sess := rig.session(t, 2)
-	rig.s.adopt(sess)
-	frag, err := rig.s.scanFragment()
+	own(rig.s).adopt(sess)
+	frag, err := rig.s.scanFragment(own(rig.s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1457,10 +1516,30 @@ func TestEditOfAMovedPageIsRefused(t *testing.T) {
 		}
 	}
 	left := sess.PageList()
-	if len(left) != 2 || left[0] != pages[1] || left[1] != pages[2] {
+	if len(left) != 2 || !reflect.DeepEqual(left[0], pages[1]) || !reflect.DeepEqual(left[1], pages[2]) {
 		t.Errorf("pages = %+v, want the second and the third as they were", left)
 	}
 	if rec := edit("rotate", url.Values{"file": {pages[1].File}, "by": {"90"}}); rec.Code != http.StatusOK {
 		t.Errorf("rotate: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// News drawn while a request holds a scan says busy and locks the tools of the
+// large view, so the end of the hold is news too.
+func TestTheEndOfAClaimIsNews(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 1)
+	d := own(rig.s)
+	_, release, ok := d.claim(httptest.NewRecorder(), sess.ID)
+	if !ok {
+		t.Fatal("the scan could not be claimed")
+	}
+	news, stop := d.watch()
+	defer stop()
+	release()
+	select {
+	case <-news:
+	default:
+		t.Error("the end of the hold drew nothing")
 	}
 }
