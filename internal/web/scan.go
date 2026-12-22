@@ -354,7 +354,7 @@ type scanJobView struct {
 	Running, Gone           bool
 	Pages                   []pageView
 	// Kept is set for a scan whose send ended partial or overdue and that no
-	// scan or save holds: the line every tab gets, which skra.js leaves out
+	// scan or save holds: the line every tab gets, which scan.js leaves out
 	// for a tab that shows the scan or has its row.
 	Kept *keptView
 }

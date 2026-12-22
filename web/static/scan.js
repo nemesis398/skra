@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+"use strict";
+
+// --- the scan tab ---
+// No scanner is asked before the tab is open: the scanner list and the form
+// are fragments loaded when it opens, and the form again when another scanner
+// is picked. A scan runs on the server. The event stream's scan fragment holds
+// every scan the service knows; the page shows the one it started, or, when
+// it started none, one that runs, and forgets a scan whose session is gone
+// because it took no page. While the scan has pages the scanner and the
+// resolution stay those of its pages. An answer that comes after a newer
+// question is dropped.
+//
+// Under the strip is the save row, which the event stream does not swap, so
+// a title being typed stays. It shows while the shown scan has pages, with
+// the path the server says a save would write, asked again as the title,
+// the format or the number of pages changes. A scan kept from before is
+// offered above the form; continue shows it, as it is in the scan fragment.
+// With Paperless configured the save row has a switch, Folder or Paperless;
+// the last choice, and the last folder, are kept in localStorage. The Paperless
+// part of the row is fetched the first time Paperless is picked.
+let scanSession = "";
+let scanRunning = false;
+let lastScans = "";
+let scanFormAsked = 0;
+let scanLoad = Promise.resolve(); // the scanner list and its form, as last asked for
+let scanFormLoad = Promise.resolve(); // the form, as last asked for
+let scanPathAsked = 0;
+let scanPathFor = "";
+let scanHeld = false; // a save or discard of the shown scan is on its way
+let scanFresh = false; // the stream connected and has sent no scan fragment yet
+const scanEmpty = $("scan-job")?.innerHTML ?? "";
+
+const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
+
+function loadScanners() {
+  return (scanLoad = loadScannersNow());
+}
+
+async function loadScannersNow() {
+  const slot = $("scan-scanners");
+  if (!slot) return;
+  try {
+    const res = await fetch(slot.dataset.src, { cache: "no-store" });
+    const text = await res.text();
+    if (!res.ok) {
+      say(text.trim() || `skrá answered ${res.status}.`, true);
+      return;
+    }
+    slot.innerHTML = text;
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+    return;
+  }
+  tieScanForm(true);
+  await loadScanForm();
+}
+
+function loadScanForm() {
+  return (scanFormLoad = loadScanFormNow());
+}
+
+async function loadScanFormNow() {
+  const slot = $("scan-form");
+  const scanner = $("scan-scanner");
+  const mine = ++scanFormAsked;
+  slot.replaceChildren();
+  showScanButtons();
+  if (!scanner) return;
+  const wait = document.createElement("div");
+  wait.className = "wait";
+  wait.textContent = "asking the scanner what it can do";
+  slot.replaceChildren(wait);
+  try {
+    const res = await fetch(`/scan/form?scanner=${encodeURIComponent(scanner.value)}`, { cache: "no-store" });
+    const text = await res.text();
+    if (mine !== scanFormAsked) return;
+    if (!res.ok) {
+      slot.replaceChildren();
+      say(text.trim() || `skrá answered ${res.status}.`, true);
+      return;
+    }
+    slot.innerHTML = text;
+  } catch (err) {
+    if (mine !== scanFormAsked) return;
+    slot.replaceChildren();
+    say("Could not reach skrá. Is it still running?", true);
+  }
+  showScanButtons();
+}
+
+// The scan button waits for a form, for the running scan and for a preset on
+// its way into the form; it says "scan more" once the scan has pages.
+function showScanButtons() {
+  const start = scanButton("start");
+  if (!start) return;
+  start.disabled = scanRunning || scanHeld || presetBusy || !document.querySelector("#scan-form [data-group]");
+  scanButton("stop").hidden = !scanRunning;
+  start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
+  for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
+  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"]')) b.disabled = scanHeld;
+  tieScanForm();
+  showSaveRow();
+  drawViewer();
+}
+
+// shownJob is the shown scan when it is this page's and has pages.
+function shownJob() {
+  const job = $("scan-job").querySelector(".scanjob");
+  return job && job.dataset.session === scanSession && job.querySelector(".pg") ? job : null;
+}
+
+// tieScanForm holds the scanner and the resolution to those of the shown
+// scan's pages, which the server keeps for the whole scan, and frees them
+// when the scan has none. A scan continued from before may be on another
+// scanner than the one picked; its form is loaded then, and the preset that
+// was in the old form is dropped. With newList the scanner list itself is new
+// and its form not loaded yet, so there is nothing to drop.
+function tieScanForm(newList = false) {
+  const tied = shownJob();
+  const scanner = $("scan-scanner");
+  if (scanner) {
+    if (tied && scanner.value !== tied.dataset.scanner && [...scanner.options].some((o) => o.value === tied.dataset.scanner)) {
+      scanner.value = tied.dataset.scanner;
+      if (!newList) dropPreset();
+      loadScanForm();
+    }
+    scanner.disabled = Boolean(tied);
+    scanner.title = tied ? "This scan stays on this scanner. Save it to change." : "";
+  }
+  for (const b of document.querySelectorAll('#scan-form [data-group="resolution"] button')) {
+    const keep = !tied || b.dataset.pick === tied.dataset.dpi;
+    b.disabled = !keep;
+    b.title = keep ? "" : `This scan is at ${tied.dataset.dpi} dpi. Save it to change.`;
+    if (tied) {
+      b.classList.toggle("on", b.dataset.pick === tied.dataset.dpi);
+      b.setAttribute("aria-pressed", String(b.dataset.pick === tied.dataset.dpi));
+    }
+  }
+}
+
+// scanNote shows the answer to a start beside the form, or one to a save in
+// the save row, in the color the server names: a scanner that is away is
+// never red.
+function scanNote(text, cls, id = "scan-note") {
+  setNote($(id), text, cls);
+}
+
+// setNote puts a message into one of the scanmsg lines; empty text hides it.
+function setNote(el, text, cls = "") {
+  el.textContent = text;
+  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
+  el.hidden = !text;
+}
+
+// scanFields reads the form: the button rows by group, with "feeder · both
+// sides" sent as the feeder and duplex.
+function scanFields() {
+  const form = new URLSearchParams({ session: scanSession, scanner: $("scan-scanner")?.value ?? "" });
+  for (const g of document.querySelectorAll("#scan-form [data-group]")) {
+    const v = g.querySelector("button.on")?.dataset.pick ?? "";
+    if (g.dataset.group === "source") {
+      form.set("source", v === "Duplex" ? "Feeder" : v);
+      form.set("duplex", String(v === "Duplex"));
+    } else {
+      form.set(g.dataset.group, v);
+    }
+  }
+  return form;
+}
+
+async function startScan(b) {
+  b.disabled = true;
+  try {
+    const res = await post("/scan/start", scanFields());
+    const text = (await res.text()).trim();
+    if (res.status !== 202) {
+      scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return;
+    }
+    scanNote("");
+    scanSession = text;
+    scanRunning = true;
+    showScans(); // the first news may have come before the answer
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+  } finally {
+    showScanButtons();
+  }
+}
+
+function scanEvent(html) {
+  lastScans = html;
+  const fresh = scanFresh;
+  scanFresh = false;
+  showScans(fresh);
+}
+
+// showScans draws the shown scan from the last scan fragment. fresh says the
+// fragment is the first on a stream that just connected, perhaps to a new
+// process after an idle exit, which lists every scan that is kept or runs.
+function showScans(fresh = false) {
+  const t = document.createElement("template");
+  t.innerHTML = lastScans;
+  showFiled(t.content);
+  const jobs = [...t.content.querySelectorAll(".scanjob")];
+  if (!scanSession) scanSession = jobs.findLast((j) => j.dataset.running === "true")?.dataset.session ?? "";
+  const mine = jobs.find((j) => j.dataset.session === scanSession);
+  if (!mine) {
+    // Saved or discarded in another tab, or ended with no page while the
+    // page was hidden and gone with the process. A scan just started may
+    // not be in the list yet, and it runs, so it stays; on a stream that
+    // just connected it goes, and the next fragment brings it back.
+    if (scanSession && (fresh || !scanRunning) && $("scan-job").querySelector(".scanjob")) forgetScan();
+    return;
+  }
+  $("scan-job").replaceChildren(mine);
+  scanRunning = mine.dataset.running === "true";
+  if (mine.dataset.gone === "true") scanSession = "";
+  showScanButtons();
+}
+
+// showFiled draws the fragment's lines of the sends Paperless filed, and of
+// the kept scans whose send ended partial or overdue, into their slot, which
+// the Scan tab has only with Paperless. A filed scan is gone from the
+// fragment, so its line must not wait for the shown scan. The fragment is the
+// same for every tab, so a line of a kept scan is left out here when this tab
+// shows the scan or has its unsaved row above the form.
+function showFiled(frag) {
+  const slot = $("scan-filed");
+  if (!slot) return;
+  const lines = [...frag.querySelectorAll(".filed, .kept")].filter((l) => {
+    const id = l.dataset.kept;
+    return !id || (id !== scanSession && !document.querySelector(`[data-unsaved="${id}"]`));
+  });
+  slot.replaceChildren(...lines);
+  slot.hidden = !lines.length;
+}
+
+// forgetScan clears the strip once the shown scan is saved or discarded.
+function forgetScan() {
+  scanSession = "";
+  scanRunning = false;
+  $("scan-job").innerHTML = scanEmpty;
+  showScanButtons();
+}
+
+// showSaveRow shows the save row while the shown scan has pages; save and
+// discard wait while it scans or while one of them is on its way, and all but
+// discard wait for a preset on its way into the form.
+function showSaveRow() {
+  const row = $("scan-save");
+  if (!row) return;
+  const job = shownJob();
+  row.hidden = !job;
+  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || (presetBusy && b.dataset.scan !== "discard");
+  showSaveLabel();
+  const key = job ? `${job.dataset.session} ${job.dataset.pages}` : "";
+  if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
+  if (key && key !== scanPathFor) {
+    scanPathFor = key;
+    showScanPath();
+  }
+  if (!key) scanPathFor = "";
+}
+
+const saveFormat = () => document.querySelector('#scan-save [data-group="format"] button.on')?.dataset.pick ?? "pdf";
+
+// remembered reads and keeps a choice in localStorage, which a browser may
+// refuse; then the choice lasts the page only.
+const remembered = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch (err) {
+    return null;
+  }
+};
+const remember = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {}
+};
+
+let scanDest = "folder"; // "folder" or "paperless"
+let paperlessAsked = false;
+
+// saveFolder is the folder picked, as a field of the name and save requests;
+// there is none with one folder.
+const saveFolder = () => $("scan-folder")?.value;
+
+// correspondentFields is the correspondent as the send takes it: the id of
+// the list entry the typed text names, trimmed and ignoring case, or else
+// the typed text as a new name.
+function correspondentFields() {
+  const typed = $("paperless-correspondent")?.value.trim() ?? "";
+  if (!typed) return {};
+  const key = typed.toLowerCase();
+  const hit = [...document.querySelectorAll("#paperless-correspondents option")].find((o) => o.value.trim().toLowerCase() === key);
+  return hit ? { correspondent: hit.dataset.id } : { correspondent_new: typed };
+}
+
+// showNewMark says "new" beside the correspondent field while the typed
+// name is one Paperless does not have.
+function showNewMark() {
+  const mark = $("paperless-new");
+  if (mark) mark.hidden = !("correspondent_new" in correspondentFields());
+}
+
+// showSaveLabel names the save button for where the scan goes.
+function showSaveLabel() {
+  const b = scanButton("save");
+  if (!b) return;
+  const n = Number(shownJob()?.dataset.pages ?? 0);
+  b.lastChild.textContent = scanDest === "paperless" ? `send ${n} ${n === 1 ? "page" : "pages"}` : "save";
+}
+
+// loadPaperless puts the Paperless part into the save row, once per page
+// load; Paperless that gave no lists, or skrá that did not answer, is asked
+// again the next time Paperless is picked.
+let paperlessLoading = Promise.resolve();
+
+function loadPaperless() {
+  if (!$("scan-paperless-slot") || paperlessAsked) return paperlessLoading;
+  paperlessAsked = true;
+  return (paperlessLoading = fetchPaperless());
+}
+
+async function fetchPaperless() {
+  const slot = $("scan-paperless-slot");
+  const wait = document.createElement("div");
+  wait.className = "wait";
+  wait.textContent = "asking Paperless for its lists";
+  slot.replaceChildren(wait);
+  try {
+    const res = await fetch("/scan/paperless", { cache: "no-store" });
+    const text = await res.text();
+    if (!res.ok) {
+      paperlessAsked = false;
+      slot.replaceChildren();
+      scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+      return;
+    }
+    slot.innerHTML = text;
+    if (!$("paperless-note").hidden) paperlessAsked = false;
+    showNewMark();
+  } catch (err) {
+    paperlessAsked = false;
+    slot.replaceChildren();
+    scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  }
+}
+
+// pickDest shows the Folder or the Paperless half of the save row. A choice
+// by hand is remembered; a preset's is not, and its caller loads the
+// Paperless part.
+function pickDest(dest, byHand = true) {
+  scanDest = dest;
+  if (byHand) remember("skra.scan.dest", dest);
+  for (const x of document.querySelectorAll("#scan-dest [data-pick]")) {
+    x.classList.toggle("on", x.dataset.pick === dest);
+    x.setAttribute("aria-pressed", String(x.dataset.pick === dest));
+  }
+  for (const row of document.querySelectorAll('#scan-save [data-dest="folder"]')) row.hidden = dest === "paperless";
+  $("scan-paperless-slot").hidden = dest !== "paperless";
+  showSaveLabel();
+  if (dest === "paperless") {
+    if (byHand) loadPaperless();
+  } else showScanPath();
+}
+
+// The last choices come back with the page.
+{
+  const folder = $("scan-folder");
+  const was = remembered("skra.scan.folder");
+  if (folder && was && [...folder.options].some((o) => o.value === was)) folder.value = was;
+  if ($("scan-dest") && remembered("skra.scan.dest") === "paperless") pickDest("paperless");
+}
+
+// showScanPath asks the server for the path a save would write now.
+async function showScanPath() {
+  const job = shownJob();
+  if (!job || scanDest === "paperless") return;
+  const mine = ++scanPathAsked;
+  const q = new URLSearchParams({ title: $("scan-title").value, format: saveFormat() });
+  if (saveFolder()) q.set("folder", saveFolder());
+  try {
+    const res = await fetch(`/scan/${encodeURIComponent(job.dataset.session)}/name?${q}`, { cache: "no-store" });
+    const text = await res.text();
+    if (mine !== scanPathAsked) return;
+    if (res.ok) $("scan-path").textContent = text;
+    else scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+  } catch (err) {
+    if (mine === scanPathAsked) scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  }
+}
+
+// saveScan saves the shown scan into the folder, or sends it to Paperless.
+// A 200 or a 202 forgets it: a send answered 202 is in Paperless's hands and
+// the server waits for it.
+async function saveScan(b) {
+  const id = scanSession;
+  if (!id) return;
+  const paperless = scanDest === "paperless";
+  const form = new URLSearchParams({ title: $("scan-title").value });
+  if (paperless) {
+    form.set("document_type", $("paperless-type")?.value ?? "");
+    for (const [k, v] of Object.entries(correspondentFields())) form.set(k, v);
+  } else {
+    form.set("format", saveFormat());
+    if (saveFolder()) form.set("folder", saveFolder());
+  }
+  scanHeld = true;
+  showScanButtons();
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/${paperless ? "send" : "save"}`, form);
+    const text = (await res.text()).trim();
+    const cls = res.headers.get("X-Skra-Class") ?? "bad";
+    if (!res.ok) {
+      scanNote(text || `skrá answered ${res.status}.`, cls, "save-note");
+      // A type or correspondent Paperless no longer has: the server dropped
+      // its lists, so fetch the part again, which also empties both fields.
+      if (paperless && res.status === 502 && cls === "need") {
+        paperlessAsked = false;
+        loadPaperless();
+      }
+      return;
+    }
+    $("scan-title").value = "";
+    if (paperless) {
+      for (const el of [$("paperless-type"), $("paperless-correspondent")]) if (el) el.value = "";
+      showNewMark();
+    }
+    refillPreset();
+    if (scanSession === id) forgetScan();
+    scanNote(text, paperless ? res.headers.get("X-Skra-Class") ?? "" : ""); // the save row went with the scan
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+  } finally {
+    scanHeld = false;
+    showScanButtons();
+  }
+}
+
+// discardScan asks first, naming the pages, and then deletes the scan: the
+// one a row above the form offers, or the shown one.
+async function discardScan(b) {
+  const offered = b.dataset.session;
+  const id = offered || scanSession;
+  if (!id) return;
+  let { confirm: text, confirmLabel: label } = b.dataset;
+  if (!offered) {
+    const n = Number(shownJob()?.dataset.pages ?? 0);
+    const pages = n === 1 ? "1 page" : `${n} pages`;
+    text = `The scan and its ${pages} are deleted, not saved.`;
+    label = `discard ${pages}`;
+  }
+  const restore = offered ? `[data-scan="discard"][data-session="${id}"]` : '#scan-save [data-scan="discard"]';
+  if (!(await confirmBox(b.dataset.confirmTitle, text, label, "keep it", restore))) return;
+  const note = offered ? "scan-note" : "save-note";
+  const shown = id === scanSession;
+  b.disabled = true;
+  if (shown) {
+    scanHeld = true;
+    showScanButtons();
+  }
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/discard`);
+    const answer = (await res.text()).trim();
+    if (!res.ok && res.status !== 404) {
+      scanNote(answer || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", note);
+      return;
+    }
+    dropOffer(id);
+    if (scanSession === id) forgetScan();
+    scanNote(answer, res.ok ? "" : res.headers.get("X-Skra-Class") ?? "need");
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+  } finally {
+    if (shown) scanHeld = false;
+    if (b.isConnected) b.disabled = false;
+    showScanButtons();
+  }
+}
+
+// dropOffer removes the row that offers a scan kept from before, and the
+// heading with the last one, and the line the scan has among the filed sends.
+function dropOffer(id) {
+  document.querySelector(`[data-unsaved="${id}"]`)?.remove();
+  const box = $("scan-unsaved");
+  if (box && !box.querySelector("[data-unsaved]")) box.remove();
+  document.querySelector(`[data-kept="${id}"]`)?.remove();
+  const slot = $("scan-filed");
+  if (slot && !slot.children.length) slot.hidden = true;
+}
+
+// continueScan shows a scan kept from before, to scan more into, turn, drop
+// and save. It brings its own scanner and resolution, so a preset that was
+// picked for the next scan goes.
+function continueScan(b) {
+  dropPreset();
+  scanSession = b.dataset.session;
+  scanRunning = false;
+  dropOffer(scanSession);
+  scanNote("");
+  showScans();
+}
+
+// editPage turns or drops a page, from the strip or from the viewer; both
+// change with the event stream.
+function editPage(b) {
+  const id = shownJob()?.dataset.session;
+  if (!id) return;
+  const url = `/scan/${encodeURIComponent(id)}/page/${encodeURIComponent(b.dataset.n)}/${b.dataset.scan}`;
+  // The picture's file goes along, so a click on a page that moved since,
+  // after a drop that the strip does not show yet, edits no other page.
+  const img = viewerAt ? $("viewer-img") : b.closest(".pg")?.querySelector("img");
+  const file = new URL(img?.src || location.href, location.href).searchParams.get("f") ?? "";
+  const fields = new URLSearchParams({ file });
+  if (b.dataset.scan === "rotate") fields.set("by", b.dataset.by);
+  send(url, fields, b);
+}

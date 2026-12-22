@@ -7,6 +7,7 @@ package web
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,15 +108,29 @@ func TestBudgets(t *testing.T) {
 	})
 
 	t.Run("weight", func(t *testing.T) {
-		total := 0
-		for _, p := range []string{"/", "/static/skra.css", "/static/skra.js"} {
-			rec := get(h, p)
-			if rec.Code != 200 {
-				t.Fatalf("GET %s: status %d", p, rec.Code)
-			}
-			total += rec.Body.Len()
+		rec := get(h, "/")
+		if rec.Code != 200 {
+			t.Fatalf("GET /: status %d", rec.Code)
 		}
-		t.Logf("page, style and script = %d bytes", total)
+		body := rec.Body.String()
+		total := rec.Body.Len()
+		var files []string
+		for _, re := range []*regexp.Regexp{
+			regexp.MustCompile(`<link\b[^>]*\bhref="([^"]+)"`),
+			regexp.MustCompile(`<script\b[^>]*\bsrc="([^"]+)"`),
+		} {
+			for _, m := range re.FindAllStringSubmatch(body, -1) {
+				files = append(files, m[1])
+			}
+		}
+		for _, p := range files {
+			got := get(h, p)
+			if got.Code != 200 {
+				t.Fatalf("GET %s: status %d", p, got.Code)
+			}
+			total += got.Body.Len()
+		}
+		t.Logf("page and its %d files = %d bytes", len(files), total)
 		if total >= 200*1024 {
 			t.Errorf("page weight %d bytes, budget 200 KB", total)
 		}

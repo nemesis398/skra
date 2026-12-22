@@ -27,7 +27,7 @@ import (
 // The Settings tab. Its preset part reads presets.json on every request, as
 // the Scan tab does, and changes it through editPresets with the stamp the
 // page was drawn from. The tree and the edit panel are fragments that
-// skra.js puts into the page.
+// settings.js puts into the page.
 
 const (
 	treeAskText     = "Pick scan or print."

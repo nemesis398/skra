@@ -182,12 +182,18 @@ func TestScanTabStartsWithoutPreset(t *testing.T) {
 			t.Errorf("no preset is not the one selected option:\n%s", sel)
 		}
 	}
-	js, err := os.ReadFile("../../web/static/skra.js")
+	scripts, err := filepath.Glob("../../web/static/*.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(js), "skra.scan.preset") || strings.Contains(string(js), "skra.print.preset") {
-		t.Error("skra.js keeps the preset pick in localStorage")
+	for _, path := range scripts {
+		js, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(js), "skra.scan.preset") || strings.Contains(string(js), "skra.print.preset") {
+			t.Errorf("%s keeps the preset pick in localStorage", filepath.Base(path))
+		}
 	}
 }
 

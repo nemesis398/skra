@@ -336,7 +336,7 @@ func TestServerPage(t *testing.T) {
 		`class="brand"`, "skrá", ">overview<", ">printers<", ">history<",
 		`href="http://localhost:631/admin"`,
 		`id="need"`, `id="clock"`, `id="msg"`, `id="fresh"`,
-		`/static/skra.css`, `/static/skra.js`,
+		`/static/skra.css`, `/static/core.js`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
@@ -350,7 +350,7 @@ func TestServerPage(t *testing.T) {
 func TestServerStaticAndGuard(t *testing.T) {
 	s := newTestServer()
 	h := s.Handler()
-	for _, p := range []string{"/static/skra.css", "/static/skra.js"} {
+	for _, p := range []string{"/static/skra.css", "/static/core.js"} {
 		if rec := get(h, p); rec.Code != 200 || rec.Body.Len() == 0 {
 			t.Errorf("GET %s: status %d, %d bytes", p, rec.Code, rec.Body.Len())
 		}
@@ -360,7 +360,7 @@ func TestServerStaticAndGuard(t *testing.T) {
 	}
 	// The static files are served one by one; their directory is not listed.
 	for _, p := range []string{"/static/", "/static/nope.css", "/static/skra.css/"} {
-		if rec := get(h, p); rec.Code != 404 || strings.Contains(rec.Body.String(), "skra.js") {
+		if rec := get(h, p); rec.Code != 404 || strings.Contains(rec.Body.String(), "core.js") {
 			t.Errorf("GET %s: status %d, want 404 and no listing; body %q", p, rec.Code, rec.Body.String())
 		}
 	}
@@ -436,7 +436,7 @@ func TestGuardRefusesCrossSiteReads(t *testing.T) {
 		{"cross-site event stream", "GET", "/events", fetch("cross-site"), 403},
 		{"cross-site log", "GET", "/printers/log", fetch("cross-site"), 403},
 		{"cross-site add panel", "GET", "/printers/new?uri=ipp://x.local/", fetch("cross-site"), 403},
-		{"cross-site script", "GET", "/static/skra.js", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script"}, 403},
+		{"cross-site script", "GET", "/static/core.js", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script"}, 403},
 		{"same-site event stream", "GET", "/events", fetch("same-site"), 403},
 		{"cross-site navigation to the overview", "GET", "/", nav("cross-site"), 200},
 		{"cross-site navigation to printers", "GET", "/printers", nav("cross-site"), 200},

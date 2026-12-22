@@ -1,4 +1,4 @@
-{{/* The Settings tab. skra.js loads each tree from data-src and draws the
+{{/* The Settings tab. settings.js loads each tree from data-src and draws the
      edit panel from /settings/presets/edit. The page asks no file itself. */}}
 {{define "settingspage"}}{{if .PresetsOn}}<div id="settings-presets">
   <div class="ptree" id="settings-scan" data-tree="scan" data-src="/settings/presets?t=scan"><span class="wait">looking for the scan presets</span></div>
@@ -9,7 +9,7 @@
 {{end}}{{end}}
 
 {{/* One tree: the folders and presets of a part, flat, each row with its path
-     and the path of its folder, so skra.js can fold the folders. */}}
+     and the path of its folder, so settings.js can fold the folders. */}}
 {{define "presetTree"}}<div class="sec phead"><b>{{.Tree}} presets</b><span class="rule"></span>{{if and (not .Problem) (not .ReadOnly)}}<span class="btns">{{if eq .Tree "scan"}}<button type="button" class="btn sm" data-act="new-folder">new folder</button>{{end}}<button type="button" class="btn sm" data-act="new-preset">new preset</button><button type="button" class="btn sm" data-act="import">import</button></span>{{end}}</div>
 <div class="panel ptable" data-tree="{{.Tree}}" data-stamp="{{.Stamp}}"{{if .ReadOnly}} data-readonly="true"{{end}}>
 {{if .Problem}}<div class="scanmsg need">{{.Problem}}</div>
