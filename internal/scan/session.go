@@ -11,6 +11,7 @@
 package scan
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -57,6 +58,9 @@ var (
 	// ErrSending is the refusal of a change to a scan that is on its way
 	// to Paperless, as the pages of it must not change under it.
 	ErrSending = errors.New("This scan is already on its way to Paperless.")
+	// ErrMoved is the refusal of a change that names a page that is no
+	// longer the one it named.
+	ErrMoved = errors.New("The pages have moved since. Look at them again.")
 
 	errBadPage = errors.New("scan: there is no such page")
 	errBadTurn = errors.New("scan: a page turns by 90 or -90 degrees")
@@ -80,6 +84,12 @@ type Page struct {
 	Rotate        int    // clockwise turn to apply: 0, 90, 180 or 270
 	Width, Height int    // pixels, as the JPEG stores them
 	DPI           int    // from the settings the scan was asked for
+
+	MirrorX, MirrorY bool    `json:",omitempty"` // mirror left to right, top to bottom
+	Straighten       float64 `json:",omitempty"` // degrees clockwise, -15 to 15
+	Crop             *Rect   `json:",omitempty"` // what is kept of the straightened picture
+	Boxes            []Quad  `json:",omitempty"` // black areas, in fractions of the picture as scanned
+	Skip             bool    `json:",omitempty"` // left out of what is saved, sent or copied
 }
 
 // SendState says how far a send to Paperless has come.
@@ -308,6 +318,9 @@ func load(dir, id string) (*Session, error) {
 		if p.Rotate < 0 || p.Rotate >= 360 || p.Rotate%90 != 0 {
 			return nil, fmt.Errorf("scan: %s: a page is turned by %d", id, p.Rotate)
 		}
+		if err := checkPage(p); err != nil {
+			return nil, fmt.Errorf("scan: %s: %v", id, err)
+		}
 		listed[p.File] = true
 		n, _ := strconv.Atoi(p.File[:3])
 		next = max(next, n+1)
@@ -409,6 +422,154 @@ func (s *Session) PageList() []Page {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.Pages)
+}
+
+// OutPages returns a copy of the pages that are not skipped, in order.
+func (s *Session) OutPages() []Page {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Page, 0, len(s.Pages))
+	for _, p := range s.Pages {
+		if !p.Skip {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// clonePage copies a page and its edits, so a failed change can be rolled
+// back whole.
+func clonePage(p Page) Page {
+	if p.Crop != nil {
+		c := *p.Crop
+		p.Crop = &c
+	}
+	p.Boxes = slices.Clone(p.Boxes)
+	return p
+}
+
+// Update changes page n, counted from 1, with fn. A non-empty file must name
+// the page as it still is, or Update refuses with ErrMoved. The values fn
+// leaves are checked, and the manifest is saved; on any error the page is as
+// it was.
+func (s *Session) Update(n int, file string, fn func(*Page) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked() {
+		return ErrSending
+	}
+	i, err := s.page(n)
+	if err != nil {
+		return err
+	}
+	if file != "" && s.Pages[i].File != file {
+		return ErrMoved
+	}
+	old := clonePage(s.Pages[i])
+	p := clonePage(old)
+	if err := fn(&p); err != nil {
+		return err
+	}
+	if err := checkPage(p); err != nil {
+		return err
+	}
+	s.Pages[i] = p
+	if err := s.save(); err != nil {
+		s.Pages[i] = old
+		return err
+	}
+	return nil
+}
+
+// renderMu lets one page be rendered at a time in the whole process, as a
+// page at 600 dpi takes a lot of memory.
+var renderMu sync.Mutex
+
+// OpenPage returns the JPEG of p and the page it is. An unedited page is
+// opened as the scanner sent it. An edited page is rendered into a JPEG of
+// quality jpegQuality and returned with its new size and no edits; the
+// picture is kept beside the page as session.json.render-<file>-<EditKey>.tmp
+// and older pictures of the page are removed.
+func (s *Session) OpenPage(p Page) (io.ReadCloser, Page, error) {
+	if !pagePattern.MatchString(p.File) {
+		return nil, Page{}, fmt.Errorf("scan: %q is not a page file", p.File)
+	}
+	if !p.Edited() {
+		f, err := os.Open(filepath.Join(s.dir, p.File))
+		if err != nil {
+			return nil, Page{}, fmt.Errorf("scan: %w", err)
+		}
+		return f, p, nil
+	}
+	renderMu.Lock()
+	defer renderMu.Unlock()
+
+	key := p.EditKey()
+	target := filepath.Join(s.dir, fmt.Sprintf("%s.render-%s-%s.tmp", manifestName, p.File, key))
+	w, h := p.Size()
+	np := p.withoutEdits(w, h)
+	if f, err := os.Open(target); err == nil {
+		s.removeOlderRenders(p.File, filepath.Base(target))
+		return f, np, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, Page{}, fmt.Errorf("scan: %w", err)
+	}
+
+	f, err := os.Open(filepath.Join(s.dir, p.File))
+	if err != nil {
+		return nil, Page{}, fmt.Errorf("scan: %w", err)
+	}
+	img, err := jpeg.Decode(bufio.NewReader(f))
+	f.Close()
+	if err != nil {
+		return nil, Page{}, fmt.Errorf("scan: %s: %w", p.File, err)
+	}
+	out := Render(img, p)
+
+	tmp, err := os.CreateTemp(s.dir, manifestName+".render-*.tmp")
+	if err != nil {
+		return nil, Page{}, fmt.Errorf("scan: %w", err)
+	}
+	tmpName := tmp.Name()
+	bw := bufio.NewWriterSize(tmp, 256<<10)
+	werr := jpeg.Encode(bw, out, &jpeg.Options{Quality: jpegQuality})
+	if werr == nil {
+		werr = bw.Flush()
+	}
+	if werr == nil {
+		werr = tmp.Sync()
+	}
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmpName, target)
+	}
+	if werr != nil {
+		_ = os.Remove(tmpName)
+		return nil, Page{}, fmt.Errorf("scan: %w", werr)
+	}
+
+	s.removeOlderRenders(p.File, filepath.Base(target))
+	rf, err := os.Open(target)
+	if err != nil {
+		return nil, Page{}, fmt.Errorf("scan: %w", err)
+	}
+	return rf, np, nil
+}
+
+// removeOlderRenders removes the rendered pictures of a page other than the
+// one named keep. The caller holds renderMu.
+func (s *Session) removeOlderRenders(file, keep string) {
+	prefix := manifestName + ".render-" + file + "-"
+	if ents, err := os.ReadDir(s.dir); err == nil {
+		for _, e := range ents {
+			name := e.Name()
+			if name != keep && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".tmp") {
+				_ = os.Remove(filepath.Join(s.dir, name))
+			}
+		}
+	}
 }
 
 // locked reports whether the pages of the session are on their way to
