@@ -1190,7 +1190,7 @@ func (s *Server) mirrorPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r, "scan.mirror", sess.Scanner.Name, detail, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, fmt.Sprintf("Mirrored page %d.", n), "")
 }
 
@@ -1250,7 +1250,7 @@ func (s *Server) orderPages(w http.ResponseWriter, r *http.Request) {
 		msg = fmt.Sprintf("Moved page %d to %d.", from, to)
 	}
 	s.record(r, "scan.order", sess.Scanner.Name, detail, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, msg, "")
 }
 
