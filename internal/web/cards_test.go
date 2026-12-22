@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -311,7 +312,8 @@ func lostCard(t *testing.T) *cardRig {
 // its own, and never canceled while it prints.
 func TestCardLeftBehind(t *testing.T) {
 	media := []string{"media-needed-error"}
-	gone := &ipp.StatusError{Status: ipp.StatusNotFound}
+	gone, busy := &ipp.StatusError{Status: ipp.StatusNotFound}, &ipp.StatusError{Status: 0x0507}
+	ink := []string{"marker-supply-empty-error"}
 	for _, tc := range []struct {
 		name  string
 		step  string
@@ -327,6 +329,9 @@ func TestCardLeftBehind(t *testing.T) {
 		{"the next pass, and the lost one came out", "1", printer.Job{State: 9}, nil, "", 2, 0},
 		{"the next pass, and the lost one is forgotten", "1", printer.Job{}, gone, "", 2, 0},
 		{"the next pass, and the lost one prints", "1", printer.Job{State: 5}, nil, cardOldJobText, 1, 0},
+		{"the same pass, and the printer is busy", "0", printer.Job{}, busy, cardLostText, 1, 0},
+		{"the next pass, and the printer is busy", "1", printer.Job{}, busy, cardLostText, 1, 0},
+		{"the next pass, and the lost one ran out of ink", "1", printer.Job{State: 6, Reasons: ink}, nil, cardOldJobText, 1, 0},
 		{"the next pass, and the lost one cannot be canceled", "1", printer.Job{State: 5, Reasons: media}, nil, cardOldJobText, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -342,6 +347,22 @@ func TestCardLeftBehind(t *testing.T) {
 		})
 	}
 
+	t.Run("the printer never says anything about it", func(t *testing.T) {
+		t.Parallel()
+		c := lostCard(t) // the first press without an answer
+		c.cards.answer(printer.Job{}, printer.ErrNoState)
+		for i, want := range []string{cardLostText, cardGiveUpText} {
+			c.run(c.print("1", strconv.Itoa(3+i)))
+			if run := c.until(over); run.Text != want || c.cards.jobs() != 1 {
+				t.Errorf("press %d: %+v, %d jobs", i+2, run, c.cards.jobs())
+			}
+		}
+		c.cards.onSend = func() { c.cards.answer(printer.Job{State: 9}, nil) }
+		c.run(c.print("1", "5"))
+		if run := c.until(over); run.State != "done" || c.cards.jobs() != 2 {
+			t.Errorf("after that: %+v, %d jobs", run, c.cards.jobs())
+		}
+	})
 	t.Run("the same pass still waits", func(t *testing.T) {
 		t.Parallel()
 		c := lostCard(t)

@@ -66,6 +66,7 @@ function closeCard() {
 async function cardAsk(path, fields, button) {
   const file = held;
   if (button) button.disabled = true;
+  if (path) cardStale = true; // from the press on, the printer may have the pass
   try {
     const url = `/print/file/${encodeURIComponent(file.id)}/card${path}`;
     const res = fields ? await post(url, new URLSearchParams(fields)) : await fetch(url);

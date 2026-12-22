@@ -41,6 +41,9 @@ const (
 	cardAskTimeout  = 5 * time.Second
 	// cardLost is how often in a row the printer may not answer about a job.
 	cardLost = 10
+	// cardTries is how many presses a pass that the printer says nothing about
+	// can hold up.
+	cardTries = 3
 
 	cardNoneText    = "This file holds no cards of 210 × 99 mm."
 	cardPrinterText = "skrá has no measurements for borderless cards on this printer."
@@ -54,6 +57,8 @@ const (
 	cardWaitText    = "The printer waited too long for the card, so skrá called this pass off. Look at the card before you go on."
 	cardOldJobText  = "The printer still has an earlier pass. Wait until it is printed, or cancel it at the printer, then try again."
 	cardCameText    = "The printer had this pass already and printed it, so skrá did not send it again. Look at the card, and go on if it is on there."
+	cardGiveUpText  = "The printer says nothing about an earlier pass, so skrá stops asking. Cancel any job that waits at the printer, look at the card, then print again."
+	cardStillText   = "The printer still has this pass, but skrá does not wait for it any longer. Print this step again to go on waiting; it is not sent twice."
 	cardForgotText  = "The printer does not know any more what became of this pass, so skrá did not send it again. Look at the card: go on if it is on there, and print it again if not."
 	cardOtherText   = "This printer is busy with another card. Wait until that pass is printed."
 	cardLeverText   = "The printer does not see the card. Put it into the bypass tray and push it all the way in with the lever."
@@ -117,6 +122,7 @@ type cardJob struct {
 	uri, file string
 	step      cardStep
 	id        int
+	tries     int // how many presses got no answer about it
 }
 
 // takeTray returns the tray for one pass, or nil while another card is on its way
@@ -429,6 +435,9 @@ func (s *Server) cardPass(ctx context.Context, d *desk, hf *heldFile, run cardRu
 		select {
 		case <-time.After(s.cardEvery):
 		case <-ctx.Done():
+			if lost == 0 {
+				return id, cardStillText
+			}
 			return id, cardLostText
 		}
 	}
@@ -463,13 +472,14 @@ func (s *Server) cardDocument(ctx context.Context, run cardRun) ([]byte, error) 
 	return doc.Bytes(), nil
 }
 
-// askCard asks the printer once about a job. An error means that it did not answer.
+// askCard asks the printer once about a job. An error means that it said nothing
+// about it: it may be away, busy or confused.
 func (s *Server) askCard(ctx context.Context, job cardJob) (printer.Job, error) {
 	ctx, cancel := context.WithTimeout(ctx, cardAskTimeout)
 	defer cancel()
 	j, err := s.deps.Cards.JobState(ctx, job.uri, "skra", job.id)
 	var status *ipp.StatusError
-	if errors.As(err, &status) || errors.Is(err, printer.ErrNoState) {
+	if errors.As(err, &status) && (status.Status == ipp.StatusNotFound || status.Status == ipp.StatusGone) {
 		return printer.Job{State: jobUnknown}, nil
 	}
 	return j, err
@@ -507,6 +517,10 @@ func (s *Server) settleTray(ctx context.Context, tray *cardTray, this cardJob) (
 	}
 	switch over := j.State == jobUnknown || j.State >= jobCanceled; {
 	case err != nil:
+		if tray.left.tries++; tray.left.tries >= cardTries {
+			tray.left = cardJob{}
+			return false, cardGiveUpText
+		}
 		return false, cardLostText
 	case !over && same:
 		return false, ""
@@ -523,9 +537,14 @@ func (s *Server) settleTray(ctx context.Context, tray *cardTray, this cardJob) (
 	return true, ""
 }
 
-// cardWaits reports whether a job has not begun to print, because no card is in.
+// cardWaits reports whether a job has not begun to print, because no card is in. One
+// that stopped for another reason, such as empty ink, may be half printed.
 func cardWaits(j printer.Job) bool {
-	return j.State != jobUnknown && j.State < jobCanceled && (j.State != jobProcessing || cardNeeds(j) == cardLeverText)
+	if j.State == jobUnknown || j.State >= jobCanceled {
+		return false
+	}
+	needs := cardNeeds(j)
+	return needs == cardLeverText || needs == "" && j.State != jobProcessing
 }
 
 // cardNeeds says what the printer waits for in the middle of a pass, and "" when
