@@ -119,7 +119,7 @@ func sizesPPD() []byte {
 const (
 	sizeAdd    = "/printers/Virtual-MFC/sizes/add"
 	sizeRemove = "/printers/Virtual-MFC/sizes/remove"
-	card       = "custom_99x210mm_99x210mm"
+	cardPaper  = "custom_99x210mm_99x210mm"
 )
 
 // sizesFake is queuesFake with a PPD for Virtual-MFC, which has no jobs, as a
@@ -176,7 +176,7 @@ func printRowOf(t *testing.T, h http.Handler, queue string) optPrinter {
 func TestOwnSizeInThePrintRow(t *testing.T) {
 	f := sizesFake(t)
 	s, h := actionServer(t, f)
-	if o := printRowOf(t, h, "Virtual-MFC"); slices.Contains(o.Media, card) {
+	if o := printRowOf(t, h, "Virtual-MFC"); slices.Contains(o.Media, cardPaper) {
 		t.Fatalf("the row has the size before it is added: %v", o.Media)
 	}
 	// The name is stored with single spaces, and a comma is a decimal point.
@@ -193,14 +193,14 @@ func TestOwnSizeInThePrintRow(t *testing.T) {
 
 	// The change is there on the next page, not after the cache is old.
 	o := printRowOf(t, h, "Virtual-MFC")
-	if !slices.Contains(o.Media, card) || o.Words[card] != "Gift card" {
+	if !slices.Contains(o.Media, cardPaper) || o.Words[cardPaper] != "Gift card" {
 		t.Errorf("row media %v, words %v", o.Media, o.Words)
 	}
-	if slices.Contains(o.Borderless, card) {
+	if slices.Contains(o.Borderless, cardPaper) {
 		t.Error("the size with white edges is offered borderless")
 	}
 	panel := get(h, "/printers/Virtual-MFC/settings").Body.String()
-	for _, want := range []string{`<option value="` + card + `">Gift card · 99 × 210mm</option>`, `data-size="skra-99x210"`, "own paper sizes", "99 × 210 mm"} {
+	for _, want := range []string{`<option value="` + cardPaper + `">Gift card · 99 × 210mm</option>`, `data-size="skra-99x210"`, "own paper sizes", "99 × 210 mm"} {
 		if !strings.Contains(panel, want) {
 			t.Errorf("panel lacks %s", want)
 		}
@@ -210,7 +210,7 @@ func TestOwnSizeInThePrintRow(t *testing.T) {
 	}
 
 	// It can be the default paper, and a job can ask for it.
-	if rec := postTo(s, h, "/printers/Virtual-MFC/settings", url.Values{"media": {card}}); rec.Code != 200 {
+	if rec := postTo(s, h, "/printers/Virtual-MFC/settings", url.Values{"media": {cardPaper}}); rec.Code != 200 {
 		t.Errorf("as default paper: %d %q", rec.Code, rec.Body.String())
 	}
 	var got cups.JobOptions
@@ -221,7 +221,7 @@ func TestOwnSizeInThePrintRow(t *testing.T) {
 			return 5, nil
 		}
 	})
-	if rec := printWith(s, h, [2]string{"paper", card}); rec.Code != 200 || got.Media != card {
+	if rec := printWith(s, h, [2]string{"paper", cardPaper}); rec.Code != 200 || got.Media != cardPaper {
 		t.Errorf("print: %d %q, media %q", rec.Code, rec.Body.String(), got.Media)
 	}
 
@@ -231,7 +231,7 @@ func TestOwnSizeInThePrintRow(t *testing.T) {
 	}
 	o = printRowOf(t, h, "Virtual-MFC")
 	const twin = "om_skra-99x-210.borderless_99x210mm"
-	if o.Words[card] != "Gift card" || o.Words[twin] != "Photo strip" {
+	if o.Words[cardPaper] != "Gift card" || o.Words[twin] != "Photo strip" {
 		t.Errorf("words = %v", o.Words)
 	}
 	// It prints to the edge anyway, so the row has no switch for it.
@@ -245,7 +245,7 @@ func TestOwnSizeInThePrintRow(t *testing.T) {
 	if ev := lastEvent(t, s); ev.Action != "printer.removesize" || !ev.OK || !strings.Contains(ev.Detail, "Photo strip") {
 		t.Errorf("event = %+v", ev)
 	}
-	if o = printRowOf(t, h, "Virtual-MFC"); slices.Contains(o.Media, twin) || !slices.Contains(o.Media, card) {
+	if o = printRowOf(t, h, "Virtual-MFC"); slices.Contains(o.Media, twin) || !slices.Contains(o.Media, cardPaper) {
 		t.Errorf("row media after the remove = %v", o.Media)
 	}
 }
@@ -377,7 +377,7 @@ func TestRemoveSizeInUse(t *testing.T) {
 
 	t.Run("default paper", func(t *testing.T) {
 		f := sizesFake(t, cardSize)
-		f.printers[1].MediaDefault = card
+		f.printers[1].MediaDefault = cardPaper
 		s, h := actionServer(t, f)
 		rec := postTo(s, h, sizeRemove, key)
 		if rec.Code != 409 || !strings.Contains(rec.Body.String(), "default paper") || len(f.did()) != 0 {
@@ -411,9 +411,9 @@ func TestRemoveSizeInUse(t *testing.T) {
 		s, h := actionServer(t, f)
 		path := filepath.Join(t.TempDir(), "presets.json")
 		tree := `{"version":1,"print":{"presets":{` +
-			`"Cards":{"printer":"Virtual-MFC","paper":"` + card + `"},` +
+			`"Cards":{"printer":"Virtual-MFC","paper":"` + cardPaper + `"},` +
 			`"Strips":{"paper":"` + twin + `"},` +
-			`"Elsewhere":{"printer":"Hall","paper":"` + card + `"},` +
+			`"Elsewhere":{"printer":"Hall","paper":"` + cardPaper + `"},` +
 			`"Letters":{"printer":"Virtual-MFC","paper":"iso_a5_148x210mm"}}}}`
 		if err := os.WriteFile(path, []byte(tree), 0o600); err != nil {
 			t.Fatal(err)
@@ -482,14 +482,14 @@ func TestHostileSizeName(t *testing.T) {
 			t.Errorf("%s holds the name as markup, or not at all", path)
 		}
 	}
-	if o := printRowOf(t, h, "Virtual-MFC"); o.Words[card] != evil {
-		t.Errorf("the row calls it %q", o.Words[card])
+	if o := printRowOf(t, h, "Virtual-MFC"); o.Words[cardPaper] != evil {
+		t.Errorf("the row calls it %q", o.Words[cardPaper])
 	}
 }
 
 func TestOwnPaperWords(t *testing.T) {
 	for in, want := range map[string]string{
-		card:                                  "99 × 210 mm",
+		cardPaper:                             "99 × 210 mm",
 		"om_skra-99x-210.borderless_99x210mm": "99 × 210 mm, borderless",
 		"oe_skra-101.-6x-152.4_4x6in":         "4 × 6 in",
 		"custom_photo-card_54x86mm":           "custom_photo-card_54x86mm",

@@ -51,25 +51,25 @@ func TestBorderlessPaperTwoSided(t *testing.T) {
 	s, h := actionServer(t, f)
 	two := [2]string{"sides", "two-sided-long-edge"}
 
-	rec := printWith(s, h, [2]string{"paper", card}, two)
+	rec := printWith(s, h, [2]string{"paper", cardPaper}, two)
 	if rec.Code != 400 || rec.Body.String() != twoSidesRefused || f.prints() != 0 {
 		t.Errorf("two-sided: %d %q, %d jobs", rec.Code, rec.Body.String(), f.prints())
 	}
-	if rec := printWith(s, h, [2]string{"paper", card}); rec.Code != 200 || got.Media != card || got.Sides != "one-sided" {
+	if rec := printWith(s, h, [2]string{"paper", cardPaper}); rec.Code != 200 || got.Media != cardPaper || got.Sides != "one-sided" {
 		t.Errorf("no sides given: %d %q, options %+v", rec.Code, rec.Body.String(), *got)
 	}
-	if o := printRowOf(t, h, "Virtual-MFC"); !slices.Equal(o.Edge, []string{card}) {
+	if o := printRowOf(t, h, "Virtual-MFC"); !slices.Equal(o.Edge, []string{cardPaper}) {
 		t.Errorf("the row's borderless papers = %q", o.Edge)
 	}
 
 	// A preset with both keeps the paper, and cannot be saved like that.
-	path := presetsFor(t, s, `"Strip": {"paper": "`+card+`", "sides": "two-sided-long-edge", "borderless": true}`)
+	path := presetsFor(t, s, `"Strip": {"paper": "`+cardPaper+`", "sides": "two-sided-long-edge", "borderless": true}`)
 	a := pickPrint(t, h, "Strip", "Virtual-MFC")
-	if a.value("paper") != card || a.value("sides") != "<default>" || a.value("borderless") != "<default>" ||
+	if a.value("paper") != cardPaper || a.value("sides") != "<default>" || a.value("borderless") != "<default>" ||
 		!slices.Equal(a.Notes, []string{"Strip asks for 2-sided, long edge on a borderless paper, which Brother cannot print. It prints on one side."}) {
 		t.Errorf("Strip = %+v, notes %q", a.Fields, a.Notes)
 	}
-	form := printRow(url.Values{"stamp": {fileStamp(t, path)}, "name": {"New"}, "paper": {card}})
+	form := printRow(url.Values{"stamp": {fileStamp(t, path)}, "name": {"New"}, "paper": {cardPaper}})
 	if rec := postTo(s, h, "/presets/print/save", form); rec.Code != 400 || rec.Body.String() != twoSidesRefused {
 		t.Errorf("save: %d %q", rec.Code, rec.Body.String())
 	}
@@ -77,7 +77,7 @@ func TestBorderlessPaperTwoSided(t *testing.T) {
 	// The same when it is the queue's default paper and the job names none.
 	f.set(func(f *fakeCUPS) {
 		f.printers = slices.Clone(f.printers)
-		f.printers[1].MediaDefault = card
+		f.printers[1].MediaDefault = cardPaper
 	})
 	if rec := printWith(s, h, two); rec.Code != 400 || rec.Body.String() != twoSidesRefused {
 		t.Errorf("as default paper: %d %q", rec.Code, rec.Body.String())
@@ -87,7 +87,7 @@ func TestBorderlessPaperTwoSided(t *testing.T) {
 	f = sizesFake(t, cups.Size{Name: "Gift card", Width: 99, Height: 210, Margin: 12})
 	got = keepJobs(f)
 	s, h = actionServer(t, f)
-	if rec := printWith(s, h, [2]string{"paper", card}, two); rec.Code != 200 || got.Sides != two[1] {
+	if rec := printWith(s, h, [2]string{"paper", cardPaper}, two); rec.Code != 200 || got.Sides != two[1] {
 		t.Errorf("with white edges: %d %q, options %+v", rec.Code, rec.Body.String(), *got)
 	}
 	if o := printRowOf(t, h, "Virtual-MFC"); len(o.Edge) != 0 {
@@ -154,9 +154,9 @@ func TestPrintScanPresetPrinterGone(t *testing.T) {
 func TestPresetNamesOwnPaper(t *testing.T) {
 	f := sizesFake(t, cups.Size{Name: "Gift card", Width: 99, Height: 210, Margin: 12})
 	s, h := actionServer(t, f)
-	presetsFor(t, s, `"Named": {"printer": "virtual-mfc", "paper": "`+card+`"},
-		"Loose": {"paper": "`+card+`"},
-		"Elsewhere": {"printer": "Hall", "paper": "`+card+`"}`)
+	presetsFor(t, s, `"Named": {"printer": "virtual-mfc", "paper": "`+cardPaper+`"},
+		"Loose": {"paper": "`+cardPaper+`"},
+		"Elsewhere": {"printer": "Hall", "paper": "`+cardPaper+`"}`)
 	edit := func(name string) string {
 		return fieldRow(t, html.UnescapeString(get(h, "/settings/presets/edit?t=print&p="+name).Body.String()), "paper")
 	}

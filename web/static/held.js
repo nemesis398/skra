@@ -76,6 +76,7 @@ function clearHeldPanel() {
 function closeHeld() {
   if (held?.ctl) held.ctl.abort();
   held = null;
+  closeCard();
   clearHeldPanel();
   $("choose")?.focus();
 }
@@ -103,6 +104,7 @@ async function holdFile(file) {
   const ctl = new AbortController();
   const state = { id: "", name: file.name, pages: 0, format: "", note: "", ctl, tiles: [] };
   held = state;
+  closeCard();
   openHeldReading(file.name);
   const form = new FormData();
   form.append("file", file);
@@ -148,6 +150,7 @@ async function holdFile(file) {
   state.pages = Number(reply.pages) || 0;
   state.format = reply.format || "";
   state.note = reply.note || "";
+  state.card = Boolean(reply.card);
   state.ctl = null;
   renderHeld();
 }
@@ -282,13 +285,14 @@ function renderHeld() {
   heldDrawn = "";
   renderHeldSheets();
   e.print.disabled = false;
+  cardOffer();
   showHeldPanel(true);
-  e.print.focus();
+  ($("held-card").hidden ? e.print : $("held-card")).focus();
 }
 
 function cancelHeld() {
   const cur = held;
-  if (!cur) return;
+  if (!cur || cardBusy()) return;
   const id = cur.id;
   closeHeld();
   if (id) send(`/print/file/${encodeURIComponent(id)}/drop`);

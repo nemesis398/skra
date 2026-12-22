@@ -13,7 +13,14 @@
       <div class="held-head"><b id="held-name"></b><span class="scanmsg need" id="held-note" hidden></span></div>
       <div id="held-pages"></div>
       <div id="held-more"></div>
-      <div class="row held-actions"><button type="button" class="btn go" id="held-print">print</button><button type="button" class="btn" id="held-cancel">cancel</button></div>
+      <div id="card" hidden>
+        <div class="k" id="card-where"></div>
+        <p id="card-do" role="status"></p>
+        <div class="scanmsg need" id="card-msg" role="status" hidden></div>
+        <div id="card-pics"></div>
+        <div class="row held-actions"><button type="button" class="btn go" id="card-print"></button><button type="button" class="btn" id="card-on">already printed, go on</button><button type="button" class="btn" id="card-again">start with a fresh card</button><button type="button" class="btn" id="card-stop">stop</button></div>
+      </div>
+      <div class="row held-actions" id="held-actions"><button type="button" class="btn go" id="held-card" hidden>print a borderless card</button><button type="button" class="btn go" id="held-print">print</button><button type="button" class="btn" id="held-cancel">cancel</button></div>
     </div>{{end}}
     {{template "opts" .}}
   </div>

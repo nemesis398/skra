@@ -29,6 +29,8 @@ type Server struct {
 	// the printers' own answers. They live here, not in package variables,
 	// so a test that lowers them for its server races no other test.
 	pollEvery, liveEvery time.Duration
+	// cardEvery is how often a printer is asked about a card it prints.
+	cardEvery time.Duration
 
 	// pollLock guards the poll state: the tick count and the last good data.
 	// It is a channel with one slot, not a mutex, so a page load can stop
@@ -109,6 +111,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		pollLock:  make(chan struct{}, 1),
 		pollEvery: pollEvery,
 		liveEvery: liveEvery,
+		cardEvery: 2 * time.Second,
 		desks:     map[string]*desk{},
 		making:    map[string]*deskMaking{},
 		scanCaps:  map[string]escl.Caps{},
@@ -161,6 +164,7 @@ func (s *Server) handlerOn(port string) http.Handler {
 	mux.HandleFunc("GET /events", s.events)
 	s.actionRoutes(mux)
 	s.heldRoutes(mux)
+	s.cardRoutes(mux)
 	s.printerRoutes(mux)
 	s.scanRoutes(mux)
 	s.presetRoutes(mux)

@@ -63,6 +63,8 @@ type heldFile struct {
 	seq              uint64
 	used             time.Time
 	printing         bool
+	card             bool     // every page is a card, see cards.go
+	run              *cardRun // the card that is being printed
 }
 
 // heldReply is the JSON answer to POST /print/file.
@@ -72,6 +74,7 @@ type heldReply struct {
 	Pages  int    `json:"pages"`
 	Format string `json:"format"`
 	Note   string `json:"note,omitempty"`
+	Card   bool   `json:"card,omitempty"`
 }
 
 func validHeldID(id string) bool { return heldID.MatchString(id) }
@@ -408,6 +411,7 @@ func (s *Server) storeHeld(w http.ResponseWriter, r *http.Request, part *multipa
 	}
 
 	pages, note := s.heldPages(r.Context(), format, path)
+	isCard := s.isCard(r.Context(), format, path, pages)
 	if r.Context().Err() != nil {
 		_ = os.Remove(path)
 		return
@@ -415,7 +419,7 @@ func (s *Server) storeHeld(w http.ResponseWriter, r *http.Request, part *multipa
 	now := s.now()
 	d := s.desk(r)
 	d.expireHeld(now)
-	hf := &heldFile{id: id, name: name, format: format, pages: pages, note: note, used: now}
+	hf := &heldFile{id: id, name: name, format: format, pages: pages, note: note, used: now, card: isCard}
 	d.heldMu.Lock()
 	d.heldSeq++
 	hf.seq = d.heldSeq
@@ -449,7 +453,7 @@ func (s *Server) storeHeld(w http.ResponseWriter, r *http.Request, part *multipa
 	// Looking at a file is nothing for the history; its print is.
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(heldReply{ID: id, Name: name, Pages: pages, Format: format, Note: note})
+	_ = json.NewEncoder(w).Encode(heldReply{ID: id, Name: name, Pages: pages, Format: format, Note: note, Card: isCard})
 }
 
 // heldPage answers one preview page of a held file: a picture uploaded as it
@@ -586,7 +590,10 @@ func (s *Server) dropHeld(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusConflict, heldBusyText)
 		return
 	}
-	name := hf.name
+	text := quoted(hf.name) + " was not printed."
+	if hf.run != nil && hf.run.Sent > 0 {
+		text = quoted(hf.name) + " is put away."
+	}
 	delete(d.held, id)
 	d.heldMu.Unlock()
 	err := removeHeldFile(s.printsDir(), id)
@@ -595,7 +602,7 @@ func (s *Server) dropHeld(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusInternalServerError, heldDropFailed)
 		return
 	}
-	reply(w, http.StatusOK, quoted(name)+" was not printed.")
+	reply(w, http.StatusOK, text)
 }
 
 // printHeld sends a held file to CUPS through the same path as an upload,

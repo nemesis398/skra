@@ -276,6 +276,8 @@ type optPrinter struct {
 	// Edge lists the papers that are borderless themselves, in the same way.
 	// They have no switch, and like a borderless print they take one side only.
 	Edge []string `json:"edge,omitempty"`
+	// Card says that the printer can print cut cards without a border.
+	Card bool `json:"card,omitempty"`
 }
 
 // printOptions fills the quality and paper part of an optPrinter.
@@ -425,6 +427,7 @@ func (s *Server) view(snap Snapshot) view {
 		printOptions(&o, p)
 		choices, _ := s.readQueueOptions(p.Name)
 		printQueueOptions(&o, p, choices)
+		_, o.Card = s.cardProfile(p)
 		opts = append(opts, o)
 	}
 	if raw, err := json.Marshal(opts); err == nil {

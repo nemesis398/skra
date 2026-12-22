@@ -44,6 +44,12 @@
 - **A borderless print is enlarged.** The printer draws the page a little larger
   than the paper so that no white edge is left, about 2 % on a Brother
   MFC-J6975DW, and what lies at the edge falls off.
+- **Borderless cards are made for one printer.** skrá offers them only where
+  the enlarging and the feed were measured, so far the Brother MFC-J6975DW with
+  cards of 99 × 208.5 mm in its bypass tray. The feed varies by about half a
+  millimeter, so keep text a few millimeters from the edge. A card goes straight
+  to the printer and not through CUPS: it stands in the history and not in the
+  queue, and only the printer itself can cancel a pass that has begun.
 - **The preview is a drawing, not a proof.** It shows the pages, their order and
   their place on the sheet. Color, margins and the enlarging of a borderless
   print are up to the printer.

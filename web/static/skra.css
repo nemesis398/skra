@@ -134,6 +134,22 @@ main { flex:1; }
 #held-pages > .held-page { width:8rem; }
 .held-more { color:var(--o1); font-size:.9rem; padding:4px 2px; }
 #held .row.held-actions { justify-content:flex-start; align-items:center; margin-top:10px; padding:0; }
+/* a card as it lies in the tray, its page turned upright */
+#card-do { margin:6px 0 10px; max-width:60ch; }
+#card-msg { padding:0 0 10px; }
+#card-pics { display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+.card-lie { --long:15rem; --wide:calc(var(--long) * 99 / 210); }
+.card-lie { display:grid; justify-items:center; gap:4px; color:var(--sub0); font-size:.9rem; }
+#drop.has-card .preview-row { display:block; }
+#drop.has-card #opts { display:none; }
+.card-sheet { position:relative; width:var(--wide); height:var(--long); background:#fff; overflow:hidden; }
+.card-sheet img { position:absolute; left:calc((var(--wide) - var(--long)) / 2); top:calc((var(--long) - var(--wide)) / 2); width:var(--long); height:var(--wide); }
+.card-sheet img.left { transform:rotate(90deg); }
+.card-sheet img.right { transform:rotate(-90deg); }
+.card-sheet img.half-left { clip-path:inset(0 50% 0 0); }
+.card-sheet img.half-right { clip-path:inset(0 0 0 50%); }
+.card-sheet img.pale { opacity:.3; }
+.card-turn { color:var(--sub0); }
 .opts label.num { color:var(--sub0); }
 .opts label.num input { width:calc(3ch + 18px); text-align:right; appearance:textfield; }
 .opts label.num input[data-field="pages"] { width:calc(9ch + 18px); text-align:left; }
