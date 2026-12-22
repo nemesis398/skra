@@ -6,9 +6,10 @@
 // side. This panel shows for each pass how the card has to lie in the tray, and
 // starts it. The server knows the passes and how far they are; what is picked by
 // hand here is only the step to go on with.
-let cardRun = null; // the answer of the server: {card, cards, steps, sent, step, state, text}
+let cardRun = null; // the answer of the server: {card, cards, steps, turn, step, state, text}
 let cardAt = 0; // the step that is shown
 let cardPoll = null;
+let cardStale = false; // a press did not get through, so the server is asked how it stands
 
 function cardEls() {
   return {
@@ -55,6 +56,7 @@ function closeCard() {
   clearTimeout(cardPoll);
   cardPoll = null;
   cardRun = null;
+  cardStale = false;
   showCard(false);
   cardOffer();
 }
@@ -68,33 +70,53 @@ async function cardAsk(path, fields, button) {
     const url = `/print/file/${encodeURIComponent(file.id)}/card${path}`;
     const res = fields ? await post(url, new URLSearchParams(fields)) : await fetch(url);
     if (!res.ok) {
-      const text = (await res.text()).trim();
-      if (held === file) say(text || `skrá answered ${res.status}.`, true);
+      const text = (await res.text()).trim() || `skrá answered ${res.status}.`;
+      if (held !== file) return false;
+      say(text, true);
+      cardRefused(Boolean(fields), res.status, text);
       return false;
     }
     const run = await res.json();
     if (held !== file) return false;
+    // An answer that tells nothing new leaves the step that was picked by hand.
+    const old = cardRun;
     cardRun = run;
+    cardStale = false;
+    if (!old || old.turn !== run.turn || old.state !== run.state) {
+      cardAt = { done: run.step + 1, ready: 0 }[run.state] ?? run.step;
+    }
   } catch (err) {
-    if (held === file) say("Could not reach skrá. Is it still running?", true);
-    // A pass goes on without this page, so it keeps asking.
-    if (held === file && cardBusy()) cardWatch();
+    if (held !== file) return false;
+    say("Could not reach skrá. Is it still running?", true);
+    cardRefused(Boolean(fields), 0, "");
     return false;
   } finally {
     if (button) button.disabled = false;
   }
-  if (cardRun.state === "done") cardAt = cardRun.step + 1;
-  else if (cardRun.state === "ready") cardAt = 0;
-  else cardAt = cardRun.step;
   renderCard();
   if (cardBusy()) cardWatch();
   return true;
 }
 
+// cardRefused goes on after a request that failed. A press may have counted all the
+// same, so the server is asked how the card stands. When it no longer knows the
+// card, the panel says so and gives its buttons back.
+function cardRefused(press, status, text) {
+  if (!cardRun) return;
+  if (!press && (status === 404 || status === 409)) {
+    cardStale = false;
+    cardRun = { ...cardRun, state: "failed", text };
+    renderCard();
+    return;
+  }
+  cardStale = true;
+  cardWatch();
+}
+
 function cardWatch() {
   clearTimeout(cardPoll);
   cardPoll = setTimeout(() => {
-    if (held && cardBusy()) cardAsk("");
+    if (held && (cardBusy() || cardStale)) cardAsk("");
   }, 1500);
 }
 
@@ -201,7 +223,7 @@ if ($("card")) {
   e.print.onclick = () => {
     if (!cardRun) return;
     if (cardAt >= cardRun.steps.length) startCard(cardRun.card + 1, e.print);
-    else cardAsk("/print", { step: String(cardAt), sent: String(cardRun.sent) }, e.print);
+    else cardAsk("/print", { step: String(cardAt), turn: String(cardRun.turn) }, e.print);
   };
   e.on.onclick = () => {
     if (!cardRun) return;

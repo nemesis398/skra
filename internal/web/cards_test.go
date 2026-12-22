@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -63,9 +64,33 @@ type fakeCards struct {
 	uri   string
 	err   error
 	state func() (printer.Job, error)
+
+	canceled []int
+	onCancel func() error
+	onSend   func()
+}
+
+// answer sets what the printer says about every job from now on.
+func (f *fakeCards) answer(j printer.Job, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state = func() (printer.Job, error) { return j, err }
+}
+
+func (f *fakeCards) Cancel(_ context.Context, _, _ string, id int) error {
+	f.mu.Lock()
+	f.canceled = append(f.canceled, id)
+	f.mu.Unlock()
+	if f.onCancel != nil {
+		return f.onCancel()
+	}
+	return nil
 }
 
 func (f *fakeCards) Send(_ context.Context, uri, _, name, _ string, _ []ipp.Attr, doc []byte) (int, error) {
+	if f.onSend != nil {
+		defer f.onSend()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -124,8 +149,8 @@ func (c *cardRig) start(queue, card string) *httptest.ResponseRecorder {
 	return postTo(c.s, c.h, "/print/file/"+c.id+"/card", url.Values{"printer": {queue}, "card": {card}})
 }
 
-func (c *cardRig) print(step, sent string) *httptest.ResponseRecorder {
-	return postTo(c.s, c.h, "/print/file/"+c.id+"/card/print", url.Values{"step": {step}, "sent": {sent}})
+func (c *cardRig) print(step, turn string) *httptest.ResponseRecorder {
+	return postTo(c.s, c.h, "/print/file/"+c.id+"/card/print", url.Values{"step": {step}, "turn": {turn}})
 }
 
 func (c *cardRig) run(rec *httptest.ResponseRecorder) cardRun {
@@ -163,13 +188,13 @@ func TestCardSteps(t *testing.T) {
 		t.Fatal("starting a card prints")
 	}
 
-	if run = c.run(c.print("0", "0")); run.State != "printing" || run.Sent != 1 {
+	if run = c.run(c.print("0", "1")); run.State != "printing" || run.Turn != 2 {
 		t.Errorf("print = %+v", run)
 	}
 	if run = c.until(over); run.State != "done" || run.Step != 0 || run.Text != "" {
 		t.Errorf("after the first pass: %+v", run)
 	}
-	c.run(c.print("1", "1"))
+	c.run(c.print("1", "2"))
 	c.until(over)
 	if c.cards.uri != "ipp://printer.example/ipp/print" || bytes.Equal(c.cards.docs[0], c.cards.docs[1]) {
 		t.Errorf("both passes print the same, or went to %s", c.cards.uri)
@@ -184,7 +209,7 @@ func TestCardSteps(t *testing.T) {
 	}
 
 	// The second card has a front only.
-	if run = c.run(c.start("MFC", "1")); run.Card != 1 || len(run.Steps) != 2 || run.Steps[0].Page != 3 || run.Sent != 2 {
+	if run = c.run(c.start("MFC", "1")); run.Card != 1 || len(run.Steps) != 2 || run.Steps[0].Page != 3 || run.Turn != 4 {
 		t.Errorf("the second card: %+v", run)
 	}
 	if rec := c.start("MFC", "2"); rec.Code != http.StatusBadRequest {
@@ -202,8 +227,8 @@ func TestCardPrintsOnce(t *testing.T) {
 	c.run(c.start("MFC", "0"))
 	hold := make(chan struct{})
 	c.cards.state = func() (printer.Job, error) { <-hold; return printer.Job{State: 9}, nil }
-	c.run(c.print("0", "0"))
-	for _, rec := range []*httptest.ResponseRecorder{c.print("0", "0"), c.print("0", "1"), c.start("MFC", "0"),
+	c.run(c.print("0", "1"))
+	for _, rec := range []*httptest.ResponseRecorder{c.print("0", "1"), c.print("0", "2"), c.start("MFC", "0"),
 		postTo(c.s, c.h, "/print/file/"+c.id+"/drop", nil)} {
 		if rec.Code != http.StatusConflict {
 			t.Errorf("while it prints: %d %s", rec.Code, rec.Body)
@@ -211,17 +236,17 @@ func TestCardPrintsOnce(t *testing.T) {
 	}
 	close(hold)
 	c.until(over)
-	if rec := c.print("0", "0"); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "behind") {
+	if rec := c.print("0", "1"); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "behind") {
 		t.Errorf("an old press after it: %d %s", rec.Code, rec.Body)
 	}
 	c.run(c.start("MFC", "0"))
-	if rec := c.print("0", "0"); rec.Code != http.StatusConflict {
+	if rec := c.print("0", "2"); rec.Code != http.StatusConflict {
 		t.Errorf("an old press after a new start: %d", rec.Code)
 	}
 	if c.cards.jobs() != 1 {
 		t.Errorf("%d jobs, want 1", c.cards.jobs())
 	}
-	if rec := c.print("7", "1"); rec.Code != http.StatusConflict {
+	if rec := c.print("7", "3"); rec.Code != http.StatusConflict {
 		t.Errorf("a step that is not there: %d", rec.Code)
 	}
 }
@@ -229,13 +254,9 @@ func TestCardPrintsOnce(t *testing.T) {
 func TestCardTrouble(t *testing.T) {
 	c := newCardRig(t, 1, &cardPDF{})
 	c.run(c.start("MFC", "0"))
-	set := func(j printer.Job, err error) {
-		c.cards.mu.Lock()
-		defer c.cards.mu.Unlock()
-		c.cards.state = func() (printer.Job, error) { return j, err }
-	}
+	set := c.cards.answer
 	set(printer.Job{State: 6, Reasons: []string{"media-needed-error"}}, nil)
-	c.run(c.print("0", "0"))
+	c.run(c.print("0", "1"))
 	c.until(func(r cardRun) bool { return strings.Contains(r.Text, "lever") && r.State == "printing" })
 	set(printer.Job{State: 5, Reasons: []string{"media-empty-warning"}}, nil)
 	c.until(func(r cardRun) bool { return r.Text == "" && r.State == "printing" })
@@ -248,14 +269,110 @@ func TestCardTrouble(t *testing.T) {
 	}
 
 	set(printer.Job{}, errors.New("no route to host"))
-	c.run(c.print("0", "1"))
+	c.run(c.print("0", "2"))
 	if run := c.until(over); run.State != "failed" || run.Text != cardLostText {
 		t.Errorf("a printer that went away: %+v", run)
 	}
+}
+
+// TestCardSendFails: only a printer that surely has nothing is said to have nothing.
+func TestCardSendFails(t *testing.T) {
+	c := newCardRig(t, 1, &cardPDF{})
+	c.run(c.start("MFC", "0"))
 	c.cards.err = errors.New("connection refused")
-	c.run(c.print("0", "2"))
+	c.run(c.print("0", "1"))
 	if run := c.until(over); run.State != "failed" || !strings.Contains(run.Text, "did not take") {
 		t.Errorf("a printer that does not take it: %+v", run)
+	}
+	c.cards.err = fmt.Errorf("%w: EOF", printer.ErrUnsure)
+	c.run(c.print("0", "2"))
+	if run := c.until(over); run.State != "failed" || run.Text != cardUnsureText {
+		t.Errorf("a connection that broke off: %+v", run)
+	}
+}
+
+// TestCardLeftBehind: a job that skrá lost sight of never prints beside the one that
+// repeats it.
+func TestCardLeftBehind(t *testing.T) {
+	lose := func(t *testing.T) *cardRig {
+		c := newCardRig(t, 1, &cardPDF{})
+		c.run(c.start("MFC", "0"))
+		c.cards.answer(printer.Job{}, errors.New("no route to host"))
+		c.run(c.print("0", "1"))
+		if run := c.until(over); run.Text != cardLostText {
+			t.Fatalf("a printer that went away: %+v", run)
+		}
+		// Away still: nothing is sent.
+		c.run(c.print("0", "2"))
+		if run := c.until(over); run.Text != cardLostText || c.cards.jobs() != 1 {
+			t.Fatalf("a printer that is still away: %+v, %d jobs", run, c.cards.jobs())
+		}
+		return c
+	}
+
+	c := lose(t)
+	c.cards.answer(printer.Job{State: 9}, nil)
+	c.run(c.print("0", "3"))
+	if run := c.until(over); run.State != "failed" || run.Text != cardCameText || c.cards.jobs() != 1 {
+		t.Errorf("printed after all: %+v, %d jobs", run, c.cards.jobs())
+	}
+
+	c = lose(t)
+	c.cards.answer(printer.Job{State: 6}, nil)
+	c.cards.onCancel = func() error { return errors.New("not possible") }
+	c.run(c.print("0", "3"))
+	if run := c.until(over); run.State != "failed" || run.Text != cardOldJobText || c.cards.jobs() != 1 {
+		t.Errorf("a job that stays: %+v, %d jobs", run, c.cards.jobs())
+	}
+	c.cards.onCancel = func() error {
+		c.cards.answer(printer.Job{}, &ipp.StatusError{Status: ipp.StatusNotFound})
+		return nil
+	}
+	c.cards.onSend = func() { c.cards.answer(printer.Job{State: 9}, nil) }
+	c.run(c.print("0", "4"))
+	if run := c.until(over); run.State != "done" || c.cards.jobs() != 2 || c.cards.canceled[len(c.cards.canceled)-1] != 101 {
+		t.Errorf("a job that was taken back: %+v, %d jobs, canceled %v", run, c.cards.jobs(), c.cards.canceled)
+	}
+}
+
+// TestCardOneTray: two files, or two persons, never share the tray of a printer.
+func TestCardOneTray(t *testing.T) {
+	c := newCardRig(t, 1, &cardPDF{})
+	c.run(c.start("MFC", "0"))
+	c.cards.answer(printer.Job{State: 5}, nil)
+	c.run(c.print("0", "1"))
+
+	first := c.id
+	var held heldReply
+	if err := json.Unmarshal(postHeldUpload(t, c.s, c.h, "other.pdf", []byte("%PDF-1.4\n")).Body.Bytes(), &held); err != nil {
+		t.Fatal(err)
+	}
+	c.id = held.ID
+	c.run(c.start("MFC", "0"))
+	if rec := c.print("0", "1"); rec.Code != http.StatusConflict || rec.Body.String() != cardOtherText {
+		t.Errorf("a second card: %d %s", rec.Code, rec.Body)
+	}
+	c.cards.answer(printer.Job{State: 9}, nil)
+	c.id = first
+	c.until(over)
+	c.id = held.ID
+	c.run(c.print("0", "1"))
+	if run := c.until(over); run.State != "done" || c.cards.jobs() != 2 {
+		t.Errorf("after the first one: %+v", run)
+	}
+}
+
+func TestCardBlank(t *testing.T) {
+	c := newCardRig(t, 4, &cardPDF{blank: map[int]bool{1: true, 2: true}})
+	rec := c.start("MFC", "0")
+	if run := c.run(rec); len(run.Steps) != 0 || !strings.Contains(rec.Body.String(), `"steps":[]`) {
+		t.Errorf("an empty card: %s", rec.Body)
+	}
+	if rec := c.print("0", "1"); rec.Code != http.StatusConflict {
+		t.Errorf("a pass of an empty card: %d", rec.Code)
+	}
+	if run := c.run(c.start("MFC", "1")); len(run.Steps) != 4 {
+		t.Errorf("the card after it: %+v", run)
 	}
 }
 

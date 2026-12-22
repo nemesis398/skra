@@ -96,6 +96,10 @@ function openHeldReading(name) {
 }
 
 async function holdFile(file) {
+  if (cardBusy()) {
+    say("A card is being printed. Wait until this pass is done.", true);
+    return;
+  }
   const old = held;
   if (old) {
     if (old.ctl) old.ctl.abort();
@@ -292,7 +296,7 @@ function renderHeld() {
 
 function cancelHeld() {
   const cur = held;
-  if (!cur || cardBusy()) return;
+  if (!cur) return;
   const id = cur.id;
   closeHeld();
   if (id) send(`/print/file/${encodeURIComponent(id)}/drop`);
@@ -325,7 +329,7 @@ if ($("held-print")) $("held-print").onclick = printHeld;
 if ($("held-cancel")) $("held-cancel").onclick = cancelHeld;
 
 document.addEventListener("keydown", (e) => {
-  if (held && e.key === "Escape" && $("dialog").hidden && !presetOpen()) {
+  if (held && !cardRun && e.key === "Escape" && $("dialog").hidden && !presetOpen()) {
     e.preventDefault();
     cancelHeld();
   }

@@ -82,6 +82,51 @@ func TestSendRefused(t *testing.T) {
 	}
 }
 
+// TestSendUnsure: only a printer that got nothing, or that said no, is known not to
+// print.
+func TestSendUnsure(t *testing.T) {
+	send := func(uri string) error {
+		_, err := new(Direct).Send(context.Background(), uri, "skra", "a card", "image/pwg-raster", nil, []byte("x"))
+		return err
+	}
+	breaks := fakePrinter(t, func(_ http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		panic(http.ErrAbortHandler)
+	})
+	noNumber := fakePrinter(t, func(w http.ResponseWriter, _ *http.Request) { w.Write(groups(nil, nil)) })
+	for _, uri := range []string{breaks, noNumber} {
+		if err := send(uri); !errors.Is(err, ErrUnsure) {
+			t.Errorf("Send = %v, want ErrUnsure", err)
+		}
+	}
+	gone := httptest.NewServer(nil)
+	gone.Close()
+	refused := fakePrinter(t, func(w http.ResponseWriter, _ *http.Request) { w.Write(ipp.NewRequest(0x040b).Encode()) })
+	for _, uri := range []string{"ipp" + strings.TrimPrefix(gone.URL, "http"), refused} {
+		if err := send(uri); err == nil || errors.Is(err, ErrUnsure) {
+			t.Errorf("Send = %v, want an error that is sure", err)
+		}
+	}
+}
+
+func TestCancel(t *testing.T) {
+	uri := fakePrinter(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		req, err := ipp.Decode(raw)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if id, _ := req.Of(ipp.GroupOperation)[0].Int("job-id"); req.Status != ipp.OpCancelJob || id != 230 {
+			t.Errorf("operation %#x for job %d", req.Status, id)
+		}
+		w.Write(groups(nil, nil))
+	})
+	if err := new(Direct).Cancel(context.Background(), uri, "skra", 230); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestJobState(t *testing.T) {
 	uri := fakePrinter(t, func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)

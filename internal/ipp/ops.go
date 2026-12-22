@@ -31,4 +31,5 @@ const (
 // Status codes. Anything from 0x0100 up is an error.
 const (
 	StatusNotFound = 0x0406
+	StatusGone     = 0x0407
 )

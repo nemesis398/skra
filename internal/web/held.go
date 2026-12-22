@@ -65,6 +65,7 @@ type heldFile struct {
 	printing         bool
 	card             bool     // every page is a card, see cards.go
 	run              *cardRun // the card that is being printed
+	printed          bool     // a pass of a card was started
 }
 
 // heldReply is the JSON answer to POST /print/file.
@@ -591,7 +592,7 @@ func (s *Server) dropHeld(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := quoted(hf.name) + " was not printed."
-	if hf.run != nil && hf.run.Sent > 0 {
+	if hf.printed {
 		text = quoted(hf.name) + " is put away."
 	}
 	delete(d.held, id)

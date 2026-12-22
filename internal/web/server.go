@@ -32,6 +32,11 @@ type Server struct {
 	// cardEvery is how often a printer is asked about a card it prints.
 	cardEvery time.Duration
 
+	// cardMu guards cardTrays, the bypass trays of the printers that cards went
+	// to, by device URI.
+	cardMu    sync.Mutex
+	cardTrays map[string]*cardTray
+
 	// pollLock guards the poll state: the tick count and the last good data.
 	// It is a channel with one slot, not a mutex, so a page load can stop
 	// waiting for it when its request ends. good is only written with goodMu
@@ -112,6 +117,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		pollEvery: pollEvery,
 		liveEvery: liveEvery,
 		cardEvery: 2 * time.Second,
+		cardTrays: map[string]*cardTray{},
 		desks:     map[string]*desk{},
 		making:    map[string]*deskMaking{},
 		scanCaps:  map[string]escl.Caps{},

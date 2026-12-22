@@ -49,7 +49,9 @@
   cards of 99 × 208.5 mm in its bypass tray. The feed varies by about half a
   millimeter, so keep text a few millimeters from the edge. A card goes straight
   to the printer and not through CUPS: it stands in the history and not in the
-  queue, and only the printer itself can cancel a pass that has begun.
+  queue, and a pass that has begun is canceled at the printer. After 15 minutes
+  without a card skrá calls it off itself. Drawing one side takes about 600 MB
+  of memory for a few seconds.
 - **The preview is a drawing, not a proof.** It shows the pages, their order and
   their place on the sheet. Color, margins and the enlarging of a borderless
   print are up to the printer.

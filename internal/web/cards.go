@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,8 +32,10 @@ const (
 	cardMaxPages = 40
 	// cardDrawTimeout bounds the drawing of one side, and cardTimeout one whole
 	// pass. The printer waits with a job until the card is in, so that is long.
+	// cardAskTimeout bounds one question about a job.
 	cardDrawTimeout = time.Minute
 	cardTimeout     = 15 * time.Minute
+	cardAskTimeout  = 5 * time.Second
 	// cardLost is how often in a row the printer may not answer about a job.
 	cardLost = 10
 
@@ -44,6 +47,11 @@ const (
 	cardDrawText    = "Could not draw the card. Try again."
 	cardLostText    = "The printer does not answer any more. Look whether the card came out before you go on."
 	cardStoppedText = "The printer stopped this pass. Look at the card before you go on."
+	cardUnsureText  = "The connection broke off, so the printer may have the card's print all the same. Look at the printer and the card before you go on."
+	cardWaitText    = "The printer waited too long for the card, so skrá called this pass off. Look at the card before you go on."
+	cardOldJobText  = "The printer still holds the pass before this one. Cancel it at the printer, then try again."
+	cardCameText    = "The pass before this one was printed after all. Look at the card, and go on if it is on there."
+	cardOtherText   = "This printer is busy with another card. Wait until that pass is printed."
 	cardLeverText   = "The printer does not see the card. Put it into the bypass tray and push it all the way in with the lever."
 )
 
@@ -52,6 +60,7 @@ const (
 type CardPrinter interface {
 	Send(ctx context.Context, deviceURI, user, name, format string, attrs []ipp.Attr, doc []byte) (int, error)
 	JobState(ctx context.Context, deviceURI, user string, id int) (printer.Job, error)
+	Cancel(ctx context.Context, deviceURI, user string, id int) error
 }
 
 var _ CardPrinter = printer.Direct{}
@@ -74,14 +83,14 @@ type cardStep struct {
 }
 
 // cardRun is the card of a held file that is being printed. Card counts from 0.
-// Sent counts the passes that were started; a request to print names it, so
-// pressing twice prints once. Step is the last one that was started. All of it
-// is guarded by heldMu.
+// Turn grows with every start and every pass; a request to print names it, so
+// pressing twice prints once, and an old page prints nothing. Step is the last pass
+// that was started. All of it is guarded by heldMu.
 type cardRun struct {
 	Card  int        `json:"card"`
 	Cards int        `json:"cards"`
 	Steps []cardStep `json:"steps"`
-	Sent  int        `json:"sent"`
+	Turn  int        `json:"turn"`
 	Step  int        `json:"step"`
 	State string     `json:"state"` // ready, printing, done or failed
 	Text  string     `json:"text,omitempty"`
@@ -89,6 +98,41 @@ type cardRun struct {
 	queue, uri string
 	profile    card.Profile
 }
+
+// cardTray is what is known of the bypass tray of one printer. It takes one card at
+// a time, whoever prints it. Left is a job that skrá gave up on and the printer may
+// still have: it would take the next card. Guarded by cardMu.
+type cardTray struct {
+	busy bool
+	left int
+}
+
+// takeTray returns the tray of a printer for one pass, or nil while another card is
+// on its way there.
+func (s *Server) takeTray(uri string) *cardTray {
+	s.cardMu.Lock()
+	defer s.cardMu.Unlock()
+	t := s.cardTrays[uri]
+	if t == nil {
+		t = &cardTray{}
+		s.cardTrays[uri] = t
+	}
+	if t.busy {
+		return nil
+	}
+	t.busy = true
+	return t
+}
+
+func (s *Server) freeTray(t *cardTray) {
+	s.cardMu.Lock()
+	t.busy = false
+	s.cardMu.Unlock()
+}
+
+// stayForCard lets go of the idle clock only after as long as a held file may wait:
+// the ink of a card dries for minutes, and nobody looks at the page meanwhile.
+func stayForCard(release func()) { time.AfterFunc(heldTTL, release) }
 
 // cardProfile returns the measurements for a queue whose printer can print cards
 // and be reached without CUPS.
@@ -197,13 +241,14 @@ func (s *Server) startCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hf.printing = true
-	id, first, last, sent := hf.id, 2*n+1, min(2*n+2, hf.pages), 0
+	id, first, last, turn := hf.id, 2*n+1, min(2*n+2, hf.pages), 1
 	if hf.run != nil {
-		sent = hf.run.Sent // it only grows, so that an old page cannot print
+		turn = hf.run.Turn + 1
 	}
 	d.heldMu.Unlock()
+	stayForCard(s.holdIdle())
 
-	run := cardRun{Card: n, Cards: cards, Sent: sent, Step: -1, State: "ready", queue: p.Name, uri: p.DeviceURI, profile: profile}
+	run := cardRun{Card: n, Cards: cards, Steps: []cardStep{}, Turn: turn, Step: -1, State: "ready", queue: p.Name, uri: p.DeviceURI, profile: profile}
 	for page := first; page <= last && err == nil; page++ {
 		var passes []card.Pass
 		passes, err = s.cardPasses(ctx, id, page)
@@ -211,6 +256,7 @@ func (s *Server) startCard(w http.ResponseWriter, r *http.Request) {
 			run.Steps = append(run.Steps, cardStep{Page: page, Back: pass.Back, Right: pass.Right})
 		}
 	}
+	debug.FreeOSMemory() // the pictures of a side are hundreds of megabytes
 	d.heldMu.Lock()
 	hf.printing, hf.used = false, s.now()
 	if err == nil {
@@ -258,7 +304,7 @@ func (s *Server) cardPasses(ctx context.Context, id string, page int) ([]card.Pa
 func (s *Server) printCard(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxField)
 	n, errStep := strconv.Atoi(r.PostFormValue("step"))
-	sent, errSent := strconv.Atoi(r.PostFormValue("sent"))
+	turn, errTurn := strconv.Atoi(r.PostFormValue("turn"))
 	d, hf, ok := s.heldCard(w, r)
 	if !ok {
 		return
@@ -271,24 +317,31 @@ func (s *Server) printCard(w http.ResponseWriter, r *http.Request) {
 		refuse = heldBusyText
 	case errStep != nil || n < 0 || n >= len(run.Steps):
 		refuse = cardStepText
-	case errSent != nil || sent != run.Sent:
+	case errTurn != nil || turn != run.Turn:
 		refuse = cardOldText
+	}
+	var tray *cardTray
+	if refuse == "" {
+		if tray = s.takeTray(hf.run.uri); tray == nil {
+			refuse = cardOtherText
+		}
 	}
 	if refuse != "" {
 		d.heldMu.Unlock()
 		reply(w, http.StatusConflict, refuse)
 		return
 	}
-	hf.printing = true
-	hf.run.Sent++
+	hf.printing, hf.printed = true, true
+	hf.run.Turn++
 	hf.run.Step, hf.run.State, hf.run.Text = n, "printing", ""
 	run := *hf.run
 	d.heldMu.Unlock()
 
 	ctx, person, release := context.WithoutCancel(r.Context()), s.person(r), s.holdIdle()
 	go func() {
-		defer release()
-		job, text := s.cardPass(ctx, d, hf, run)
+		defer stayForCard(release)
+		job, text := s.cardPass(ctx, d, hf, run, tray)
+		s.freeTray(tray)
 		var err error
 		state := "done"
 		if text != "" {
@@ -307,43 +360,47 @@ func (s *Server) printCard(w http.ResponseWriter, r *http.Request) {
 // cardPass prints the current step of run and waits until the printer is done with
 // it. It returns the number of the printer's job, and what went wrong as a
 // sentence for the person.
-func (s *Server) cardPass(ctx context.Context, d *desk, hf *heldFile, run cardRun) (job int, problem string) {
+func (s *Server) cardPass(ctx context.Context, d *desk, hf *heldFile, run cardRun, tray *cardTray) (job int, problem string) {
 	ctx, cancel := context.WithTimeout(ctx, cardTimeout)
 	defer cancel()
-	step := run.Steps[run.Step]
-	passes, err := s.cardPasses(ctx, hf.id, step.Page)
-	i := slices.IndexFunc(passes, func(p card.Pass) bool { return p.Right == step.Right })
-	if err != nil || i < 0 {
+	if text := s.clearTray(ctx, run.uri, tray); text != "" {
+		return 0, text
+	}
+	doc, err := s.cardDocument(ctx, hf.id, run)
+	if err != nil {
 		log.Printf("skra: drawing a card: %v", err)
 		return 0, cardDrawText
 	}
-	var doc bytes.Buffer
-	if err := passes[i].WritePWG(&doc, run.profile); err != nil {
-		log.Printf("skra: drawing a card: %v", err)
-		return 0, cardDrawText
-	}
-	name := fmt.Sprintf("%s, card %d, step %d", hf.name, run.Card+1, run.Step+1)
-	job, err = s.deps.Cards.Send(ctx, run.uri, "skra", name, "image/pwg-raster", run.profile.Attrs(), doc.Bytes())
+	name := fmt.Sprintf("card %d, step %d, %s", run.Card+1, run.Step+1, hf.name)
+	job, err = s.deps.Cards.Send(ctx, run.uri, "skra", name, "image/pwg-raster", run.profile.Attrs(), doc)
 	if err != nil {
 		log.Printf("skra: sending a card to the printer: %v", err)
+		if errors.Is(err, printer.ErrUnsure) {
+			return 0, cardUnsureText
+		}
 		return 0, "The printer did not take the card: " + err.Error()
 	}
+	s.setLeft(tray, job)
 	for lost := 0; lost < cardLost; {
 		select {
 		case <-time.After(s.cardEvery):
 		case <-ctx.Done():
-			return job, cardLostText
+			if text := s.clearTray(context.WithoutCancel(ctx), run.uri, tray); text != "" {
+				return job, text
+			}
+			return job, cardWaitText
 		}
-		j, err := s.deps.Cards.JobState(ctx, run.uri, "skra", job)
+		j, err := s.askCard(ctx, run.uri, job)
 		if err != nil {
 			lost++
 			continue
 		}
 		lost = 0
-		switch j.State {
-		case 9: // completed
-			return job, ""
-		case 7, 8: // canceled, aborted
+		if j.State >= jobCanceled {
+			s.setLeft(tray, 0)
+			if j.State == jobCompleted {
+				return job, ""
+			}
 			return job, cardStoppedText
 		}
 		d.heldMu.Lock()
@@ -353,14 +410,96 @@ func (s *Server) cardPass(ctx context.Context, d *desk, hf *heldFile, run cardRu
 	return job, cardLostText
 }
 
+// The states of an IPP job that matter here; those from jobCanceled on are final.
+const (
+	jobProcessing = 5
+	jobCanceled   = 7
+	jobCompleted  = 9
+)
+
+// cardDocument draws the current step of run as the file for the printer.
+func (s *Server) cardDocument(ctx context.Context, id string, run cardRun) ([]byte, error) {
+	defer debug.FreeOSMemory()
+	step := run.Steps[run.Step]
+	passes, err := s.cardPasses(ctx, id, step.Page)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(passes, func(p card.Pass) bool { return p.Right == step.Right })
+	if i < 0 {
+		return nil, fmt.Errorf("page %d lost a pass", step.Page)
+	}
+	var doc bytes.Buffer
+	if err := passes[i].WritePWG(&doc, run.profile); err != nil {
+		return nil, err
+	}
+	return doc.Bytes(), nil
+}
+
+// askCard asks the printer once about a job. One that the printer does not know any
+// more counts as canceled.
+func (s *Server) askCard(ctx context.Context, uri string, job int) (printer.Job, error) {
+	ctx, cancel := context.WithTimeout(ctx, cardAskTimeout)
+	defer cancel()
+	j, err := s.deps.Cards.JobState(ctx, uri, "skra", job)
+	var status *ipp.StatusError
+	if errors.As(err, &status) && (status.Status == ipp.StatusNotFound || status.Status == ipp.StatusGone) {
+		return printer.Job{State: jobCanceled}, nil
+	}
+	return j, err
+}
+
+func (s *Server) setLeft(tray *cardTray, job int) {
+	s.cardMu.Lock()
+	tray.left = job
+	s.cardMu.Unlock()
+}
+
+// clearTray takes back the job that a pass before this one left in the printer, so
+// that no card gets it twice. It returns a sentence for the person when the tray is
+// not clear, or when that job was printed in the meantime.
+func (s *Server) clearTray(ctx context.Context, uri string, tray *cardTray) string {
+	s.cardMu.Lock()
+	job := tray.left
+	s.cardMu.Unlock()
+	if job == 0 {
+		return ""
+	}
+	j, err := s.askCard(ctx, uri, job)
+	if err == nil && j.State < jobCanceled {
+		cctx, cancel := context.WithTimeout(ctx, cardAskTimeout)
+		if err := s.deps.Cards.Cancel(cctx, uri, "skra", job); err != nil {
+			log.Printf("skra: canceling a pass of a card: %v", err)
+		}
+		cancel()
+		// The printer takes a moment to let go of it.
+		for range 5 {
+			if j, err = s.askCard(ctx, uri, job); err != nil || j.State >= jobCanceled {
+				break
+			}
+			time.Sleep(s.cardEvery)
+		}
+	}
+	switch {
+	case err != nil:
+		return cardLostText
+	case j.State < jobCanceled:
+		return cardOldJobText
+	}
+	s.setLeft(tray, 0)
+	if j.State == jobCompleted {
+		return cardCameText
+	}
+	return ""
+}
+
 // cardNeeds says what the printer waits for in the middle of a pass, and "" when
 // it prints.
 func cardNeeds(j printer.Job) string {
-	const processing = 5
 	for _, reason := range j.Reasons {
 		word, stops := reasonSuffix.ReplaceAllString(reason, ""), strings.HasSuffix(reason, "-error")
 		// Another tray may be empty while the card prints.
-		if (word == "media-needed" || word == "media-empty") && (stops || j.State != processing) {
+		if (word == "media-needed" || word == "media-empty") && (stops || j.State != jobProcessing) {
 			return cardLeverText
 		}
 		if stops {
