@@ -618,3 +618,62 @@ func TestEditsRefuseNonsense(t *testing.T) {
 		t.Errorf("after the refused box the page holds %d boxes, want 200", n)
 	}
 }
+
+// TestAnAreaNamesItsPicture: two pages that lie the same way have the same
+// view, so a crop or a box without the file may land on the wrong one and is
+// refused. Bringing the whole page back needs no picture.
+func TestAnAreaNamesItsPicture(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 1)
+	file := sess.PageList()[0].File
+	area := url.Values{"view": {viewOf(sess, 1)}, "x": {"0.2"}, "y": {"0.2"}, "w": {"0.2"}, "h": {"0.2"}}
+	form := maps.Clone(area)
+	form.Set("file", file)
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black", form); rec.Code != http.StatusOK {
+		t.Fatalf("black: %d %s", rec.Code, rec.Body.String())
+	}
+	before := sess.PageList()[0]
+	for name, c := range map[string]struct {
+		what string
+		form url.Values
+	}{
+		"a box":           {"black", area},
+		"a box taken off": {"black", url.Values{"remove": {getEdits(t, rig.h, sess.ID, 1).Keys[0]}}},
+		"a crop":          {"crop", area},
+	} {
+		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/"+c.what, c.form)
+		if rec.Code != http.StatusConflict || rec.Body.String() != changedPageText || rec.Header().Get("X-Skra-Class") != "need" {
+			t.Errorf("%s without its file: %d %q class %q", name, rec.Code, rec.Body.String(), rec.Header().Get("X-Skra-Class"))
+		}
+	}
+	if got := sess.PageList()[0]; !reflect.DeepEqual(got, before) {
+		t.Errorf("the refused edits changed the page: %+v", got)
+	}
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/crop", url.Values{"whole": {"true"}}); rec.Code != http.StatusOK {
+		t.Errorf("the whole page without a file: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPageImageIsOfTheFileAskedFor: after a drop another page has the number,
+// and its picture is not served under the address of the one that is gone.
+func TestPageImageIsOfTheFileAskedFor(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 2)
+	first, second := sess.PageList()[0].File, sess.PageList()[1].File
+	if err := sess.Drop(1); err != nil {
+		t.Fatal(err)
+	}
+	for _, more := range []string{"", "&raw=1", "&raw=1&straighten=1", "&k=old"} {
+		at := "/scan/" + sess.ID + "/page/1?f="
+		rec := get(rig.h, at+url.QueryEscape(first)+more)
+		if rec.Code != http.StatusNotFound || rec.Body.String() != noPageText || rec.Header().Get("X-Skra-Class") != "need" {
+			t.Errorf("the dropped page%s: %d, %d bytes, class %q", more, rec.Code, rec.Body.Len(), rec.Header().Get("X-Skra-Class"))
+		}
+		if rec := get(rig.h, at+url.QueryEscape(second)+more); rec.Code != http.StatusOK {
+			t.Errorf("the page that is there%s: %d %s", more, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := get(rig.h, "/scan/"+sess.ID+"/page/1"); rec.Code != http.StatusOK {
+		t.Errorf("a page by its number alone: %d %s", rec.Code, rec.Body.String())
+	}
+}

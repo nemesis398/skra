@@ -382,6 +382,8 @@ func writeImage(w io.Writer, sess *Session, p Page, format string) error {
 		}
 		return nil
 	}
+	renderMu.Lock()
+	defer renderMu.Unlock()
 	err = encodePage(w, rc, ep, format)
 	// A decoded page at 600 dpi is about 50 MB, which the process would
 	// otherwise keep from the system long after the save. Collecting here,

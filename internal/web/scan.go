@@ -1105,7 +1105,8 @@ func pageNumber(w http.ResponseWriter, r *http.Request, sess *scan.Session) (int
 // pageImage answers the JPEG of a page, for its thumbnail, as OpenPage gives
 // it with the page's edits. With raw=1 it gives the scanner's own picture;
 // with raw=1&straighten=1, the straightened, uncropped picture with its
-// boxes, as the crop tool draws on it. A cross-site read is refused by the
+// boxes, as the crop tool draws on it. When f names another file than that of
+// page n, there is no such page. A cross-site read is refused by the
 // guard, as this is no page another site may open.
 func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.desk(r).findScan(w, r.PathValue("id"))
@@ -1116,42 +1117,36 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var rc io.ReadCloser
-	raw := r.URL.Query().Get("raw") == "1"
-	if raw && r.URL.Query().Get("straighten") != "1" {
-		path, err := sess.PagePath(n)
-		if err == nil {
-			var f *os.File
-			if f, err = os.Open(path); err == nil {
-				rc = f
-			}
-		}
-		if err != nil { // dropped or discarded since
-			scanReply(w, http.StatusNotFound, noPageText, "need")
-			return
-		}
-	} else {
-		var err error
-		pages := sess.PageList()
-		if n > len(pages) { // dropped since
-			scanReply(w, http.StatusNotFound, noPageText, "need")
-			return
-		}
-		p := pages[n-1]
-		if raw {
+	query := r.URL.Query()
+	pages := sess.PageList()
+	if n > len(pages) { // dropped since
+		scanReply(w, http.StatusNotFound, noPageText, "need")
+		return
+	}
+	p := pages[n-1]
+	// The address names the picture it was made for. After a drop another page
+	// has the number, and its picture must not stand in for the one asked for.
+	if file := query.Get("f"); file != "" && file != p.File {
+		scanReply(w, http.StatusNotFound, noPageText, "need")
+		return
+	}
+	if query.Get("raw") == "1" {
+		if query.Get("straighten") == "1" {
 			// Straightened and uncropped, with the boxes still painted in.
 			p.Crop = nil
+		} else {
+			p = rawPage(p)
 		}
-		rc, _, err = sess.OpenPage(p)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				scanReply(w, http.StatusNotFound, noPageText, "need")
-				return
-			}
-			log.Printf("skra: showing scan %s, page %d: %v", sess.ID, n, err)
-			scanReply(w, http.StatusInternalServerError, "Could not show the page. Try again.", "bad")
+	}
+	rc, _, err := sess.OpenPage(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) { // dropped or discarded since
+			scanReply(w, http.StatusNotFound, noPageText, "need")
 			return
 		}
+		log.Printf("skra: showing scan %s, page %d: %v", sess.ID, n, err)
+		scanReply(w, http.StatusInternalServerError, "Could not show the page. Try again.", "bad")
+		return
 	}
 	defer rc.Close()
 	h := w.Header()
