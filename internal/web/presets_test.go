@@ -507,10 +507,10 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 		// The folder gives the source, the resolution, the destination and the
 		// type; the folder half of the row is not stored for Paperless, and
 		// the title only with keep_title.
-		if want := []string{"color", "correspondent", "scanner", "size"}; strings.Join(keysOf(got), " ") != strings.Join(want, " ") {
+		if want := []string{"blank", "color", "correspondent", "scanner", "size"}; strings.Join(keysOf(got), " ") != strings.Join(want, " ") {
 			t.Errorf("stored keys = %v, want %v\n%s", keysOf(got), want, readFile(t, path))
 		}
-		if string(got["color"]) != `"gray"` || string(got["correspondent"]) != `"Neu GmbH"` || string(got["scanner"]) != `"`+fakeScannerName+`"` || string(got["size"]) != `"A4"` {
+		if string(got["blank"]) != `"leave-out"` || string(got["color"]) != `"gray"` || string(got["correspondent"]) != `"Neu GmbH"` || string(got["scanner"]) != `"`+fakeScannerName+`"` || string(got["size"]) != `"A4"` {
 			t.Errorf("stored values = %v", got)
 		}
 		ev := lastEvent(t, rig.s)
@@ -540,11 +540,11 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 		got := ownValues(t, path, "Büro 📎")
 		// Nothing above gives anything at the top, so every field is stored,
 		// the form's defaults too; the type and correspondent are not.
-		want := []string{"color", "destination", "folder", "format", "resolution", "scanner", "size", "source"}
+		want := []string{"blank", "color", "destination", "folder", "format", "resolution", "scanner", "size", "source"}
 		if strings.Join(keysOf(got), " ") != strings.Join(want, " ") {
 			t.Errorf("stored keys = %v, want %v", keysOf(got), want)
 		}
-		if string(got["source"]) != `"feeder-duplex"` || string(got["resolution"]) != `300` || string(got["folder"]) != `"Haushalt"` || string(got["format"]) != `"png"` {
+		if string(got["blank"]) != `"leave-out"` || string(got["source"]) != `"feeder-duplex"` || string(got["resolution"]) != `300` || string(got["folder"]) != `"Haushalt"` || string(got["format"]) != `"png"` {
 			t.Errorf("stored values = %v", got)
 		}
 		if ev := lastEvent(t, rig.s); ev.Target != "scan ▸ Büro 📎" {

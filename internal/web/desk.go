@@ -65,6 +65,9 @@ type desk struct {
 	// unresumed is set when the scans could not be listed as the server
 	// started. keptScans resumes their sends once it can list them.
 	unresumed atomic.Bool
+	// codesMissing is set once a code reader was found missing, so the blank
+	// look of later pages is not held up by it.
+	codesMissing atomic.Bool
 
 	// newsMu guards news, a channel for each open event stream that draws
 	// the scans of this desk.

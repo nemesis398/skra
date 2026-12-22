@@ -268,13 +268,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	var once sync.Once
 	release := func() { once.Do(unclaim) }
 	defer release()
-	n := len(sess.OutPages())
-	if n == 0 {
-		scanReply(w, http.StatusBadRequest, noPagesText, "need")
-		return
-	}
 	title := sendTitle(r.PostFormValue("title"), s.now())
-	detail := sendDetail(title, n, sess.ID)
 	docType, ok1 := formID(r.PostFormValue("document_type"))
 	corr, ok2 := formID(r.PostFormValue("correspondent"))
 	if !ok1 || !ok2 {
@@ -284,6 +278,12 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	if !d.waitLook(r.Context(), sess) {
 		return
 	}
+	n := len(sess.OutPages())
+	if n == 0 {
+		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
+		return
+	}
+	detail := sendDetail(title, n, sess.ID)
 	if r.PostFormValue("sure") != "yes" {
 		if qs := s.sendQuestions(d, sess); len(qs) > 0 {
 			w.Header().Set("X-Skra-Question", "1")

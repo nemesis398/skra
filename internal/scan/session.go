@@ -90,6 +90,8 @@ type Page struct {
 	Crop             *Rect   `json:",omitempty"` // what is kept of the straightened picture
 	Boxes            []Quad  `json:",omitempty"` // black areas, in fractions of the picture as scanned
 	Skip             bool    `json:",omitempty"` // left out of what is saved, sent or copied
+	Blank            bool    `json:",omitempty"` // looked at and found blank, which may have left it out
+	BlankLook        bool    `json:",omitempty"` // still to be looked at for being blank
 
 	ASN        int  `json:",omitempty"` // archive serial number of a code on the page
 	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
@@ -482,9 +484,14 @@ func (s *Session) Update(n int, file string, fn func(*Page) error) error {
 	if p.EditKey() != old.EditKey() {
 		p.ASN, p.CodeBroken, p.Separator, p.CodesRead = 0, false, false, false
 	}
+	undo := func() {}
+	if p.Skip != old.Skip {
+		undo = s.changing()
+	}
 	s.Pages[i] = p
 	if err := s.save(); err != nil {
 		s.Pages[i] = old
+		undo()
 		return err
 	}
 	return nil
@@ -702,10 +709,10 @@ func (s *Session) Partial(docs, pages int) error {
 	return nil
 }
 
-// changing marks a partial send as changed, for a page that is added or
-// dropped, and returns what takes the mark back. A turn does not change it,
-// and neither does a page of a scan whose send is in another state. The caller
-// holds s.mu.
+// changing marks a partial send as changed, for a page that is added, dropped
+// or left out or taken back, and returns what takes the mark back. A turn does
+// not change it, and neither does a page of a scan whose send is in another
+// state. The caller holds s.mu.
 func (s *Session) changing() (undo func()) {
 	if s.send == nil || s.send.State != Partial || s.send.Changed {
 		return func() {}
@@ -740,6 +747,17 @@ func (s *Session) CancelSend() error {
 // cap leaves no file behind. The session is not locked while r is read, so a
 // slow scanner does not hold up Rotate or Drop.
 func (s *Session) AddPage(r io.Reader) (Page, error) {
+	return s.addPage(r, false)
+}
+
+// AddPageForScan is AddPage and marks the page to be looked at for being blank
+// when leaveOut is set, as a scan whose form leaves blank pages out asks. A
+// page kept by the form is never looked at.
+func (s *Session) AddPageForScan(r io.Reader, leaveOut bool) (Page, error) {
+	return s.addPage(r, leaveOut)
+}
+
+func (s *Session) addPage(r io.Reader, blankLook bool) (Page, error) {
 	s.mu.Lock()
 	if s.gone {
 		s.mu.Unlock()
@@ -765,6 +783,9 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 	name := fmt.Sprintf("%03d.jpg", num)
 	path := filepath.Join(s.dir, name)
 	page, err := s.writePage(r, path, name)
+	if err == nil {
+		page.BlankLook = blankLook
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

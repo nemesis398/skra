@@ -99,7 +99,7 @@ function showScanButtons() {
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
-  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"]')) b.disabled = scanHeld;
+  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"]')) b.disabled = scanHeld;
   tieScanForm();
   showSaveRow();
   drawViewer();
@@ -268,7 +268,7 @@ function showSaveRow() {
   row.hidden = !job;
   for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || (presetBusy && b.dataset.scan !== "discard");
   showSaveLabel();
-  const key = job ? `${job.dataset.session} ${job.dataset.pages}` : "";
+  const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out}` : "";
   if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
   if (key && key !== scanPathFor) {
     scanPathFor = key;
@@ -323,7 +323,7 @@ function showNewMark() {
 function showSaveLabel() {
   const b = scanButton("save");
   if (!b) return;
-  const n = Number(shownJob()?.dataset.pages ?? 0);
+  const n = Number(shownJob()?.dataset.out ?? 0);
   b.lastChild.textContent = scanDest === "paperless" ? `send ${n} ${n === 1 ? "page" : "pages"}` : "save";
 }
 
@@ -542,5 +542,6 @@ function editPage(b) {
   const fields = new URLSearchParams({ file });
   if (b.dataset.scan === "rotate") fields.set("by", b.dataset.by);
   else if (b.dataset.scan === "mirror") fields.set("axis", b.dataset.axis);
+  else if (b.dataset.scan === "skip") fields.set("skip", b.dataset.skip);
   send(url, fields, b);
 }

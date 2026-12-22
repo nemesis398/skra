@@ -59,11 +59,14 @@ type pageLook struct {
 // pageLooks is the list of work every page gets, one page of a scan at a
 // time. Later steps hang their own work here.
 var pageLooks = []pageLook{
+	{needsBlankLook, lookBlank},
 	{needsCodes, lookCodes},
 	{needsASNLookup, lookASN},
 }
 
-func needsCodes(_ *desk, _ string, p scan.Page) bool { return !p.CodesRead }
+func needsCodes(d *desk, _ string, p scan.Page) bool {
+	return d.s != nil && d.s.deps.Helpers != nil && !d.codesMissing.Load() && !p.CodesRead
+}
 
 func needsASNLookup(d *desk, id string, p scan.Page) bool {
 	return p.CodesRead && p.ASN > 0 && d.paperless != nil && !d.asnAsked(id, p.ASN)
@@ -82,7 +85,7 @@ func (d *desk) pageNeedsLook(id string, p scan.Page) bool {
 // lookAt starts the background reader of sess unless one runs already, and
 // returns at once. It holds the desk it was started with, never a global.
 func (d *desk) lookAt(sess *scan.Session) {
-	if d.s == nil || d.s.deps.Helpers == nil {
+	if d.s == nil {
 		return
 	}
 	d.scanMu.Lock()
@@ -128,7 +131,13 @@ func (d *desk) lookLoop(sess *scan.Session) {
 		}
 		if err := d.lookPage(ctx, sess, pages[idx]); err != nil {
 			var missing *helper.Missing
-			if errors.As(err, &missing) || errors.Is(err, scan.ErrGone) || errors.Is(err, scan.ErrSending) || ctx.Err() != nil {
+			if errors.As(err, &missing) {
+				// Without its reader the codes of this desk cannot be read.
+				// The blank look needs no program, so later pages still get it.
+				d.codesMissing.Store(true)
+				continue
+			}
+			if errors.Is(err, scan.ErrGone) || errors.Is(err, scan.ErrSending) || ctx.Err() != nil {
 				d.stopLook(sess)
 				return
 			}
@@ -194,7 +203,7 @@ func (d *desk) stopLook(sess *scan.Session) {
 // a send knows what it must ask. It starts the work when a scan kept from
 // before has not been looked at yet. It reports false when ctx ends first.
 func (d *desk) waitLook(ctx context.Context, sess *scan.Session) bool {
-	if d.s == nil || d.s.deps.Helpers == nil {
+	if d.s == nil {
 		return true
 	}
 	d.forgetFailedASNs(sess.ID)

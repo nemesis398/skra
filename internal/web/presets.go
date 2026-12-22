@@ -601,6 +601,26 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 			out["source"] = jsonText("feeder")
 		}
 	}
+	if all || f.Has("blank") {
+		v := f.Get("blank")
+		if v == "" && all {
+			if f.Get("duplex") == "true" {
+				v = "leave-out"
+			} else {
+				v = "keep"
+			}
+		}
+		switch v {
+		case "":
+			if !all {
+				out["blank"] = json.RawMessage("null")
+			}
+		case "leave-out", "keep":
+			out["blank"] = jsonText(v)
+		default:
+			return bad("Pick leave out or keep for blank pages.")
+		}
+	}
 	if all || f.Has("color") {
 		word, ok := colorKey[f.Get("color")]
 		if !ok {

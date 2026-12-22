@@ -12,7 +12,7 @@
 // that needs another scanner switches to it and waits for its form first, and
 // fills only when the form is there; a newer pick drops an older one.
 const presetSep = "\x1f";
-const presetKeys = ["scanner", "source", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
+const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
 let presetValue = ""; // the pick whose values are in the form; "" for none
 let presetPath = [];
 let presetStamp = "";
@@ -35,6 +35,7 @@ const paperlessLists = () => Boolean($("paperless-type")) && Boolean($("paperles
 const presetRead = {
   scanner: () => $("scan-scanner")?.value ?? null,
   source: () => groupOn("#scan-form", "source"),
+  blank: () => groupOn("#scan-form", "blank"),
   color: () => groupOn("#scan-form", "color"),
   resolution: () => groupOn("#scan-form", "resolution"),
   size: () => groupOn("#scan-form", "size"),
@@ -53,6 +54,7 @@ const presetRead = {
 // default, or the last choice made by hand for the destination and the folder.
 const presetDefault = {
   source: () => groupWas("#scan-form", "source"),
+  blank: () => (groupOn("#scan-form", "source") === "Duplex" ? "leave-out" : "keep"),
   color: () => groupWas("#scan-form", "color"),
   resolution: () => groupWas("#scan-form", "resolution"),
   size: () => groupWas("#scan-form", "size"),
@@ -82,6 +84,7 @@ const typeOption = (name) => [...($("paperless-type")?.options ?? [])].find((o) 
 // How each field is written into the page; false when the page cannot take it.
 const presetWrite = {
   source: (v) => setGroup("#scan-form", "source", v),
+  blank: (v) => setGroup("#scan-form", "blank", v),
   color: (v) => setGroup("#scan-form", "color", v),
   resolution: (v) => setGroup("#scan-form", "resolution", v),
   size: (v) => setGroup("#scan-form", "size", v),
@@ -671,6 +674,9 @@ document.addEventListener("click", (e) => {
       x.classList.toggle("on", x === pick);
       x.setAttribute("aria-pressed", String(x === pick));
     }
+    if (pick.parentElement.dataset.group === "source") {
+      setGroup("#scan-form", "blank", pick.dataset.pick === "Duplex" ? "leave-out" : "keep");
+    }
     if (pick.closest("#scan-dest")) pickDest(pick.dataset.pick);
     else if (pick.closest("#scan-save")) showScanPath();
     refreshSources();
@@ -691,7 +697,7 @@ document.addEventListener("click", (e) => {
     dropPreset(); // the form comes back with its defaults
     loadScanners();
   } else if (act === "view") openViewer(Number(b.dataset.n));
-  else if (act === "rotate" || act === "drop" || act === "mirror") editPage(b);
+  else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip") editPage(b);
   else if (act === "save") saveScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
