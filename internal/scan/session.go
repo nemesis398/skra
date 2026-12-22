@@ -1270,6 +1270,12 @@ func (s *Session) Split(n int, file string, folded bool) error {
 // one isTemp knows, so a crash leaves none behind: load removes it. The caller
 // closes and removes it.
 func (s *Session) TempFile() (*os.File, error) {
+	// A file made while Discard empties the directory would keep it there.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gone {
+		return nil, ErrGone
+	}
 	f, err := os.CreateTemp(s.dir, manifestName+".upload-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("scan: %w", err)

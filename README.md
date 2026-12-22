@@ -40,7 +40,7 @@ printer and a fake scanner, which is where the pictures here come from. See
 | | |
 | --- | --- |
 | ![The printers tab with a queue's settings open](docs/printers.webp) | ![The scan tab: two letters from the fake scanner, parted by a separator sheet and ready to save as two searchable PDFs](docs/scan.webp) |
-| The printers tab, with the settings of a queue open. | The scan tab: six pages, filled from a preset and ready to send to Paperless. |
+| The printers tab, with the settings of a queue open. | The scan tab: two letters parted by a separator sheet, ready to save as two searchable PDFs. |
 
 ![The settings tab: a scan preset open, with what it sets itself and what it takes over from its folder](docs/settings.webp)
 

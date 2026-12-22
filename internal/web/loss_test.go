@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -65,7 +66,7 @@ func TestSaveAsksForAPageFoundBlankMeanwhile(t *testing.T) {
 	form.Set("sure", "yes")
 	wantQuestion(t, save(), want)
 	form.Set("sure_key", key)
-	if rec := save(); rec.Code != http.StatusOK || rec.Body.String() != `Saved "2026-11-14 X.pdf" in ~/Nextcloud/Documents/Scans.` {
+	if rec := save(); rec.Code != http.StatusOK || rec.Body.String() != `Saved "2026-11-14 X.pdf" in ~/Nextcloud/Documents/Scans. 1 blank page was left out.` {
 		t.Fatalf("confirmed save: %d %q", rec.Code, rec.Body.String())
 	}
 	if e := lastEvent(t, rig.s); e.Action != "scan.save" || !strings.Contains(e.Detail, "1 page ") {
@@ -105,6 +106,59 @@ func TestSaveAsksForAPageFoundBlankMeanwhile(t *testing.T) {
 			t.Errorf("save: %d %q", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+// A yes is for the pages that were asked about: another page that has the
+// number of one of them by then is asked about in turn.
+func TestAYesIsForThePagesAsked(t *testing.T) {
+	rig, _ := newSaveRig(t, nil)
+	sess := rig.session(t, 0)
+	addWanted(t, sess, inkedPageJPEG(t), blankPageJPEG(t))
+	form := url.Values{"title": {"X"}, "format": {"pdf"}}
+	save := func() *httptest.ResponseRecorder {
+		return postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", form)
+	}
+	const want = blankAsked + " Save it anyway?"
+	form.Set("sure_key", wantQuestion(t, save(), want))
+	form.Set("sure", "yes")
+	if err := sess.Drop(2); err != nil {
+		t.Fatal(err)
+	}
+	addWanted(t, sess, blankPageJPEG(t))
+	form.Set("sure_key", wantQuestion(t, save(), want))
+	if rec := save(); rec.Code != http.StatusOK {
+		t.Errorf("the second yes: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A request that ends while it waits for the looks, as when the page is loaded
+// again, leaves its question to the next one.
+func TestAnAbandonedSaveLeavesItsQuestion(t *testing.T) {
+	rig, _ := newSaveRig(t, nil)
+	looking, goOn := make(chan struct{}, 8), make(chan struct{})
+	rig.s.deps.Helpers = &fakeCodes{next: func(call int, _ string) ([]helper.Code, error) {
+		looking <- struct{}{}
+		<-goOn
+		if call == 2 {
+			return []helper.Code{{Text: separatorCode}}, nil
+		}
+		return nil, nil
+	}}
+	sess := rig.session(t, 3)
+	form := url.Values{"title": {"X"}, "format": {"pdf"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { <-looking; cancel() }()
+	req := httptest.NewRequest("POST", "/scan/"+sess.ID+"/save", strings.NewReader(form.Encode())).WithContext(ctx)
+	req.Host = "127.0.0.1:7631"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Skra-Token", rig.s.token)
+	rig.h.ServeHTTP(httptest.NewRecorder(), req)
+	close(goOn)
+	if !own(rig.s).waitLook(t.Context(), sess) {
+		t.Fatal("looking did not end")
+	}
+	wantQuestion(t, postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", form),
+		"Page 2 was read as a separator sheet and would be left out. Save it anyway?")
 }
 
 func TestSendAsksForAPageFoundBlankMeanwhile(t *testing.T) {
@@ -282,5 +336,22 @@ func TestSureConfirmsOnlyWhatWasShown(t *testing.T) {
 	form.Set("sure_key", next)
 	if rec := rig.send(sess.ID, form); rec.Code != http.StatusOK {
 		t.Fatalf("confirmed send: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A send says nothing of a separator sheet the strip marks, and so a save after
+// a send that was called off has nothing to ask either.
+func TestACanceledSendLeavesNoQuestion(t *testing.T) {
+	f := newFake(t)
+	rig := newSendRig(t, f, "", "")
+	sess := addPages(t, rig.scans, scannerURL, 3)
+	setTestPage(t, sess, 1, func(p *scan.Page) {
+		p.Boxes = []scan.Quad{{{X: 0.1, Y: 0.1}, {X: 0.4, Y: 0.1}, {X: 0.4, Y: 0.2}, {X: 0.1, Y: 0.2}}}
+	})
+	setTestPage(t, sess, 2, func(p *scan.Page) { p.Separator = true })
+	wantQuestion(t, rig.send(sess.ID, url.Values{"title": {"Brief"}}),
+		"Page 1 has blacked out areas. What is under them will be missing in Paperless. Send it anyway?")
+	if qs := own(rig.s).lostQuestions(sess, false); len(qs) != 0 {
+		t.Errorf("a save after it asks %q", qs)
 	}
 }

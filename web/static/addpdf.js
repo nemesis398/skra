@@ -105,7 +105,7 @@ function pdfState(id) {
     running: job.dataset.running === "true",
     busy: job.dataset.busy === "true",
     complete: job.dataset.complete === "true",
-    pages: job.dataset.pages,
+    began: job.dataset.began,
     msg: msg?.textContent ?? "",
     cls: msg?.classList.contains("bad") ? "bad" : "need",
   };
@@ -113,12 +113,11 @@ function pdfState(id) {
 
 // pdfJobEnd waits until the job that draws the PDF just sent to scan id has
 // ended, and returns nothing when its pages are in, else why not. The last
-// fragment may still be from before the job, so an idle scan counts only once
-// it was seen running, or its pages or sentence differ from those before. A
-// busy scan is still the one the upload holds.
+// fragment may still be from before the job, so an idle scan counts only when
+// its last job began at another time than the one before. A busy scan is still
+// the one the upload holds.
 function pdfJobEnd(id, before) {
   return new Promise((resolve) => {
-    let ran = false;
     const watch = new MutationObserver(() => look());
     const end = (failed) => {
       watch.disconnect();
@@ -126,8 +125,7 @@ function pdfJobEnd(id, before) {
     };
     const look = () => {
       const job = pdfState(id);
-      if (job?.running) ran = true;
-      if (job && !job.running && !job.busy && (ran || job.pages !== before?.pages || job.msg !== before?.msg)) {
+      if (job && !job.running && !job.busy && job.began !== before?.began) {
         end(job.complete ? undefined : { why: job.msg || "skrá did not finish adding it.", cls: job.cls });
       } else if (scanSession !== id) {
         end({ why: pdfClosedText, cls: "need" });

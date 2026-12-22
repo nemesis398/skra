@@ -285,7 +285,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, badIDText, "need")
 		return
 	}
-	before := sess.OutPages()
+	d.expectPages(sess)
 	if !d.waitLook(r.Context(), sess) {
 		return
 	}
@@ -295,7 +295,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := sendDetail(title, n, sess.ID)
-	if asks(w, r, append(d.lostQuestions(sess, before, true), s.sendQuestions(d, sess)...), "Send it anyway?") {
+	if d.asks(w, r, sess, append(d.lostQuestions(sess, true), s.sendQuestions(d, sess)...), "Send it anyway?") {
 		return
 	}
 	if name := cutRunes(strings.TrimSpace(r.PostFormValue("correspondent_new")), paperlessMaxRunes); name != "" && corr == 0 {

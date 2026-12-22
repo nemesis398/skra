@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,4 +80,22 @@ func TestOwnTemp(t *testing.T) {
 	if _, err := os.Stat(kept); err != nil {
 		t.Errorf("a file behind the link: %v", err)
 	}
+}
+
+// Two processes on one state directory would remove each other's files.
+func TestLockState(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	unlock, err := lockState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockState(state); err == nil || !strings.Contains(err.Error(), "another skrá uses the state directory "+state) {
+		t.Errorf("a second one: %v", err)
+	}
+	unlock()
+	again, err := lockState(state)
+	if err != nil {
+		t.Fatalf("after the first ended: %v", err)
+	}
+	again()
 }

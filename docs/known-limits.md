@@ -27,6 +27,7 @@
   without a PPD takes none. You can change them only while the queue is not
   printing, because CUPS starts the job that is printing again when the PPD
   changes, and remove one only when the queue has no unfinished jobs at all.
+  A job that waits for a class of queues is not seen there.
   CUPS 3 will have no PPDs, so this will not work there in its present form.
 - **Declarative systems.** On NixOS or another system that declares queues in
   its configuration, those queues come back after a rebuild. List them in

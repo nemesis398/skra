@@ -268,7 +268,8 @@ func (s *Server) checkJobs(ctx context.Context, p cups.Printer, short string, si
 		return conflict(fmt.Sprintf("%s has %d jobs that are not done, and they may need this paper size. Let them print or cancel them, then remove the size.", short, n))
 	}
 	// CUPS lists a job for a class under the class, so only the state of the
-	// queue tells that it prints one.
+	// queue tells that it prints one. One that still waits for a class is not
+	// counted above (docs/known-limits.md).
 	if p.State == 4 || slices.ContainsFunc(jobs, func(j cups.Job) bool { return j.Printer == p.Name && j.State == 5 }) {
 		return conflict(short + " is printing, and CUPS would start that job again from its first page. Wait until it is done, then change the paper sizes.")
 	}
