@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/draw"
 	"io"
 	"testing"
 )
@@ -325,5 +326,37 @@ func TestWritePWG(t *testing.T) {
 				t.Errorf("right end %v: no color at %v", p.Right, at)
 			}
 		}
+	}
+}
+
+// TestPageLargerThanItsPicture: the white lines that a page has beyond its picture
+// do not become a white border, whatever side they are on.
+func TestPageLargerThanItsPicture(t *testing.T) {
+	const w, h = 4961, 2339
+	green, cream := color.RGBA{2, 68, 62, 255}, color.RGBA{244, 240, 231, 255}
+	for _, white := range [][4]int{{0, 0, 0, 4}, {0, 0, 0, 5}, {0, 0, 1, 6}, {0, 0, 24, 24}, {5, 5, 0, 0}, {0, 0, 0, 0}} {
+		page := image.NewRGBA(image.Rect(0, 0, w+white[0]+white[2], h+white[1]+white[3]))
+		draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+		at := image.Rect(white[0], white[1], white[0]+w, white[1]+h)
+		draw.Draw(page, at, image.NewUniform(cream), image.Point{}, draw.Src)
+		at.Max.X = at.Min.X + 1500
+		draw.Draw(page, at, image.NewUniform(green), image.Point{}, draw.Src)
+		// A line that only a part of the picture reaches into.
+		draw.Draw(page, image.Rect(4000, at.Max.Y, 4300, at.Max.Y+1), image.NewUniform(green), image.Point{}, draw.Src)
+		c := canvasOf(page)
+		for i := 0; i < len(c.pix); i += 3 {
+			if c.pix[i] == 255 {
+				t.Errorf("with %v white lines, pixel %d, %d of the canvas is white", white, i/3%c.w, i/3/c.w)
+				break
+			}
+		}
+	}
+
+	// Print near the edge of a white card is no edge of a picture.
+	page := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(page, image.Rect(2000, h-60, 2300, h-30), image.Black, image.Point{}, draw.Src)
+	if got := inked(page); got != page.Bounds() {
+		t.Errorf("a white card with print at 1.3 mm from its edge is cut to %v", got)
 	}
 }

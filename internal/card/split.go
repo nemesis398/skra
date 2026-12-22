@@ -4,6 +4,7 @@ package card
 
 import (
 	"image"
+	"image/color"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -25,12 +26,12 @@ func newPic(w, h int, c [3]uint8) *pic {
 
 var white = [3]uint8{255, 255, 255}
 
-// canvasOf lays a page drawn at 600 dpi onto the canvas, middle on middle. The
-// color at its edges goes on to the edges of the canvas. The outermost pixels of
-// a drawn page are often half white, so they are left out.
+// canvasOf lays a page drawn at 600 dpi onto the canvas, the middle of its picture
+// on the middle. The color at its edges goes on to the edges of the canvas. The
+// outermost pixels of a drawn page are often half white, so they are left out.
 func canvasOf(img image.Image) *pic {
 	const rim = 4
-	b := img.Bounds()
+	b := inked(img)
 	out := newPic(canvasW, canvasH, white)
 	parallel(canvasH, func(y int) {
 		sy := b.Min.Y + min(b.Dy()-1-rim, max(rim, y+(b.Dy()-canvasH)/2))
@@ -42,6 +43,44 @@ func canvasOf(img image.Image) *pic {
 		}
 	})
 	return out
+}
+
+// inked returns the part of a page that its picture covers. A page is often a hair
+// larger than what is on it, and the white lines that leaves at the edge would print
+// as a white border. White of up to 2 mm is taken for that when the picture begins
+// behind it with a whole edge; print that only comes close to the edge of a white
+// card does not.
+func inked(img image.Image) image.Rectangle {
+	b := img.Bounds()
+	// skip counts the white lines of one side, and up to mixed lines behind them
+	// that are only partly the picture's. at gives pixel i of line n.
+	const mixed = 3
+	skip := func(size int, at func(n, i int) color.Color) int {
+		partly := 0
+		for n := range px(bleed) {
+			full := 0
+			for i := range size {
+				if r, g, bl, _ := at(n, i).RGBA(); min(r, g, bl)>>8 < 253 {
+					full++
+				}
+			}
+			if full >= size/5 {
+				return n
+			}
+			if full > 0 {
+				partly++
+			}
+			if partly > mixed {
+				return 0
+			}
+		}
+		return 0
+	}
+	return image.Rect(
+		b.Min.X+skip(b.Dy(), func(n, i int) color.Color { return img.At(b.Min.X+n, b.Min.Y+i) }),
+		b.Min.Y+skip(b.Dx(), func(n, i int) color.Color { return img.At(b.Min.X+i, b.Min.Y+n) }),
+		b.Max.X-skip(b.Dy(), func(n, i int) color.Color { return img.At(b.Max.X-1-n, b.Min.Y+i) }),
+		b.Max.Y-skip(b.Dx(), func(n, i int) color.Color { return img.At(b.Min.X+i, b.Max.Y-1-n) }))
 }
 
 const (
