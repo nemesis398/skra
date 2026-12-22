@@ -117,6 +117,7 @@ function renderOpts() {
   // A printer switch or a swap of the row must not lose which fields still
   // hold what a preset gave.
   if (presetCtx.kind === "print") refreshSources();
+  if (typeof renderHeldRows === "function") renderHeldRows();
 }
 
 function borderlessField() {
@@ -298,6 +299,10 @@ async function printFile(file) {
     say("There is no printer to send it to.", true);
     return;
   }
+  // With pdftoppm the file goes to the preview panel first, unless print at
+  // once is on, which keeps the upload straight to CUPS as before.
+  // held.js is loaded on the Overview only.
+  if (typeof holdFile === "function" && previewOn() && !atOnceOn()) return holdFile(file);
   // The server reads the form as it arrives, so the file has to come last.
   const form = new FormData();
   for (const [key, value] of printFields()) form.append(key, value);
