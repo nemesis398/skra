@@ -22,6 +22,7 @@ import (
 
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/helper"
 	"github.com/nemesis398/skra/internal/scan"
 )
 
@@ -42,7 +43,7 @@ var scanLimit = 60 * time.Minute
 
 // saveScanFiles writes a scan into a folder. A variable so a test can hold a
 // save while it runs.
-var saveScanFiles = scan.Save
+var saveScanFiles = scan.SaveSearchable
 
 const (
 	scanRunningText   = "A scan is running. Wait for it or stop it."
@@ -175,10 +176,19 @@ type scanJob struct {
 	lead string
 }
 
+// takeLook takes over the look worker of the job before, which goes on with
+// the pages of the same scan. It is called with scanMu held.
+func (j *scanJob) takeLook(old *scanJob) {
+	if old != nil {
+		j.looking, j.lookDone = old.looking, old.lookDone
+	}
+}
+
 func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scan/scanners", s.scannerList)
 	mux.HandleFunc("GET /scan/form", s.scanForm)
 	mux.HandleFunc("POST /scan/start", s.startScan)
+	mux.HandleFunc("POST /scan/pdf", s.addPDF)
 	mux.HandleFunc("POST /scan/{id}/stop", s.stopScan)
 	mux.HandleFunc("GET /scan/{id}/page/{n}", s.pageImage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/rotate", s.rotatePage)
@@ -423,6 +433,7 @@ type scanJobView struct {
 	DPI                     int
 	Running, Gone, Busy     bool
 	Upright                 bool // the pages can be turned upright by Tesseract
+	PDF                     bool // the scan began with a PDF file, so no scanner can add pages
 	Complete                bool // the last scan took all its pages
 	Pages                   []pageView
 	Out                     int  // pages that go out, without those left out
@@ -470,7 +481,7 @@ func (d *desk) scanViews() []scanJobView {
 	rows := make([]row, 0, len(d.scanJobs))
 	for id, j := range d.scanJobs {
 		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone, Complete: j.complete, Busy: j.busy, Upright: d.s.uprightAvailable(),
-			Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
+			PDF: j.session.Scanner.URL == "", Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
 	}
 	d.scanMu.Unlock()
 	slices.SortFunc(rows, func(a, b row) int { return a.started.Compare(b.started) })
@@ -739,6 +750,10 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		sess = nil
 	}
 	if sess != nil {
+		if sess.Scanner.URL == "" {
+			scanReply(w, http.StatusBadRequest, pdfScanMoreText, "need")
+			return
+		}
 		// A page's size in the PDF comes from the resolution the session
 		// was opened with, so the pages of one scan share it.
 		if sess.Scanner.URL != req.scanner || sess.Settings.Resolution != req.resolution {
@@ -804,6 +819,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, refuse, msg, "need")
 		return
 	}
+	j.takeLook(d.scanJobs[sess.ID])
 	d.scanJobs[sess.ID] = j
 	d.scanMu.Unlock()
 
@@ -959,9 +975,13 @@ type scanPageView struct {
 	Picker bool
 	// FindNumbers says Tesseract is there to find numbers on a page.
 	FindNumbers bool
+	// Searchable says Tesseract is there to read a PDF for searchable text.
+	Searchable bool
 	// Suggest is the text of the button beside the title, empty without
 	// Tesseract to read the page.
 	Suggest string
+	// PDF says pdftoppm and pdfinfo are there to add PDF files.
+	PDF bool
 }
 
 // folderView is one scan folder to pick: its name, its path with ~ for the
@@ -988,6 +1008,8 @@ func (s *Server) scanPage(d *desk) *scanPageView {
 		Presets:     d.presets != "",
 		Picker:      len(d.roots) > 0,
 		FindNumbers: s.uprightAvailable(),
+		Searchable:  s.uprightAvailable(),
+		PDF:         s.pdfAvailable(),
 	}
 	if s.uprightAvailable() {
 		v.Suggest = "suggest"
@@ -1601,6 +1623,11 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, pickFormatText, "bad")
 		return
 	}
+	searchable := format == "pdf" && r.PostFormValue("searchable") == "true"
+	if searchable && !s.uprightAvailable() {
+		scanReply(w, http.StatusConflict, (&helper.Missing{Program: "tesseract"}).Error(), "need")
+		return
+	}
 	folder, err := d.pickPath(r.PostFormValue("path"))
 	if err != nil {
 		folderRefused(w, err)
@@ -1614,7 +1641,11 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
 		return
 	}
-	detail := fmt.Sprintf("%s, %s · scan %s", strings.ToUpper(format), plural(n, "page", "pages"), sess.ID)
+	kind := strings.ToUpper(format)
+	if searchable {
+		kind += " searchable"
+	}
+	detail := fmt.Sprintf("%s, %s · scan %s", kind, plural(n, "page", "pages"), sess.ID)
 	docs, names, err := saveDocs(sess, r.PostForm, s.now())
 	if err != nil {
 		s.record(r, "scan.save", folder.path, detail, err)
@@ -1628,9 +1659,16 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var paths []string
+	var unread []int // the pages of the PDF that Tesseract could not read
 	if err == nil {
 		defer open.Close()
-		paths, err = saveScanFiles(sess, dir, r.PostFormValue("title"), format, docs, names, s.now())
+		var words func(scan.Page) ([]scan.Word, error)
+		if searchable {
+			var done func()
+			words, done = s.savedWords(r.Context(), d, sess, n, &unread)
+			defer done()
+		}
+		paths, err = saveScanFiles(sess, dir, r.PostFormValue("title"), format, docs, names, s.now(), words)
 	}
 	if err != nil {
 		shown := pickedError(err, dir, folder.path)
@@ -1653,7 +1691,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "scan.save", andMore(paths[0], len(paths)), detail, nil)
 	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
-		" in "+folderParam(folder.path)+".", "")
+		" in "+folderParam(folder.path)+"."+unreadText(unread), "")
 }
 
 // printScan prints the pages of a scan that go out as one PDF on a queue,
@@ -1747,7 +1785,7 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := scan.FileName("", s.now(), "pdf")
+	name := scan.FileName(r.PostForm.Get("title"), s.now(), "pdf")
 	f, _, err := sess.SendPDF()
 	if err != nil {
 		log.Printf("skra: building the PDF of scan %s: %v", sess.ID, err)

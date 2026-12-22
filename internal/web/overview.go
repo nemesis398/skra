@@ -124,6 +124,7 @@ func (s *Server) tickPoll(ctx context.Context) Snapshot { return s.poll(ctx, fal
 // with the shared tab bar around it.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 	d := s.desk(r)
+	d.expireHeld(s.now())
 	snap := s.poll(r.Context(), true)
 	if r.Context().Err() != nil {
 		return // the request ended while it waited: nobody reads the page
@@ -132,10 +133,14 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 		s.warmQueueOptions(r.Context(), snap.Printers)
 	}
 	var buf bytes.Buffer
+	v := s.view(snap)
+	if which == "overview" {
+		v.Preview = s.previewAvailable()
+	}
 	data := struct {
 		Token, Page string
 		V           view
-	}{s.token, which, s.view(snap)}
+	}{s.token, which, v}
 	if which == "scan" {
 		data.V.Scan = s.scanPage(d)
 	}
@@ -226,6 +231,9 @@ type view struct {
 	ASN *asnView
 	// ASNNote says labels are made on another skrá.
 	ASNNote bool
+	// Preview says the overview has the panel before printing, which needs
+	// pdftoppm to draw a PDF page.
+	Preview bool
 }
 
 // moveTarget is a queue the move dialog offers.

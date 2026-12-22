@@ -22,6 +22,12 @@ the name is taken, it adds ` (2)`. The saved files are mode `0600`. With
 several folders in `scan_folders`, a list above the path picks one, and the
 page remembers the last pick.
 
+With Tesseract installed, a PDF saved into a folder offers `searchable text`.
+skrá reads each page as it is shown, with its black boxes, and puts the words
+into the PDF as invisible text, so the file can be searched. A page whose
+reading fails is saved without text, and the answer names the page. A PDF sent
+to Paperless never carries this text, as Paperless reads the pages itself.
+
 With `paperless` in the config, a switch picks between Folder and Paperless,
 and the page remembers that choice too. Paperless takes the scan as one PDF
 with a title, a document type and a correspondent, each picked from what
@@ -81,7 +87,8 @@ JPEG.
 A preset is a name for a set of options, so that a habit takes one pick
 instead of five. There are two kinds. A scan preset holds a scanner, source,
 color mode, resolution, paper size, file format, where to save, a folder, a
-title, and for Paperless a document type and a correspondent. A print preset
+title, whether a PDF gets searchable text, and for Paperless a document type
+and a correspondent. A print preset
 holds a printer, sides, color, quality, paper size, a number of copies, and
 whether the job is held. A preset need not set every field. A field it leaves
 out, or sets to nothing, goes to the form's default. Only the scanner, the
@@ -97,7 +104,9 @@ on the Overview has one beside the options. Picking a preset fills the fields
 and shows which of them still hold its values. Change a field by hand and its
 mark goes away. A pick that names another printer switches to that printer
 first. A value the printer does not list stays at its default, and a line under
-the row says so. A preset never prints and never scans: it fills the form and
+the row says so. A preset that asks for searchable text where Tesseract is not
+installed gives a note, and the rest of the preset still applies. A preset
+never prints and never scans: it fills the form and
 you press the button. The page starts at no preset on every visit and
 remembers nothing about the last pick. The `save as preset` button beside the
 row writes the current options as a new preset, or as an update of the one

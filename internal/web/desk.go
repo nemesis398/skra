@@ -81,6 +81,11 @@ type desk struct {
 	// the scans of this desk.
 	newsMu sync.Mutex
 	news   map[chan struct{}]struct{}
+
+	// heldMu guards the files this person dropped for the preview panel.
+	heldMu  sync.Mutex
+	held    map[string]*heldFile
+	heldSeq uint64
 }
 
 func newDesk(s *Server, p Person, dd DeskDeps) *desk {
@@ -97,6 +102,7 @@ func newDesk(s *Server, p Person, dd DeskDeps) *desk {
 		waiting:   map[string]bool{},
 		asn:       map[string]map[int]asnLookup{},
 		news:      map[chan struct{}]struct{}{},
+		held:      map[string]*heldFile{},
 	}
 }
 

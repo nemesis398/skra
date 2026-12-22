@@ -842,10 +842,11 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 // Wants says what a page still waits for once it has arrived, as its scan
 // asked: Edge to be cropped to the edge of its sheet, Blank to be left out
 // when it is blank, and Turn to be turned as the scan asked, upright or a3-90,
-// a3-180, a3-270.
+// a3-180, a3-270. DPI is the page's own resolution; 0 is the session's.
 type Wants struct {
 	Edge, Blank bool
 	Turn        string
+	DPI         int
 }
 
 // AddPageFor is AddPage for a page that still waits for what want names.
@@ -875,6 +876,9 @@ func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
 	name := fmt.Sprintf("%03d.jpg", num)
 	path := filepath.Join(s.dir, name)
 	page, err := s.writePage(r, path, name)
+	if want.DPI > 0 {
+		page.DPI = want.DPI
+	}
 	page.BlankLook = want.Blank
 	if want.Edge {
 		page.Sheet = "want"
@@ -1230,6 +1234,17 @@ func (s *Session) Split(n int, file string, folded bool) error {
 		return err
 	}
 	return nil
+}
+
+// TempFile creates a temporary file in the session directory, mode 0600 and
+// a new name every time. The name is one isTemp knows, so a crash leaves no
+// upload behind: load removes it. The caller closes and removes it.
+func (s *Session) TempFile() (*os.File, error) {
+	f, err := os.CreateTemp(s.dir, manifestName+".upload-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("scan: %w", err)
+	}
+	return f, nil
 }
 
 // PagePath returns the path of the JPEG file of page n, counted from 1.

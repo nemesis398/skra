@@ -37,7 +37,9 @@
 <script src="/static/core.js" defer></script>
 <script src="/static/printers.js" defer></script>
 <script src="/static/print.js" defer></script>
+{{if eq .Page "overview"}}<script src="/static/held.js" defer></script>{{end}}
 <script src="/static/scan.js" defer></script>
+{{if eq .Page "scan"}}<script src="/static/addpdf.js" defer></script>{{end}}
 <script src="/static/viewer.js" defer></script>
 <script src="/static/edit.js" defer></script>
 <script src="/static/pages.js" defer></script>

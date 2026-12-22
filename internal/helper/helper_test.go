@@ -92,7 +92,7 @@ func renderPDF(t *testing.T, pdf string, dpi int) string {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "page")
 	cmd := exec.Command("pdftoppm", "-f", "1", "-l", "1", "-r", strconv.Itoa(dpi),
-		"-jpeg", "-singlefile", pdf, out)
+		"-cropbox", "-jpeg", "-singlefile", pdf, out)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("pdftoppm: %v: %s", err, b)
 	}
@@ -672,5 +672,32 @@ func TestAtMostTwoRun(t *testing.T) {
 	}
 	if peak != 2 {
 		t.Errorf("peak concurrency = %d, want 2", peak)
+	}
+}
+
+// A fake pdfinfo prints the size of the page asked for, and a locked file
+// ends with the line Poppler writes for it.
+func TestPDFPageSize(t *testing.T) {
+	dir := t.TempDir()
+	script := writeScript(t, dir, "pdfinfo", "#!/bin/sh\necho 'Pages: 2'\necho 'Page    1 size: 612 x 792 pts (letter)'\necho 'Page 2 size: 595.276 x 841.89 pts (A4)'\n")
+	set := helper.Set{Info: script}
+	w, h, err := set.PDFPageSize(context.Background(), "/tmp/skra-helper.pdf", 2)
+	if err != nil {
+		t.Fatalf("PDFPageSize: %v", err)
+	}
+	if w < 595 || w > 596 || h < 841 || h > 842 {
+		t.Errorf("PDFPageSize(2) = %g x %g, want 595.276 x 841.89", w, h)
+	}
+	if _, _, err := set.PDFPageSize(context.Background(), "/tmp/skra-helper.pdf", 3); err == nil {
+		t.Error("PDFPageSize of a page the program does not name was taken")
+	}
+
+	locked := writeScript(t, dir, "pdfinfo-locked", "#!/bin/sh\necho 'Command Line Error: Incorrect password' >&2\nexit 1\n")
+	lset := helper.Set{Info: locked}
+	if _, err := lset.PDFPages(context.Background(), "/tmp/skra-helper.pdf"); !errors.Is(err, helper.ErrLocked) {
+		t.Errorf("PDFPages of a locked file = %v, want ErrLocked", err)
+	}
+	if _, _, err := lset.PDFPageSize(context.Background(), "/tmp/skra-helper.pdf", 1); !errors.Is(err, helper.ErrLocked) {
+		t.Errorf("PDFPageSize of a locked file = %v, want ErrLocked", err)
 	}
 }

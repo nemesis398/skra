@@ -51,6 +51,7 @@ var ScanFields = []Field{
 	{Key: "folder", Kind: Text, Fills: "save"},
 	{Key: "title", Kind: Text, Fills: "save"},
 	{Key: "split_name", Kind: Text, Fills: "save"},
+	{Key: "searchable", Kind: Bool, Fills: "save"},
 	{Key: "document_type", Kind: Text, Fills: "send"},
 	{Key: "correspondent", Kind: Text, Fills: "send"},
 }

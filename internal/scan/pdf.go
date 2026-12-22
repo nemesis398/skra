@@ -47,11 +47,20 @@ func (c *countWriter) printf(format string, args ...any) {
 // four: the image, its length (written after the stream, as the length is
 // known only once the JPEG has been copied), the content stream and the page.
 func WritePDF(w io.Writer, pages []Page, open func(Page) (io.ReadCloser, error)) error {
+	return writeSearchablePDF(w, pages, open, nil)
+}
+
+// writeSearchablePDF is WritePDF with the words of each page as invisible text
+// over its picture. words may be nil. One more object, the font, follows the
+// pages when at least one of them has a word; without one the file is the same
+// as from WritePDF.
+func writeSearchablePDF(w io.Writer, pages []Page, open func(Page) (io.ReadCloser, error), words func(Page) ([]Word, error)) error {
 	if len(pages) == 0 {
 		return errors.New("scan: a PDF needs at least one page")
 	}
 	c := &countWriter{w: w}
 	offsets := make([]int64, 3+4*len(pages)) // by object number; 0 is the free entry
+	font, fontUsed := len(offsets), false
 	begin := func(n int) {
 		offsets[n] = c.n
 		c.printf("%d 0 obj\n", n)
@@ -94,6 +103,18 @@ func WritePDF(w io.Writer, pages []Page, open func(Page) (io.ReadCloser, error))
 		c.printf("%d\nendobj\n", size)
 
 		draw := fmt.Sprintf("q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q", wPt, hPt)
+		fonts := ""
+		if words != nil {
+			found, err := words(p)
+			if err != nil {
+				return err
+			}
+			if text := hiddenText(found, p.Rotate, wPt, hPt); text != "" {
+				draw += text
+				fonts = fmt.Sprintf(" /Font << /F1 %d 0 R >>", font)
+				fontUsed = true
+			}
+		}
 		begin(content)
 		c.printf("<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", len(draw), draw)
 
@@ -102,10 +123,15 @@ func WritePDF(w io.Writer, pages []Page, open func(Page) (io.ReadCloser, error))
 			rotate = fmt.Sprintf(" /Rotate %d", p.Rotate)
 		}
 		begin(page)
-		c.printf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f]%s /Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n", wPt, hPt, rotate, img, content)
+		c.printf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f]%s /Resources << /XObject << /Im0 %d 0 R >>%s >> /Contents %d 0 R >>\nendobj\n", wPt, hPt, rotate, img, fonts, content)
 		kids = fmt.Appendf(kids, " %d 0 R", page)
 	}
 
+	if fontUsed {
+		offsets = append(offsets, 0)
+		begin(font)
+		c.printf("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n")
+	}
 	begin(2)
 	c.printf("<< /Type /Pages /Kids [%s ] /Count %d >>\nendobj\n", kids[1:], len(pages))
 	begin(1)
