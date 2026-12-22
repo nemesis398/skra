@@ -76,6 +76,7 @@ function clearHeldPanel() {
 function closeHeld() {
   if (held?.ctl) held.ctl.abort();
   held = null;
+  closeCard();
   clearHeldPanel();
   $("choose")?.focus();
 }
@@ -95,6 +96,10 @@ function openHeldReading(name) {
 }
 
 async function holdFile(file) {
+  if (cardBusy() || cardStale) {
+    say("A card is being printed. Wait until this pass is done.", true);
+    return;
+  }
   const old = held;
   if (old) {
     if (old.ctl) old.ctl.abort();
@@ -103,6 +108,7 @@ async function holdFile(file) {
   const ctl = new AbortController();
   const state = { id: "", name: file.name, pages: 0, format: "", note: "", ctl, tiles: [] };
   held = state;
+  closeCard();
   openHeldReading(file.name);
   const form = new FormData();
   form.append("file", file);
@@ -148,6 +154,7 @@ async function holdFile(file) {
   state.pages = Number(reply.pages) || 0;
   state.format = reply.format || "";
   state.note = reply.note || "";
+  state.card = Boolean(reply.card);
   state.ctl = null;
   renderHeld();
 }
@@ -282,8 +289,9 @@ function renderHeld() {
   heldDrawn = "";
   renderHeldSheets();
   e.print.disabled = false;
+  cardOffer();
   showHeldPanel(true);
-  e.print.focus();
+  ($("held-card").hidden ? e.print : $("held-card")).focus();
 }
 
 function cancelHeld() {
@@ -321,7 +329,7 @@ if ($("held-print")) $("held-print").onclick = printHeld;
 if ($("held-cancel")) $("held-cancel").onclick = cancelHeld;
 
 document.addEventListener("keydown", (e) => {
-  if (held && e.key === "Escape" && $("dialog").hidden && !presetOpen()) {
+  if (held && !cardRun && e.key === "Escape" && $("dialog").hidden && !presetOpen()) {
     e.preventDefault();
     cancelHeld();
   }

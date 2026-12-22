@@ -93,7 +93,7 @@ func (c *Client) Print(ctx context.Context, printer, name, format string, o JobO
 	}
 	req := ipp.NewRequest(ipp.OpPrintJob).Op(
 		ipp.URI("printer-uri", PrinterURI(printer)),
-		ipp.Name("job-name", clipName(name)),
+		ipp.Name("job-name", ClipName(name)),
 		ipp.Mime("document-format", format))
 	if o.Copies != 0 {
 		req.Job(ipp.Int("copies", o.Copies))
@@ -159,9 +159,9 @@ func (c *Client) PrintTestPage(ctx context.Context, printer string, hold bool) (
 	return c.Print(ctx, printer, "Test Page", testPageFormat, JobOptions{Hold: hold}, strings.NewReader(testPageBanner))
 }
 
-// clipName makes name valid UTF-8, with U+FFFD for each run of bytes that is
+// ClipName makes name valid UTF-8, with U+FFFD for each run of bytes that is
 // not, and cuts it to what an IPP name value can hold, on a rune boundary.
-func clipName(name string) string {
+func ClipName(name string) string {
 	name = strings.ToValidUTF8(name, "\uFFFD")
 	if len(name) <= maxJobName {
 		return name

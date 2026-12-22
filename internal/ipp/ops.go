@@ -6,6 +6,7 @@ package ipp
 const (
 	OpPrintJob             = 0x0002
 	OpCancelJob            = 0x0008
+	OpGetJobAttributes     = 0x0009
 	OpGetJobs              = 0x000A
 	OpGetPrinterAttributes = 0x000B
 	OpHoldJob              = 0x000C
@@ -30,4 +31,5 @@ const (
 // Status codes. Anything from 0x0100 up is an error.
 const (
 	StatusNotFound = 0x0406
+	StatusGone     = 0x0407
 )

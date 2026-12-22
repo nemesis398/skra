@@ -8,6 +8,13 @@
   printer can print without an edge. With Poppler installed, a dropped file
   first shows its sheets as they will come out, unless you tick print at once.
   The page updates itself over Server-Sent Events while it is visible.
+- **Borderless cards:** a PDF whose pages are 210 × 99 mm, front and back in
+  turn, prints without an edge on cut cards of 99 × 208.5 mm, a size that the
+  printer itself prints only with a white border. The card goes through twice
+  for each side, once from either end, and skrá hides the place where the two
+  prints meet. A picture shows before each pass how the card has to lie.
+  Offered for the Brother MFC-J6975DW, the one printer it was measured on, when
+  Poppler is installed. See [Known limits](known-limits.md).
 - **Queue:** hold, release, move to another printer and cancel your jobs.
   Canceling a job that is already printing asks first, and so does anything
   that destroys more than one job.

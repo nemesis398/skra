@@ -277,15 +277,15 @@ func TestPrintClipsALongName(t *testing.T) {
 // a short name with one is made valid too.
 func TestClipNameWithInvalidUTF8(t *testing.T) {
 	long := "Brief\xffan " + strings.Repeat("ü", 150) // 309 bytes, invalid at byte 5
-	got := clipName(long)
+	got := ClipName(long)
 	if !utf8.ValidString(got) || len(got) > 255 || len(got) < 252 || !strings.HasPrefix(got, "Brief\uFFFDan ü") {
-		t.Errorf("clipName(long) = %d bytes, valid %v, %q…", len(got), utf8.ValidString(got), got[:min(len(got), 16)])
+		t.Errorf("ClipName(long) = %d bytes, valid %v, %q…", len(got), utf8.ValidString(got), got[:min(len(got), 16)])
 	}
-	if got := clipName("Brief\xffan"); got != "Brief\uFFFDan" {
-		t.Errorf("clipName(short) = %q, want %q", got, "Brief\uFFFDan")
+	if got := ClipName("Brief\xffan"); got != "Brief\uFFFDan" {
+		t.Errorf("ClipName(short) = %q, want %q", got, "Brief\uFFFDan")
 	}
-	if got := clipName(strings.Repeat("a", 254) + "ü"); got != strings.Repeat("a", 254) {
-		t.Errorf("clipName cut inside ü: %q", got[250:])
+	if got := ClipName(strings.Repeat("a", 254) + "ü"); got != strings.Repeat("a", 254) {
+		t.Errorf("ClipName cut inside ü: %q", got[250:])
 	}
 }
 

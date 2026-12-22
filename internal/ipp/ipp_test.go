@@ -474,3 +474,31 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+// TestEncodeCollection: the bytes of media-col as RFC 8010 section 3.1.7 has them,
+// a collection in a collection included.
+func TestEncodeCollection(t *testing.T) {
+	got := NewRequest(OpPrintJob).Job(
+		Collection("media-col",
+			Collection("media-size", Int("x-dimension", 10160)),
+			Keyword("media-type", "photographic-glossy")),
+		Int("copies", 1)).Encode()
+	want := "\x02" +
+		"\x34\x00\x09media-col\x00\x00" +
+		"\x4a\x00\x00\x00\x0amedia-size" + "\x34\x00\x00\x00\x00" +
+		"\x4a\x00\x00\x00\x0bx-dimension" + "\x21\x00\x00\x00\x04\x00\x00\x27\xb0" +
+		"\x37\x00\x00\x00\x00" +
+		"\x4a\x00\x00\x00\x0amedia-type" + "\x44\x00\x00\x00\x13photographic-glossy" +
+		"\x37\x00\x00\x00\x00" +
+		"\x21\x00\x06copies\x00\x04\x00\x00\x00\x01" + "\x03"
+	if !strings.HasSuffix(string(got), want) {
+		t.Errorf("got  %q\nwant %q at the end", got, want)
+	}
+	res, err := Decode(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.Of(GroupJob)[0].Int("copies"); n != 1 {
+		t.Error("what follows a collection is lost")
+	}
+}

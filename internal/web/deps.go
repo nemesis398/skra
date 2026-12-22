@@ -121,6 +121,10 @@ type Deps struct {
 
 	Paperless Paperless
 
+	// Cards prints borderless cards straight on a printer; nil means that none
+	// are offered.
+	Cards CardPrinter
+
 	// Helpers are the outside programs that read pages; nil means no page is
 	// read for codes or turned upright.
 	Helpers Helpers
