@@ -167,6 +167,12 @@ func shortOf(printers []cups.Printer, name string) string {
 
 func quoted(name string) string { return `"` + name + `"` }
 
+// sentJobText is the answer to a print that CUPS took as a job: the name of the
+// document, the queue's short name and the job number.
+func sentJobText(name, queue string, id int) string {
+	return fmt.Sprintf("Sent %s to %s as job %d.", quoted(name), queue, id)
+}
+
 // jobID reads the {id} of the route. It answers 400 itself when there is none.
 func jobID(w http.ResponseWriter, r *http.Request) (int, bool) {
 	id, err := strconv.Atoi(r.PathValue("id"))
@@ -451,6 +457,6 @@ func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipa
 		drain(r)
 		reply(w, http.StatusBadGateway, err.Error())
 	default:
-		reply(w, http.StatusOK, fmt.Sprintf("Sent %s to %s as job %d.", quoted(name), shortOf(all, printer), id))
+		reply(w, http.StatusOK, sentJobText(name, shortOf(all, printer), id))
 	}
 }

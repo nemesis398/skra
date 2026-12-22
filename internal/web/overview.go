@@ -157,7 +157,7 @@ type fragment struct{ event, html string }
 var (
 	overviewSlots = []string{"printers", "opts", "queue", "queues", "recent", "need", "foot"}
 	historySlots  = []string{"history", "need", "foot"}
-	scanSlots     = []string{"scan", "need", "foot"}
+	scanSlots     = []string{"scan", "opts", "need", "foot"}
 	settingsSlots = []string{"need", "foot"}
 )
 

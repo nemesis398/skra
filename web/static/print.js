@@ -298,15 +298,18 @@ async function printFile(file) {
   for (const [key, value] of printFields()) form.append(key, value);
   form.append("file", file);
   say(`Sending "${file.name}".`);
-  // The pages were picked for this file. Left standing, they would print only
-  // a part of the next one.
-  // A preset that names pages keeps them, and so does a range typed for the
-  // next file while this one was on its way.
   const sent = opts.pages;
-  if (await send("/print", form) && sent && opts.pages === sent) {
-    opts.pages = (presetValue && presetBase.pages) || "";
-    renderOpts();
-  }
+  if (await send("/print", form)) clearPages(sent);
+}
+
+// clearPages empties the pages field once a print went out with the pages
+// sent: they were picked for that one, and left standing they would print only
+// a part of the next. A preset that names pages keeps them, and so does a range
+// typed while the print was on its way.
+function clearPages(sent) {
+  if (!sent || opts.pages !== sent) return;
+  opts.pages = (presetValue && presetBase.pages) || "";
+  renderOpts();
 }
 
 // currentPrinter is the queue the row shows, with what it offers.
