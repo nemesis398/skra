@@ -279,6 +279,82 @@ func TestDesksAreApart(t *testing.T) {
 	}
 }
 
+// count is how often want came so far.
+func (s *streamed) count(want string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Count(s.all.String(), want)
+}
+
+// What happens on a desk shows at once in the streams of its person and gives
+// the others nothing to see or to time: no frame, no new time in the footer
+// and no poll of CUPS.
+func TestNewsOfADeskStaysThere(t *testing.T) {
+	rig := newScanRig(t, 2, nil)
+	desks := map[string]DeskDeps{
+		"anna": deskFor(t, "anna", t.TempDir(), newFake(t)),
+		"ben":  deskFor(t, "ben", t.TempDir(), nil),
+	}
+	s, h := deskServer(t, rig, desks)
+	withPollEvery(s, time.Hour)
+	anna, ben := as(h, "anna"), as(h, "ben")
+	turned := addPages(t, desks["anna"].Scans, rig.url, 2)
+	sent := addPages(t, desks["anna"].Scans, rig.url, 1)
+	his := addPages(t, desks["ben"].Scans, rig.url, 1)
+	stream := func(h http.Handler) *streamed {
+		ts := httptest.NewServer(h)
+		t.Cleanup(ts.Close)
+		return readAll(openEventsAt(t, ts, "/events?page=scan"))
+	}
+	annaSees, benSees := stream(anna), stream(ben)
+	annaSees.until(t, "event: foot")
+	benSees.until(t, "event: foot")
+	polls := rig.s.deps.CUPS.(*fakeCUPS).callCount
+	pollsBefore, benBefore := polls(), benSees.count("event: ")
+	time.Sleep(1100 * time.Millisecond) // the footer counts in seconds, so a new one would differ
+
+	const scanFrame = "event: scan\n"
+	// do posts for anna and waits for her own stream to show it.
+	do := func(path string, form url.Values, code int) string {
+		t.Helper()
+		before := annaSees.count(scanFrame)
+		rec := postTo(s, anna, path, form)
+		if rec.Code != code {
+			t.Fatalf("%s: %d %q", path, rec.Code, rec.Body.String())
+		}
+		for deadline := time.Now().Add(2 * time.Second); annaSees.count(scanFrame) == before; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s does not show in the own stream", path)
+			}
+		}
+		return strings.TrimSpace(rec.Body.String())
+	}
+	do("/scan/"+turned.ID+"/page/1/rotate", url.Values{"by": {"90"}}, 200)
+	do("/scan/"+turned.ID+"/page/2/drop", nil, 200)
+	started := do("/scan/start", rig.feeder(""), http.StatusAccepted)
+	annaSees.until(t, "2 pages scanned.")
+	do("/scan/"+started+"/save", url.Values{"title": {"Brief"}, "format": {"pdf"}}, 200)
+	do("/scan/"+turned.ID+"/discard", nil, 200)
+	if rec := postTo(s, anna, "/scan/"+sent.ID+"/send", url.Values{"title": {"Brief an Anna"}}); rec.Code != 200 {
+		t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+	}
+	annaSees.until(t, "In Paperless: Brief an Anna")
+
+	if n := polls() - pollsBefore; n != 0 {
+		t.Errorf("CUPS was polled %d times for news of a desk", n)
+	}
+	// ben turns a page of his own, so his stream is read past all of that.
+	if rec := postTo(s, ben, "/scan/"+his.ID+"/page/1/rotate", url.Values{"by": {"90"}}); rec.Code != 200 {
+		t.Fatalf("rotate: %d %q", rec.Code, rec.Body.String())
+	}
+	for deadline := time.Now().Add(2 * time.Second); benSees.count(scanFrame) < 2 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := benSees.count("event: ") - benBefore; n != 1 || benSees.count(scanFrame) != 2 {
+		t.Errorf("the stream of ben got %d frames, want the one of his own page", n)
+	}
+}
+
 // Without Deps.Desk there is the one desk of the configured user, made from
 // Deps and the config, and no desk for anybody else.
 func TestOneDeskByDefault(t *testing.T) {
@@ -353,14 +429,14 @@ func TestADeskThatCannotBeMade(t *testing.T) {
 // Requests that come at once for a person without a desk get the same one.
 func TestADeskIsMadeOnce(t *testing.T) {
 	rig := newScanRig(t, 1, nil)
-	made := 0 // deskOf calls Desk with its lock held
+	made := 0 // Desk runs once, before any request gets the desk
 	deps := rig.s.deps
 	deps.Desk = func(Person) (DeskDeps, error) { made++; return DeskDeps{}, nil }
 	s := New(rig.s.cfg, deps, NewToken())
 	var wg sync.WaitGroup
 	got := make([]*desk, 8)
 	for i := range got {
-		wg.Go(func() { got[i], _ = s.deskOf(Person{Name: "anna"}) })
+		wg.Go(func() { got[i], _ = s.deskOf(t.Context(), Person{Name: "anna"}) })
 	}
 	wg.Wait()
 	for _, d := range got {
@@ -371,6 +447,166 @@ func TestADeskIsMadeOnce(t *testing.T) {
 	if made != 1 {
 		t.Errorf("Desk was called %d times", made)
 	}
+}
+
+// A desk that takes long to make holds only the requests of its person, and
+// one of those that ends does not wait for it. A static file needs no desk.
+func TestASlowDeskHoldsNobodyElse(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	deps := rig.s.deps
+	entered, open := make(chan struct{}, 8), make(chan struct{})
+	deps.Desk = func(p Person) (DeskDeps, error) {
+		if p.Name == "ben" {
+			entered <- struct{}{}
+			<-open
+		}
+		return DeskDeps{}, nil
+	}
+	s := New(rig.s.cfg, deps, NewToken())
+	byHeader(s)
+	h := s.Handler()
+	ask := func(ctx context.Context, name, path string) chan int {
+		code := make(chan int, 1)
+		go func() {
+			hc := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r.WithContext(ctx)) })
+			code <- get(as(hc, name), path).Code
+		}()
+		return code
+	}
+	within := func(what string, code chan int) int {
+		select {
+		case c := <-code:
+			return c
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s waits for the desk of ben", what)
+			return 0
+		}
+	}
+	first := ask(t.Context(), "ben", "/scan")
+	<-entered
+	second := ask(t.Context(), "ben", "/scan")
+	leaving, leave := context.WithCancel(t.Context())
+	third := ask(leaving, "ben", "/scan")
+	for _, tc := range []struct{ name, path string }{
+		{"anna", "/scan"}, {"anna", "/static/skra.css"}, {"ben", "/static/skra.css"}, {"", "/static/skra.css"},
+	} {
+		if c := within(tc.path+" of "+tc.name, ask(t.Context(), tc.name, tc.path)); c != 0 && c != 200 {
+			t.Errorf("%s of %q: %d", tc.path, tc.name, c)
+		}
+	}
+	leave()
+	within("a request that ended", third)
+	select {
+	case <-second:
+		t.Error("a request of ben did not wait for his desk")
+	default:
+	}
+	close(open)
+	if a, b := within("the first request", first), within("the second request", second); a != 200 || b != 200 {
+		t.Errorf("ben, once his desk is there: %d and %d", a, b)
+	}
+	if n := len(entered); n != 0 {
+		t.Errorf("the desk of ben was made %d times more", n)
+	}
+}
+
+// hideScans moves the scans of the state directory dir away, so they cannot be
+// listed, and returns what brings them back.
+func hideScans(t *testing.T, dir string) (back func()) {
+	t.Helper()
+	from, to := filepath.Join(dir, "scans"), filepath.Join(dir, "away")
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Rename(to, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A desk whose scans cannot be listed is not kept, as its sends would never go
+// on: the request gets 500, and the next one makes the desk and its waits.
+func TestADeskWhoseScansCannotBeListed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		docs, dir := newFake(t), t.TempDir()
+		docs.NeverFile()
+		start := func() (*sendRig, DeskDeps) {
+			rig := newSendRig(t, docs, "", "")
+			dd := deskFor(t, "anna", dir, docs)
+			deps := rig.s.deps
+			deps.Desk = func(Person) (DeskDeps, error) { return dd, nil }
+			rig.s = New(rig.s.cfg, deps, NewToken())
+			byHeader(rig.s)
+			rig.h = as(rig.s.Handler(), "anna")
+			return rig, dd
+		}
+		first, dd := start()
+		sess := addPages(t, dd.Scans, scannerURL, 2)
+		if rec := first.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != 200 {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(time.Minute)
+		first.stop()
+
+		second, dd := start()
+		docs.ResumeFiling()
+		back := hideScans(t, dir)
+		if rec := get(second.h, "/scan"); rec.Code != 500 || rec.Body.String() != deskFailedText {
+			t.Errorf("with the scans away: %d", rec.Code)
+		}
+		back()
+		if rec := get(second.h, "/scan"); rec.Code != 200 {
+			t.Errorf("with the scans back: %d", rec.Code)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !gone(t, dd.Scans, sess.ID) {
+			t.Error("the send did not go on")
+		}
+		if ev := second.sends(t); len(ev) != 1 || ev[0].Actor != "anna" || !ev[0].OK {
+			t.Errorf("events = %+v", ev)
+		}
+	})
+}
+
+// The desk of the configured user stays when its scans cannot be listed as the
+// server starts, and its sends go on once the Scan tab can list them.
+func TestSendsResumeOnceTheScansCanBeListed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		docs, dir := newFake(t), t.TempDir()
+		docs.NeverFile()
+		first := newSendRig(t, docs, dir, "")
+		sess := addPages(t, first.scans, scannerURL, 2)
+		if rec := first.send(sess.ID, url.Values{"title": {"Brief"}}); rec.Code != 200 {
+			t.Fatalf("send: %d %q", rec.Code, rec.Body.String())
+		}
+		time.Sleep(time.Minute)
+		first.stop()
+
+		second := newSendRig(t, docs, dir, "")
+		docs.ResumeFiling()
+		back := hideScans(t, dir)
+		done, ln := second.serve(t, 0)
+		if rec := get(second.h, "/scan"); rec.Code != 200 {
+			t.Errorf("with the scans away: %d", rec.Code)
+		}
+		back()
+		if rec := get(second.h, "/scan"); rec.Code != 200 {
+			t.Errorf("with the scans back: %d", rec.Code)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !gone(t, second.scans, sess.ID) {
+			t.Error("the send did not go on")
+		}
+		if ev := second.sends(t); len(ev) != 1 || !ev[0].OK {
+			t.Errorf("events = %+v", ev)
+		}
+		ln.Close()
+		<-done
+	})
 }
 
 // A send that an earlier process left goes on with the desk of its person, to
@@ -402,7 +638,7 @@ func TestSendsResumeOnTheirOwnDesk(t *testing.T) {
 		annaDocs.ResumeFiling()
 		done, ln := second.serve(t, 0)
 		fragment := func(name string) string {
-			d, err := second.s.deskOf(Person{Name: name})
+			d, err := second.s.deskOf(t.Context(), Person{Name: name})
 			if err != nil {
 				t.Fatal(err)
 			}

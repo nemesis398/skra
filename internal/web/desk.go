@@ -4,10 +4,12 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/scan"
@@ -56,6 +58,15 @@ type desk struct {
 	plLists *paperlessLists
 	waiting map[string]bool
 	filed   []filedSend
+
+	// unresumed is set when the scans could not be listed as the server
+	// started. keptScans resumes their sends once it can list them.
+	unresumed atomic.Bool
+
+	// newsMu guards news, a channel for each open event stream that draws
+	// the scans of this desk.
+	newsMu sync.Mutex
+	news   map[chan struct{}]struct{}
 }
 
 func newDesk(p Person, dd DeskDeps) *desk {
@@ -67,6 +78,7 @@ func newDesk(p Person, dd DeskDeps) *desk {
 		folders:   dd.Folders,
 		scanJobs:  map[string]*scanJob{},
 		waiting:   map[string]bool{},
+		news:      map[chan struct{}]struct{}{},
 	}
 }
 
@@ -83,28 +95,97 @@ func configFolders(cfg config.Config) []config.Folder {
 	return nil
 }
 
-// deskOf is the desk of p, made when p comes for the first time. The waits that
-// an earlier process left on it start with it. The lock is held meanwhile: two
-// desks of one person would each keep their own idea of the same scans. A desk
-// that cannot be made is an error and is tried again the next time; there is no
-// other desk to fall back to. Nobody, a person without a name, gets none made.
-func (s *Server) deskOf(p Person) (*desk, error) {
+// deskMaking is a desk on its way: done closes when it is there, or when err
+// says why it is not.
+type deskMaking struct {
+	done chan struct{}
+	desk *desk
+	err  error
+}
+
+// deskOf is the desk of p, made when p comes for the first time. The request
+// that comes first makes it, and the others of p wait for that one, as two
+// desks of one person would each keep their own idea of the same scans; one
+// that waits stops when ctx ends. deskMu is held only to look, so a slow disk
+// holds the requests of p and of nobody else. A desk that cannot be made is an
+// error for all who waited and is tried again the next time; there is no other
+// desk to fall back to. Nobody, a person without a name, gets none made.
+func (s *Server) deskOf(ctx context.Context, p Person) (*desk, error) {
 	s.deskMu.Lock()
-	defer s.deskMu.Unlock()
 	if d := s.desks[p.Name]; d != nil {
+		s.deskMu.Unlock()
 		return d, nil
 	}
 	if s.deps.Desk == nil || p.Name == "" {
+		s.deskMu.Unlock()
 		return nil, fmt.Errorf("there is no desk for %q", p.Name)
 	}
+	if m := s.making[p.Name]; m != nil {
+		s.deskMu.Unlock()
+		select {
+		case <-m.done:
+			return m.desk, m.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	// The error stands until makeDesk returns, so a panic in it, which ends
+	// only its own request, leaves the others an answer.
+	m := &deskMaking{done: make(chan struct{}), err: errors.New("making it did not end")}
+	s.making[p.Name] = m
+	s.deskMu.Unlock()
+	defer func() {
+		s.deskMu.Lock()
+		delete(s.making, p.Name)
+		if m.err == nil {
+			s.desks[p.Name] = m.desk
+		}
+		s.deskMu.Unlock()
+		close(m.done)
+	}()
+	m.desk, m.err = s.makeDesk(p)
+	return m.desk, m.err
+}
+
+// makeDesk makes the desk of p and starts the waits that an earlier process
+// left on it. When its scans cannot be listed there is no desk, as nothing
+// would start those waits later.
+func (s *Server) makeDesk(p Person) (*desk, error) {
 	dd, err := s.deps.Desk(p)
 	if err != nil {
 		return nil, err
 	}
 	d := newDesk(p, dd)
-	s.desks[p.Name] = d
-	s.resumeDesk(d)
+	if err := s.resumeDesk(d); err != nil {
+		return nil, err
+	}
 	return d, nil
+}
+
+// refresh draws the scans again in the open event streams of this desk. Call
+// it after every change of a scan. Hub.Refresh is for the printers and the
+// jobs, which all share: it polls CUPS and sends every stream a new footer, so
+// others could count and time what happens on this desk.
+func (d *desk) refresh() {
+	d.newsMu.Lock()
+	defer d.newsMu.Unlock()
+	for ch := range d.news {
+		poke(ch)
+	}
+}
+
+// watch returns a channel that gets a value after each refresh, until stop is
+// called. Several refreshes nobody has read yet are one.
+func (d *desk) watch() (news <-chan struct{}, stop func()) {
+	ch := make(chan struct{}, 1)
+	d.newsMu.Lock()
+	d.news[ch] = struct{}{}
+	d.newsMu.Unlock()
+	return ch, func() {
+		d.newsMu.Lock()
+		delete(d.news, ch)
+		d.newsMu.Unlock()
+	}
 }
 
 // visitor is what withPerson puts into the context of a request.
@@ -121,7 +202,10 @@ type visitorKey struct{}
 func (s *Server) withPerson(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := s.who(r)
-		d, err := s.deskOf(p)
+		d, err := s.deskOf(r.Context(), p)
+		if err != nil && errors.Is(err, r.Context().Err()) {
+			return // the request ended while it waited: nobody reads the answer
+		}
 		if err != nil {
 			log.Printf("skra: making the desk of %q: %v", p.Name, err)
 			scanReply(w, http.StatusInternalServerError, deskFailedText, "bad")

@@ -112,7 +112,10 @@ func (s *Server) recordAs(ctx context.Context, p Person, action, target, detail 
 }
 
 // ownJob notes that the person of the request sent job id. A failure to note it
-// is reported on stderr: the job is printed either way and then is nobody's.
+// is reported on stderr, as the job is printed either way. The note of the
+// number then stays as it was: none, so the job is nobody's, or, when CUPS
+// started its numbers over, the one of whoever sent the earlier job of that
+// number, who then counts as the owner of this one too.
 func (s *Server) ownJob(r *http.Request, id int) {
 	if s.deps.Store == nil {
 		return

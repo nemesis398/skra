@@ -649,7 +649,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
 	go s.runScan(jctx, d, j, c, set, s.holdIdle())
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
 
@@ -666,7 +666,7 @@ func (s *Server) setScan(d *desk, j *scanJob, msg, class string, running bool) {
 	d.scanMu.Lock()
 	j.msg, j.class, j.running = msg, class, running
 	d.scanMu.Unlock()
-	s.hub.Refresh()
+	d.refresh()
 }
 
 // runScan is the background job: it starts the scan and takes the pages into
@@ -845,6 +845,13 @@ func (s *Server) keptScans(d *desk) []*scan.Session {
 	if err != nil {
 		log.Printf("skra: listing the scans: %v", err)
 		return nil
+	}
+	if d.unresumed.CompareAndSwap(true, false) {
+		// A send of this process has a wait of its own, or gets one.
+		s.resumeList(d, slices.DeleteFunc(slices.Clone(list), func(sess *scan.Session) bool {
+			send, ok := sess.Send()
+			return !ok || !send.At.Before(s.born)
+		}))
 	}
 	var out []*scan.Session
 	for _, sess := range list {
@@ -1113,7 +1120,7 @@ func (s *Server) editPage(w http.ResponseWriter, r *http.Request, edit func(*sca
 		scanReply(w, http.StatusInternalServerError, failed, "bad")
 		return
 	}
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, fmt.Sprintf(done, n), "")
 }
 
@@ -1230,7 +1237,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	}
 	d.forget(sess.ID)
 	s.record(r, "scan.save", strings.Join(paths, ", "), detail, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
 		" in "+filepath.Base(folder)+".", "")
 }
@@ -1256,6 +1263,6 @@ func (s *Server) discardScan(w http.ResponseWriter, r *http.Request) {
 	}
 	d.forget(sess.ID)
 	s.record(r, "scan.discard", sess.Scanner.Name, plural(n, "page", "pages")+" · scan "+sess.ID, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, "Discarded the scan and its "+plural(n, "page", "pages")+".", "")
 }
