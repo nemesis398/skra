@@ -3,6 +3,7 @@
 package cups
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -79,6 +80,21 @@ func (c *Client) Modify(ctx context.Context, name string, ch Changes) error {
 		return err
 	}
 	_, err = c.Do(ctx, "/admin/", req.Printer(attrs...), nil)
+	return err
+}
+
+// ppdFormat is the document type of a queue's PPD.
+const ppdFormat = "application/vnd.cups-ppd"
+
+// SetPPD replaces a queue's PPD with ppd, sent as the document of
+// CUPS-Add-Modify-Printer.
+func (c *Client) SetPPD(ctx context.Context, printer string, ppd []byte) error {
+	req, err := queueRequest(ipp.OpCUPSAddModifyPrinter, printer)
+	if err != nil {
+		return err
+	}
+	req.Op(ipp.Mime("document-format", ppdFormat))
+	_, err = c.Do(ctx, "/admin/", req, bytes.NewReader(ppd))
 	return err
 }
 
