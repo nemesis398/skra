@@ -38,6 +38,21 @@ func (p Page) Edited() bool {
 	return p.MirrorX || p.MirrorY || p.Straighten != 0 || p.Crop != nil || len(p.Boxes) > 0
 }
 
+// ViewKey tells how the page lies in its picture: its turn, mirror, angle and
+// crop. An area drawn on the picture only means what it says while this is the
+// same, so whoever sends one sends the key it was drawn under.
+func (p Page) ViewKey() string {
+	return hashKey(struct {
+		Rotate           int
+		MirrorX, MirrorY bool
+		Straighten       float64
+		Crop             *Rect
+	}{p.Rotate, p.MirrorX, p.MirrorY, p.Straighten, p.Crop})
+}
+
+// Key names a box by its corners.
+func (q Quad) Key() string { return hashKey(q) }
+
 // EditKey is the empty string for a page without edits. Otherwise it is
 // twelve hex digits of a hash of the edits, so a page's picture address
 // changes when its edits do and stays the same when only its turn or skip
@@ -52,7 +67,12 @@ func (p Page) EditKey() string {
 		Crop             *Rect
 		Boxes            []Quad
 	}{p.MirrorX, p.MirrorY, p.Straighten, p.Crop, p.Boxes}
-	data, err := json.Marshal(edits)
+	return hashKey(edits)
+}
+
+// hashKey is twelve hex digits of a hash of v.
+func hashKey(v any) string {
+	data, err := json.Marshal(v)
 	if err != nil {
 		// A page that passed the checks never reaches this, but a key must
 		// still tell such pages apart.

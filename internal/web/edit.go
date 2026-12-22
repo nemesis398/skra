@@ -21,6 +21,10 @@ type editRefusal string
 
 func (r editRefusal) Error() string { return string(r) }
 
+// errPageChanged refuses an area that was drawn on a picture of the page as it
+// was before its last turn, mirror, angle or crop.
+var errPageChanged = errors.New("the page has changed since the area was drawn")
+
 const rectEps = 1e-9
 
 // editPointView and editBoxView are the edits route's JSON: points and boxes
@@ -43,6 +47,7 @@ type pageEditsView struct {
 	Straighten float64       `json:"straighten"`
 	Crop       *editRectView `json:"crop"`
 	Boxes      []editBoxView `json:"boxes"`
+	Keys       []string      `json:"keys"` // the name of each box, to remove it by
 }
 
 // uprightPoint maps a point of the shown page, with only its quarter turn
@@ -194,6 +199,10 @@ func (s *Server) pageUpdate(w http.ResponseWriter, r *http.Request, action, done
 			scanReply(w, http.StatusBadRequest, refusal.Error(), "bad")
 			return
 		}
+		if errors.Is(err, errPageChanged) {
+			scanReply(w, http.StatusConflict, changedPageText, "need")
+			return
+		}
 		s.editFailed(w, d, sess, what, err, failed)
 		return
 	}
@@ -220,7 +229,7 @@ func (s *Server) pageEdits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := pages[n-1]
-	view := pageEditsView{Straighten: p.Straighten, Boxes: make([]editBoxView, 0, len(p.Boxes))}
+	view := pageEditsView{Straighten: p.Straighten, Boxes: make([]editBoxView, 0, len(p.Boxes)), Keys: make([]string, 0, len(p.Boxes))}
 	if p.Crop != nil {
 		r := rectCorners(p, p.Crop.X, p.Crop.Y, p.Crop.W, p.Crop.H, shownPoint)
 		view.Crop = &editRectView{X: r.X, Y: r.Y, W: r.W, H: r.H}
@@ -232,6 +241,7 @@ func (s *Server) pageEdits(w http.ResponseWriter, r *http.Request) {
 			b[i] = editPointView{X: v.X, Y: v.Y}
 		}
 		view.Boxes = append(view.Boxes, b)
+		view.Keys = append(view.Keys, box.Key())
 	}
 	data, err := json.Marshal(view)
 	if err != nil {
@@ -287,7 +297,8 @@ func (s *Server) edgePage(w http.ResponseWriter, r *http.Request) {
 }
 
 // cropPage crops a page to a rectangle drawn on the straightened, uncropped
-// page as shown, or brings the whole page back with whole=true.
+// page as shown, or brings the whole page back with whole=true. view is the
+// ViewKey of the page the rectangle was drawn on.
 func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
 	whole := r.PostFormValue("whole")
 	if whole != "" && whole != "true" && whole != "false" {
@@ -302,6 +313,7 @@ func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
 			})
 		return
 	}
+	view := r.PostFormValue("view")
 	x, y, width, height, refusal := readRect(r, "crop")
 	if refusal != "" {
 		scanReply(w, http.StatusBadRequest, refusal, "bad")
@@ -313,6 +325,9 @@ func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pageUpdate(w, r, "scan.crop", "Cropped page %d.", "Could not crop the page. Try again.",
 		func(p *scan.Page) error {
+			if p.ViewKey() != view {
+				return errPageChanged
+			}
 			c := storedCrop(*p, x, y, width, height)
 			if c.W < 0.01 || c.H < 0.01 || c.X < 0 || c.Y < 0 || c.X+c.W > 1+rectEps || c.Y+c.H > 1+rectEps {
 				return editRefusal("The crop must lie inside the page and keep at least one percent in each direction.")
@@ -338,25 +353,19 @@ func (s *Server) straightenPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // blackPage adds a black box drawn on the page as shown, stored in the
-// scanned picture through ToSource, or removes box remove=<index>.
+// scanned picture through ToSource, or removes the box named by remove. view
+// is the ViewKey of the page the box was drawn on; a box to remove is named by
+// its corners, so a second click cannot take its neighbor.
 func (s *Server) blackPage(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		scanReply(w, http.StatusBadRequest, "The form could not be read. Reload the page and try again.", "bad")
 		return
 	}
 	if vals, removing := r.PostForm["remove"]; removing {
-		raw := ""
-		if len(vals) > 0 {
-			raw = strings.TrimSpace(vals[0])
-		}
-		index, err := strconv.Atoi(raw)
-		if err != nil || index < 0 {
-			scanReply(w, http.StatusBadRequest, "Pick a black box of the page to remove.", "bad")
-			return
-		}
 		s.pageUpdate(w, r, "scan.black", "Removed the black box from page %d.", "Could not remove the black box. Try again.",
 			func(p *scan.Page) error {
-				if index >= len(p.Boxes) {
+				index := slices.IndexFunc(p.Boxes, func(q scan.Quad) bool { return q.Key() == vals[0] })
+				if index < 0 {
 					return editRefusal("There is no such black box on this page. Look at the page again.")
 				}
 				p.Boxes = slices.Delete(p.Boxes, index, index+1)
@@ -364,6 +373,7 @@ func (s *Server) blackPage(w http.ResponseWriter, r *http.Request) {
 			})
 		return
 	}
+	view := r.PostFormValue("view")
 	x, y, width, height, refusal := readRect(r, "box")
 	if refusal != "" {
 		scanReply(w, http.StatusBadRequest, refusal, "bad")
@@ -371,6 +381,9 @@ func (s *Server) blackPage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pageUpdate(w, r, "scan.black", "Blacked out an area on page %d.", "Could not black out the area. Try again.",
 		func(p *scan.Page) error {
+			if p.ViewKey() != view {
+				return errPageChanged
+			}
 			if len(p.Boxes) >= 200 {
 				return editRefusal("A page holds at most 200 boxes.")
 			}

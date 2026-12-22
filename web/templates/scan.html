@@ -87,7 +87,7 @@
 {{end}}<div class="strip">
 {{- range .Pages}}<div class="pg" draggable="true">
 {{- /* the picture opens the large view */ -}}
-<button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" alt="page {{.N}}"></button>
+<button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" data-view="{{.View}}" alt="page {{.N}}"></button>
 {{- ""}}<div class="pgbar">
 {{- if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="-90" title="Turn page {{.N}} to the left" aria-label="Turn page {{.N}} to the left"><i>&#xF0465;</i></button>{{end -}}
 <span class="n">{{.N}}</span>

@@ -55,6 +55,7 @@ const (
 	scanUnreadable    = "skrá cannot read that scan. Reload the page."
 	noPageText        = "There is no such page in this scan. Reload the page."
 	movedPageText     = "The pages moved up since. Look at the page again."
+	changedPageText   = "The page has changed since. Look at it and draw again."
 	noPagesText       = "There are no pages to save."
 	noFolderText      = "Scans have no folder to go to. Set scan_folder in the config."
 	pickFormatText    = "Pick PDF, PNG or JPEG."
@@ -386,6 +387,7 @@ type pageView struct {
 	N, Rotate int
 	File      string
 	Key       string
+	View      string
 	ASN       int
 	Sheet     string
 }
@@ -410,7 +412,7 @@ func (d *desk) scanViews() []scanJobView {
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), ASN: p.ASN, Sheet: p.Sheet})
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), View: p.ViewKey(), ASN: p.ASN, Sheet: p.Sheet})
 		}
 		r.v.Needs = d.scanNeeds(r.sess)
 		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {

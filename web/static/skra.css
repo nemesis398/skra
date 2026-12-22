@@ -217,6 +217,7 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .varea { flex:1; min-height:0; overflow:auto; display:flex; padding:14px; }
 .vpage { position:relative; flex:none; margin:auto; cursor:zoom-in; }
 .vpage.big { cursor:zoom-out; }
+.th img, .vpage img { image-orientation:none; } /* the server reads the picture without its orientation tag */
 .vpage img { position:absolute; left:50%; top:50%; transform:translate(-50%, -50%); }
 .vpage img.turn90 { transform:translate(-50%, -50%) rotate(90deg); }
 .vpage img.turn180 { transform:translate(-50%, -50%) rotate(180deg); }
