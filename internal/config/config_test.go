@@ -432,3 +432,46 @@ func TestFolderByName(t *testing.T) {
 		t.Error("a Config without folders found one")
 	}
 }
+
+func TestASNRangeConfig(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `{"asn_range":{"from":1,"to":9999,"printed":189}}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ASNRange == nil || *cfg.ASNRange != (ASNRange{From: 1, To: 9999, Printed: 189}) {
+		t.Errorf("ASNRange = %+v", cfg.ASNRange)
+	}
+	if cfg.ASNElsewhere {
+		t.Error("ASNElsewhere = true without the key")
+	}
+	for _, body := range []string{
+		`{"asn_range":{"from":1,"to":2,"printed":0}}`,
+		`{"asn_range":{"from":1,"to":2,"printed":2}}`,
+		`{"asn_range":{"from":5000,"to":9999}}`,
+		`{"asn_range":{"from":1,"to":99999,"printed":99999}}`,
+	} {
+		if _, err := Load(writeConfig(t, body)); err != nil {
+			t.Errorf("valid %s: %v", body, err)
+		}
+	}
+	for _, body := range []string{
+		`{"asn_range":{"from":0,"to":9999,"printed":0}}`,
+		`{"asn_range":{"from":1,"to":100000,"printed":0}}`,
+		`{"asn_range":{"from":10,"to":10,"printed":9}}`,
+		`{"asn_range":{"from":10,"to":5,"printed":9}}`,
+		`{"asn_range":{"from":10,"to":99,"printed":8}}`,
+		`{"asn_range":{"from":10,"to":99,"printed":100}}`,
+	} {
+		_, err := Load(writeConfig(t, body))
+		if err == nil || !strings.Contains(err.Error(), "asn_range") {
+			t.Errorf("%s: err = %v, want one naming asn_range", body, err)
+		}
+	}
+	cfg, err = Load(writeConfig(t, `{"asn_elsewhere":true}`))
+	if err != nil {
+		t.Fatalf("Load asn_elsewhere: %v", err)
+	}
+	if cfg.ASNRange != nil || !cfg.ASNElsewhere {
+		t.Errorf("ASNRange = %+v, ASNElsewhere = %v", cfg.ASNRange, cfg.ASNElsewhere)
+	}
+}

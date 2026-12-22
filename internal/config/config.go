@@ -42,6 +42,13 @@ type Config struct {
 	// Paperless is the Paperless-ngx scans are sent to. Nil when the key is
 	// absent.
 	Paperless *Paperless `json:"paperless"`
+	// ASNRange is the range of archive serial numbers this skrá prints on
+	// labels. Nil when the key is absent, and then the Settings tab has no
+	// label section.
+	ASNRange *ASNRange `json:"asn_range"`
+	// ASNElsewhere says another skrá prints this Paperless's labels, so the
+	// Settings tab says where they are made when Paperless is set up too.
+	ASNElsewhere bool `json:"asn_elsewhere"`
 
 	// idle is IdleExit as Load parsed it.
 	idle time.Duration
@@ -95,6 +102,15 @@ func (c Config) Folder(name string) (Folder, bool) {
 type Paperless struct {
 	URL       string `json:"url"`
 	TokenFile string `json:"token_file"`
+}
+
+// ASNRange is the archive serial numbers skrá hands out for labels: from and
+// to are the ends of the range, and printed is the last number printed before
+// skrá kept the record in its store, 0 when there was none.
+type ASNRange struct {
+	From    int `json:"from"`
+	To      int `json:"to"`
+	Printed int `json:"printed"`
 }
 
 func defaults() Config {
@@ -252,6 +268,27 @@ func validate(cfg Config) error {
 		if err := checkPaperlessURL(cfg.Paperless.URL); err != nil {
 			return fmt.Errorf("paperless.url: %w", err)
 		}
+	}
+	if cfg.ASNRange != nil {
+		if err := checkASNRange(*cfg.ASNRange); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkASNRange requires the label range to hold five digit numbers and the
+// last printed number to be 0 or between one before the start and the end.
+func checkASNRange(r ASNRange) error {
+	switch {
+	case r.From < 1:
+		return fmt.Errorf("asn_range.from: %d is below 1", r.From)
+	case r.To > 99999:
+		return fmt.Errorf("asn_range.to: %d is above 99999", r.To)
+	case r.From >= r.To:
+		return fmt.Errorf("asn_range: from %d must be below to %d", r.From, r.To)
+	case r.Printed != 0 && r.Printed < r.From-1 || r.Printed > r.To:
+		return fmt.Errorf("asn_range.printed: %d is not between %d and %d", r.Printed, r.From-1, r.To)
 	}
 	return nil
 }

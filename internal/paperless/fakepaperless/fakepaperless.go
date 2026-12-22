@@ -16,6 +16,7 @@ package fakepaperless
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -579,8 +580,7 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(r.URL.Query().Get("page_size")); err == nil && n > 0 {
 		size = n
 	}
-	// Like Paperless, the answer holds only the fields the query names, and
-	// the newest document comes first.
+	// Like Paperless, the answer holds only the fields the query names.
 	var only []string
 	if fields := r.URL.Query().Get("fields"); fields != "" {
 		only = strings.Split(fields, ",")
@@ -593,10 +593,35 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 			asn = -1
 		}
 	}
+	var gte, lte *int
+	if v := r.URL.Query().Get("archive_serial_number__gte"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			n = -1
+		}
+		gte = &n
+	}
+	if v := r.URL.Query().Get("archive_serial_number__lte"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			n = -1
+		}
+		lte = &n
+	}
 	f.mu.Lock()
-	var found []map[string]any
+	type foundDoc struct {
+		doc doc
+		row map[string]any
+	}
+	var found []foundDoc
 	for _, d := range f.docs {
 		if wantASN != "" && d.ASN != asn {
+			continue
+		}
+		if gte != nil && d.ASN < *gte {
+			continue
+		}
+		if lte != nil && (d.ASN <= 0 || d.ASN > *lte) {
 			continue
 		}
 		if f.filed(d) && (want == "" || strings.EqualFold(d.FileName, want)) {
@@ -615,12 +640,27 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			found = append(found, all)
+			found = append(found, foundDoc{d, all})
 		}
 	}
 	f.mu.Unlock()
-	slices.Reverse(found) // the documents are kept oldest first
-	page(w, r, found, size)
+	switch r.URL.Query().Get("ordering") {
+	case "-archive_serial_number":
+		slices.SortStableFunc(found, func(a, b foundDoc) int {
+			return cmp.Compare(b.doc.ASN, a.doc.ASN)
+		})
+	case "archive_serial_number":
+		slices.SortStableFunc(found, func(a, b foundDoc) int {
+			return cmp.Compare(a.doc.ASN, b.doc.ASN)
+		})
+	default:
+		slices.Reverse(found) // the documents are kept oldest first, newest first as Paperless answers
+	}
+	rows := make([]map[string]any, len(found))
+	for i, fd := range found {
+		rows[i] = fd.row
+	}
+	page(w, r, rows, size)
 }
 
 // pipeListener is a net.Listener whose connections are net.Pipe pairs, so

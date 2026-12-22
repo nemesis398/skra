@@ -620,6 +620,11 @@ func (stuckPaperless) ByASN(ctx context.Context, _ int) (paperless.Document, boo
 	<-ctx.Done()
 	return paperless.Document{}, false, ctx.Err()
 }
+
+func (stuckPaperless) HighestASN(ctx context.Context, _, _ int) (int, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
 func (stuckPaperless) DocumentURL(int) string { return "" }
 
 func TestScanTabDoesNotWaitOnPaperless(t *testing.T) {

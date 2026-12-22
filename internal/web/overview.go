@@ -140,6 +140,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 		data.V.Scan = s.scanPage(d)
 	}
 	data.V.PresetsOn = d.presets != ""
+	s.fillASN(r.Context(), s.person(r).Name, d, &data.V)
 	if err := s.tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "Could not render the page.", http.StatusInternalServerError)
 		return
@@ -221,6 +222,10 @@ type view struct {
 	// PresetsOn says the config has a presets file; the Settings tab shows
 	// its tree only then.
 	PresetsOn bool
+	// ASN is the Settings tab's label section, nil without asn_range.
+	ASN *asnView
+	// ASNNote says labels are made on another skrá.
+	ASNNote bool
 }
 
 // moveTarget is a queue the move dialog offers.
