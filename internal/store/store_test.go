@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,7 +173,7 @@ func TestReopenKeepsEvents(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	var v int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 2 {
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 3 {
 		t.Errorf("user_version = %d, %v", v, err)
 	}
 }
@@ -396,5 +397,135 @@ func TestJobOwnerInADatabaseOfVersion1(t *testing.T) {
 	}
 	if got := ownerOf(t, s, 8); got != "mika" {
 		t.Errorf("owner of job 8 = %q", got)
+	}
+}
+
+func TestASNRanges(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ReserveASN(ctx, "anna", 189, 189, 9999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (ASNRange{Person: "anna", First: 190, Last: 378}) {
+		t.Errorf("first range = %+v", got)
+	}
+	if high, err := s.HighestPrinted(ctx); err != nil || high != 378 {
+		t.Errorf("HighestPrinted = %d, %v; want 378", high, err)
+	}
+	if ranges, err := s.PrintedRanges(ctx, "anna"); err != nil || len(ranges) != 1 || ranges[0] != got {
+		t.Errorf("PrintedRanges(anna) = %+v, %v", ranges, err)
+	}
+	if ranges, err := s.PrintedRanges(ctx, "ben"); err != nil || len(ranges) != 0 {
+		t.Errorf("PrintedRanges(ben) = %+v, %v", ranges, err)
+	}
+	got, err = s.ReserveASN(ctx, "ben", 189, 189, 9999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (ASNRange{Person: "ben", First: 379, Last: 567}) {
+		t.Errorf("second range = %+v", got)
+	}
+	// Two callers at once each get their own range.
+	start := make(chan struct{})
+	var (
+		wg   sync.WaitGroup
+		rr   [2]ASNRange
+		errs [2]error
+	)
+	for i := range rr {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rr[i], errs[i] = s.ReserveASN(ctx, "mika", 0, 5, 9999)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for i := range rr {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+	}
+	if rr[0].Last+1 != rr[1].First && rr[1].Last+1 != rr[0].First {
+		t.Errorf("concurrent ranges %+v and %+v touch or overlap", rr[0], rr[1])
+	}
+	// The order does not matter, but the numbers start after 567.
+	if !((rr[0].First == 568 && rr[1].First == 573) || (rr[1].First == 568 && rr[0].First == 573)) {
+		t.Errorf("concurrent ranges = %+v, %+v; want 568 and 573", rr[0], rr[1])
+	}
+	high, err := s.HighestPrinted(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReserveASN(ctx, "anna", 0, 189, high+100); !errors.Is(err, ErrRangePastEnd) {
+		t.Errorf("ReserveASN past the end: err = %v, want ErrRangePastEnd", err)
+	}
+	if now, err := s.HighestPrinted(ctx); err != nil || now != high {
+		t.Errorf("HighestPrinted after a refusal = %d, %v; want %d", now, err, high)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if now, err := s.HighestPrinted(ctx); err != nil || now != high {
+		t.Errorf("HighestPrinted after a reopen = %d, %v; want %d", now, err, high)
+	}
+	if ranges, err := s.PrintedRanges(ctx, "anna"); err != nil || len(ranges) != 1 || ranges[0].First != 190 {
+		t.Errorf("anna's ranges after a reopen = %+v, %v", ranges, err)
+	}
+}
+
+// A database of version 2, the one before the printed label ranges, keeps its
+// events and job owners and takes ranges from then on.
+func TestASNRangesInADatabaseOfVersion2(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "skra.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE events (
+			at     INTEGER NOT NULL,
+			actor  TEXT    NOT NULL,
+			action TEXT    NOT NULL,
+			target TEXT    NOT NULL,
+			detail TEXT    NOT NULL,
+			ok     INTEGER NOT NULL
+		)`,
+		`CREATE TABLE jobs (id INTEGER PRIMARY KEY, person TEXT NOT NULL)`,
+		`INSERT INTO events VALUES (1700000000000, 'mika', 'print.file', 'Office', 'job 7', 1)`,
+		`INSERT INTO jobs VALUES (7, 'mika')`,
+		`PRAGMA user_version = 2`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.Recent(ctx, 10); err != nil || len(got) != 1 || got[0].Detail != "job 7" {
+		t.Errorf("events after the migration = %+v, %v", got, err)
+	}
+	if got, err := s.JobOwner(ctx, 7); err != nil || got != "mika" {
+		t.Errorf("owner of job 7 = %q, %v", got, err)
+	}
+	if got, err := s.ReserveASN(ctx, "mika", 189, 189, 9999); err != nil || got.First != 190 || got.Last != 378 {
+		t.Errorf("ReserveASN = %+v, %v", got, err)
 	}
 }

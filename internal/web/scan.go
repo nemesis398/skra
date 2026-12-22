@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/scan"
 )
@@ -160,6 +161,7 @@ type scanJob struct {
 
 	running    bool
 	gone       bool
+	complete   bool // the scan took all its pages, neither stopped nor failed
 	busy       bool
 	sendHeld   bool
 	msg, class string
@@ -188,6 +190,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/upright", s.uprightScan)
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
+	mux.HandleFunc("POST /scan/{id}/print", s.printScan)
 	mux.HandleFunc("POST /scan/{id}/discard", s.discardScan)
 	s.folderRoutes(mux)
 	s.paperlessRoutes(mux)
@@ -404,6 +407,7 @@ type scanJobView struct {
 	DPI                     int
 	Running, Gone, Busy     bool
 	Upright                 bool // the pages can be turned upright by Tesseract
+	Complete                bool // the last scan took all its pages
 	Pages                   []pageView
 	Out                     int // pages that go out, without those left out
 	Needs                   []needView
@@ -443,7 +447,7 @@ func (d *desk) scanViews() []scanJobView {
 	d.scanMu.Lock()
 	rows := make([]row, 0, len(d.scanJobs))
 	for id, j := range d.scanJobs {
-		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone, Busy: j.busy, Upright: d.s.uprightAvailable(),
+		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone, Complete: j.complete, Busy: j.busy, Upright: d.s.uprightAvailable(),
 			Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
 	}
 	d.scanMu.Unlock()
@@ -508,7 +512,7 @@ func (d *desk) scanRunning(id string) bool {
 // scanRequest is a start form that passed the checks that need no scanner.
 type scanRequest struct {
 	scanner, source, color string
-	duplex                 bool
+	duplex, copy           bool
 	blank                  string
 	resolution             int
 	size                   paperSize
@@ -531,6 +535,13 @@ func parseScanForm(f url.Values) (scanRequest, string) {
 	}
 	if req.duplex && req.source != "Feeder" {
 		return req, "Only the feeder scans both sides."
+	}
+	switch f.Get("copy") {
+	case "true":
+		req.copy = true
+	case "false", "":
+	default:
+		return req, "Copy is true or false."
 	}
 	switch f.Get("blank") {
 	case "leave-out", "keep":
@@ -589,7 +600,13 @@ func scanSettingsFor(req scanRequest, caps escl.Caps) (escl.Settings, string) {
 		return escl.Settings{}, "This scanner does not take A3."
 	}
 	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution}
-	if req.size.Name == "Auto" {
+	// A copy takes whole pages, so Auto has no edge to find; it counts as A4,
+	// cut to the scanner's largest smaller area below.
+	size := req.size
+	if req.copy && size.Name == "Auto" {
+		size = scanSizes[slices.IndexFunc(scanSizes, func(p paperSize) bool { return p.Name == "A4" })]
+	}
+	if size.Name == "Auto" {
 		set.Width, set.Height = caps.MaxArea(req.source)
 		if set.Width <= 0 {
 			set.Width = 2480
@@ -599,7 +616,7 @@ func scanSettingsFor(req scanRequest, caps escl.Caps) (escl.Settings, string) {
 		}
 		return set, ""
 	}
-	set.Width, set.Height = req.size.W, req.size.H
+	set.Width, set.Height = size.W, size.H
 	if caps.MaxWidth > 0 {
 		set.Width = min(set.Width, caps.MaxWidth)
 	}
@@ -642,25 +659,28 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 
 	// A session that is gone, such as one a scan discarded because it took
 	// no page, leaves nothing to scan more into: the scan starts a new one.
+	// A copy always starts a new scan of its own.
 	var sess *scan.Session
-	if id := r.PostForm.Get("session"); id != "" {
-		var err error
-		sess, err = d.scans.Get(id)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			sess = nil
-		case err != nil:
-			scanReply(w, http.StatusBadRequest, "That is not a scan. Reload the page and try again.", "bad")
-			return
-		case d.scanRunning(id):
-			scanReply(w, http.StatusConflict, scanRunningText, "need")
-			return
-		case d.scanBusy(id):
-			scanReply(w, http.StatusConflict, scanBusyText, "need")
-			return
-		case sending(sess):
-			scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
-			return
+	if !req.copy {
+		if id := r.PostForm.Get("session"); id != "" {
+			var err error
+			sess, err = d.scans.Get(id)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				sess = nil
+			case err != nil:
+				scanReply(w, http.StatusBadRequest, "That is not a scan. Reload the page and try again.", "bad")
+				return
+			case d.scanRunning(id):
+				scanReply(w, http.StatusConflict, scanRunningText, "need")
+				return
+			case d.scanBusy(id):
+				scanReply(w, http.StatusConflict, scanBusyText, "need")
+				return
+			case sending(sess):
+				scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
+				return
+			}
 		}
 	}
 	if sess != nil && len(sess.PageList()) == 0 {
@@ -744,11 +764,14 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
-	turn := req.turn
-	if turn == "none" {
-		turn = ""
+	want := scan.Wants{Edge: req.size.Name == "Auto", Blank: req.blank == "leave-out", Turn: req.turn}
+	if req.turn == "none" {
+		want.Turn = ""
 	}
-	go s.runScan(jctx, d, j, c, set, scan.Wants{Edge: req.size.Name == "Auto", Blank: req.blank == "leave-out", Turn: turn}, s.holdIdle())
+	if req.copy {
+		want = scan.Wants{} // whole pages: no auto crop, no turning, nothing left out as blank
+	}
+	go s.runScan(jctx, d, j, c, set, want, s.holdIdle())
 	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
@@ -811,6 +834,7 @@ func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClie
 	msg, class := scanOutcome(ctx, err, n)
 	d.scanMu.Lock()
 	j.gone = gone
+	j.complete = err == nil && n > 0
 	d.scanMu.Unlock()
 	s.setScan(d, j, msg, class, false)
 	close(j.done)
@@ -881,6 +905,10 @@ type scanPageView struct {
 	Dest      segView
 	// Presets says there is a presets file: the page has the preset row.
 	Presets bool
+	// CopyPresets are the print presets the copy button offers, or the
+	// sentence why the file cannot be read.
+	CopyPresets        []presetOption
+	CopyPresetsProblem string
 	// Picker says there is a folder root: the save row offers another folder
 	// and the page has its panel.
 	Picker bool
@@ -909,6 +937,9 @@ func (s *Server) scanPage(d *desk) *scanPageView {
 		Format:  segFirst("format", slices.Clone(saveFormats), "pdf"),
 		Presets: d.presets != "",
 		Picker:  len(d.roots) > 0,
+	}
+	if v.Presets {
+		v.CopyPresets, _, v.CopyPresetsProblem = d.printPresetList()
 	}
 	if d.paperless != nil {
 		v.Paperless = true
@@ -1504,6 +1535,135 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
 		" in "+folderParam(folder.path)+".", "")
+}
+
+// printScan prints the pages of a scan that go out as one PDF on a queue,
+// with the fields of the print row or a print preset. The page prints a copy
+// with copy=true, and that scan is discarded once CUPS has the job. Any other
+// scan stays until it is saved or discarded, a copy whose print failed too.
+func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	defer release()
+	r.Body = http.MaxBytesReader(w, r.Body, presetFormLimit)
+	if err := r.ParseForm(); err != nil {
+		scanReply(w, http.StatusBadRequest, "That form is too big or not readable.", "bad")
+		return
+	}
+	if !d.waitLook(r.Context(), sess) {
+		return
+	}
+	if len(sess.OutPages()) == 0 {
+		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), printTimeout)
+	defer cancel()
+
+	form := r.PostForm
+	isCopy := form.Get("copy") == "true"
+	var (
+		p     cups.Printer
+		all   []cups.Printer
+		notes []string
+	)
+	if preset := strings.TrimSpace(form.Get("preset")); preset != "" {
+		fallback := strings.TrimSpace(form.Get("printer"))
+		if fallback == "" {
+			if def, err := s.deps.CUPS.Default(ctx); err == nil {
+				fallback = def
+			}
+		}
+		ans, target, have, queues, ref := s.printPresetAt(ctx, d, []string{preset}, fallback)
+		if ref != nil {
+			class := "need"
+			if ref.Status >= 500 {
+				class = "bad"
+			}
+			scanReply(w, ref.Status, ref.Text, class)
+			return
+		}
+		notes = ans.Notes
+		form = printFieldsOf(ans)
+		all = queues
+		if have {
+			p = target
+		} else if fallback != "" {
+			pp, a, ok := s.resolveName(ctx, w, fallback)
+			if !ok {
+				return
+			}
+			p, all = pp, a
+		} else {
+			scanReply(w, http.StatusBadRequest, noPrinterText, "bad")
+			return
+		}
+	} else {
+		name := strings.TrimSpace(form.Get("printer"))
+		if name == "" {
+			def, err := s.deps.CUPS.Default(ctx)
+			if err != nil {
+				queueFailed(w, "", err)
+				return
+			}
+			name = def
+		}
+		if name == "" {
+			scanReply(w, http.StatusBadRequest, noPrinterText, "bad")
+			return
+		}
+		pp, a, ok := s.resolveName(ctx, w, name)
+		if !ok {
+			return
+		}
+		p, all = pp, a
+	}
+	qo := s.queueOptions(ctx, p.Name)
+	opts, problem := printJobOptions(form, p, qo)
+	if problem != "" {
+		scanReply(w, http.StatusBadRequest, problem, "bad")
+		return
+	}
+
+	name := scan.FileName("", s.now(), "pdf")
+	f, _, err := sess.SendPDF()
+	if err != nil {
+		log.Printf("skra: building the PDF of scan %s: %v", sess.ID, err)
+		s.record(r, "scan.print", p.Name, "scan "+sess.ID, err)
+		scanReply(w, http.StatusInternalServerError, "Could not make the PDF of the scan. Try again.", "bad")
+		return
+	}
+	defer f.Close()
+	id, err := s.deps.CUPS.Print(ctx, p.Name, name, "application/pdf", opts, f)
+	if err == nil && id > 0 {
+		s.ownJob(r, id)
+	}
+	s.record(r, "scan.print", p.Name, fmt.Sprintf("scan %s as job %d", sess.ID, id), err)
+	s.hub.Refresh()
+	if err != nil {
+		msg := err.Error()
+		if len(notes) > 0 {
+			msg += " " + strings.Join(notes, " ")
+		}
+		scanReply(w, http.StatusBadGateway, msg, "bad")
+		return
+	}
+	msg := sentJobText(name, shortOf(all, p.Name), id)
+	if len(notes) > 0 {
+		msg += " " + strings.Join(notes, " ")
+	}
+	if isCopy && id > 0 {
+		if derr := d.scans.Discard(sess.ID); derr != nil && !errors.Is(derr, os.ErrNotExist) {
+			log.Printf("skra: discarding the printed copy %s: %v", sess.ID, derr)
+		} else {
+			d.forget(sess.ID)
+		}
+		d.refresh()
+	}
+	scanReply(w, http.StatusOK, msg, "")
 }
 
 // discardScan deletes the scan and its pages.

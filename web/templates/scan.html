@@ -6,7 +6,7 @@
      scan.js shows it while the shown scan has pages. Above it, with
      Paperless, scan.js draws the fragment's lines of the filed sends and of
      the scans whose send did not end in Paperless. */}}
-{{define "scanpage"}}{{with .Scan}}{{if .Unsaved}}<div id="scan-unsaved"><div class="sec"><b>unsaved</b><span class="rule"></span></div>
+{{define "scanpage"}}{{$v := .}}{{with .Scan}}{{if .Unsaved}}<div id="scan-unsaved"><div class="sec"><b>unsaved</b><span class="rule"></span></div>
 {{range .Unsaved}}<div class="unsaved" data-unsaved="{{.ID}}"><span>An unsaved scan from {{.From}} with {{.Pages}}.{{with .Note}} {{.}}{{end}}</span>{{if .Waiting}}<span class="wait">waiting for Paperless</span>{{else}}{{template "keptbtns" .}}{{end}}</div>
 {{end}}</div>{{end}}{{end}}<div class="sec"><b>scan</b><span class="rule"></span></div>
 <div class="panel" id="scan">
@@ -15,7 +15,7 @@
   {{end}}{{end}}<div class="frow"><label class="k" for="scan-scanner">scanner</label><span id="scan-scanners" data-src="/scan/scanners"><span class="wait">looking for scanners</span></span><span class="btns"><span class="src" data-from="scanner"></span><button type="button" class="btn sm" data-scan="find">look again</button></span></div>
   <div id="scan-form"></div>
   <div class="scanmsg" id="scan-note" hidden></div>
-  <div class="row"><button type="button" class="btn" data-scan="stop" hidden>stop</button><button type="button" class="btn go" data-scan="start" disabled><span>scan</span></button></div>
+  <div class="row"><button type="button" class="btn" data-scan="stop" hidden>stop</button>{{if $v.Scan.Presets}}<label class="k" for="copy-preset">copy preset</label>{{if $v.Scan.CopyPresetsProblem}}<span class="wait need">{{$v.Scan.CopyPresetsProblem}}</span>{{else}}<select class="f" id="copy-preset"><option value="" selected>the queue's own settings</option>{{range $v.Scan.CopyPresets}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{end}}{{end}}<button type="button" class="btn" data-scan="copy" disabled>copy</button><button type="button" class="btn go" data-scan="start" disabled><span>scan</span></button></div>
 </div>
 <div class="sec"><b>pages</b><span class="rule"></span></div>
 <div id="scan-job"><div class="empty">The pages show here as they come from the scanner.</div></div>
@@ -28,7 +28,12 @@
   <div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">saves</span><span class="path" id="scan-path">{{.Folder}}</span></div>
   {{if .Paperless}}<div id="scan-paperless-slot" hidden></div>
   {{end}}<div class="scanmsg" id="save-note" hidden></div>
-  <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?">discard</button>{{if .Presets}}<button type="button" class="btn" data-scan="preset" title="Keep these settings as a preset">save as preset</button>{{end}}<button type="button" class="btn go" data-scan="save">save</button></div>
+  <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?">discard</button>{{if .Presets}}<button type="button" class="btn" data-scan="preset" title="Keep these settings as a preset">save as preset</button>{{end}}<button type="button" class="btn" data-scan="print">print this scan</button><button type="button" class="btn go" data-scan="save">save</button></div>
+</div><div class="dialog" id="scan-print" role="dialog" aria-modal="true" aria-labelledby="scan-print-title" hidden>
+  <h4 id="scan-print-title">Print this scan</h4>
+  {{template "opts" $v}}
+  <div class="scanmsg" id="scan-print-note" hidden></div>
+  <div class="row wrap"><button type="button" class="btn" data-scan="print-cancel">cancel</button><button type="button" class="btn go" data-scan="print-go">print</button></div>
 </div>{{if .Picker}}<div class="dialog" id="folder-panel" role="dialog" aria-modal="true" aria-labelledby="folder-panel-title" hidden>
   <h4 id="folder-panel-title">another folder</h4>
   <div id="folder-view"><span class="wait">looking for folders</span></div>
@@ -90,7 +95,7 @@
      Each page is its picture, turned by a class, with its number under it,
      and a click on it opens the viewer; turn and drop show while no scan
      runs. */}}
-{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-busy="{{.Busy}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-complete="{{.Complete}}" data-busy="{{.Busy}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 {{range .Needs}}<div class="scanmsg need">{{.Text}}{{if .URL}} <a href="{{.URL}}">open</a>{{end}}</div>
 {{end}}<div class="strip">

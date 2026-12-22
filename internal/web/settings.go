@@ -48,6 +48,7 @@ func (s *Server) settingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /settings/presets/delete", s.settingsDelete)
 	mux.HandleFunc("GET /settings/presets/export", s.settingsExport)
 	mux.HandleFunc("POST /settings/presets/import", s.settingsImport)
+	s.asnRoutes(mux)
 }
 
 // treeOf reads the tree a request is about.

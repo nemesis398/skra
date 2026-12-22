@@ -706,6 +706,7 @@ document.addEventListener("click", (e) => {
   if (!b) return;
   const act = b.dataset.scan;
   if (act === "start") startScan(b);
+  else if (act === "copy") startScan(b, true);
   else if (act === "more") startScan(scanButton("start"));
   else if (act === "stop" && scanSession) send(`/scan/${encodeURIComponent(scanSession)}/stop`, undefined, b);
   else if (act === "find") {
@@ -718,6 +719,9 @@ document.addEventListener("click", (e) => {
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
   else if (act === "preset") openPresetPanel();
+  else if (act === "print") openPrintScan();
+  else if (act === "print-cancel") closePrintScan();
+  else if (act === "print-go") printScanNow(b);
 });
 document.addEventListener("click", (e) => {
   if (e.target.closest('button[data-print="preset"]')) openPresetPanel();

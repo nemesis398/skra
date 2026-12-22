@@ -758,3 +758,29 @@ func TestByASN(t *testing.T) {
 		t.Fatalf("ByASN(999) = %+v, %v, %v; want none", doc, ok, err)
 	}
 }
+
+func TestHighestASN(t *testing.T) {
+	f := newFake(t)
+	for _, asn := range []int{0, 100, 150, 200, 500} {
+		f.AddDocument("Doc", asn)
+	}
+	c := newClient(t, f)
+	for _, tc := range []struct {
+		from, to, want int
+	}{
+		{1, 999, 500},
+		{100, 200, 200},
+		{151, 199, 0},
+		{1, 99, 0},
+		{201, 499, 0},
+	} {
+		got, err := c.HighestASN(t.Context(), tc.from, tc.to)
+		if err != nil || got != tc.want {
+			t.Errorf("HighestASN(%d, %d) = %d, %v; want %d", tc.from, tc.to, got, err, tc.want)
+		}
+	}
+	f.RefuseToken()
+	if _, err := c.HighestASN(t.Context(), 1, 999); err == nil {
+		t.Error("HighestASN with a refused token gave no error")
+	}
+}

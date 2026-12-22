@@ -31,6 +31,7 @@ let scanHeld = false; // a save or discard of the shown scan is on its way
 let lastScanFolder = ""; // the folder the save row held before another folder was opened
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
 let scanWaiting = null; // the scan whose send this tab last said was waiting for Paperless
+let copyPrint = null; // {id, preset} of a copy this page started and still owes a print
 const scanEmpty = $("scan-job")?.innerHTML ?? "";
 
 const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
@@ -97,6 +98,14 @@ function showScanButtons() {
   const start = scanButton("start");
   if (!start) return;
   start.disabled = scanRunning || scanHeld || scanBusy() || presetBusy || !document.querySelector("#scan-form [data-group]");
+  const copy = scanButton("copy");
+  if (copy) {
+    // A copy is a scan of its own, so it waits until the shown one is saved or
+    // discarded; otherwise that would go out of sight.
+    const open = Boolean($("scan-job").querySelector(".pg"));
+    copy.disabled = start.disabled || open;
+    copy.title = open ? "Save or discard the scan first" : "Scan and print it at once";
+  }
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
@@ -174,10 +183,15 @@ function scanFields() {
   return form;
 }
 
-async function startScan(b) {
+async function startScan(b, copy = false) {
   b.disabled = true;
   try {
-    const res = await post("/scan/start", scanFields());
+    const fields = scanFields();
+    if (copy) {
+      fields.delete("session");
+      fields.set("copy", "true");
+    }
+    const res = await post("/scan/start", fields);
     const text = (await res.text()).trim();
     if (res.status !== 202) {
       scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
@@ -186,6 +200,7 @@ async function startScan(b) {
     scanNote("");
     scanSession = text;
     scanRunning = true;
+    if (copy) copyPrint = { id: text, preset: $("copy-preset")?.value ?? "" };
     showScans(); // the first news may have come before the answer
   } catch (err) {
     say("Could not reach skrá. Is it still running?", true);
@@ -222,14 +237,99 @@ function showScans(fresh = false) {
     // page was hidden and gone with the process. A scan just started may
     // not be in the list yet, and it runs, so it stays; on a stream that
     // just connected it goes, and the next fragment brings it back.
+    if (copyPrint && copyPrint.id === scanSession) copyPrint = null;
     if (scanSession && (fresh || !scanRunning) && $("scan-job").querySelector(".scanjob")) forgetScan();
     return;
   }
   $("scan-job").replaceChildren(mine);
   scanRunning = mine.dataset.running === "true";
   if (mine.dataset.gone === "true") scanSession = "";
+  if (copyPrint && copyPrint.id === mine.dataset.session && !scanRunning) {
+    const pending = copyPrint;
+    copyPrint = null;
+    if (mine.dataset.complete === "true") printCopy(pending);
+  }
   showScanButtons();
 }
+
+// printCopy prints a copy whose scan ended well, with the print preset chosen
+// beside the button or the queue's own settings. The server discards the copy
+// once CUPS has the job; a refusal keeps it as any other scan.
+async function printCopy(pending) {
+  const form = new URLSearchParams({ copy: "true" });
+  if (pending.preset) form.set("preset", pending.preset);
+  else if (opts.printer) form.set("printer", opts.printer);
+  try {
+    const res = await post(`/scan/${encodeURIComponent(pending.id)}/print`, form);
+    const text = (await res.text()).trim();
+    if (!res.ok) {
+      scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+      return;
+    }
+    if (scanSession === pending.id) forgetScan();
+    scanNote(text, res.headers.get("X-Skra-Class") ?? "", "save-note");
+  } catch (err) {
+    scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  }
+}
+
+// --- printing the shown scan ---
+// print this scan opens the Overview's print options, the same opts fragment
+// and print.js, in a dialog for the shown scan.
+let printScanBack = null;
+const printScanOpen = () => Boolean($("scan-print")) && !$("scan-print").hidden;
+
+function showPrintScan(on) {
+  const panel = $("scan-print");
+  if (!panel) return;
+  if (on) printScanBack = document.activeElement;
+  panel.hidden = !on;
+  for (const el of panel.parentElement.children) if (el !== panel) el.inert = on;
+}
+
+function openPrintScan() {
+  if (!$("scan-print")) return;
+  renderOpts();
+  setNote($("scan-print-note"), "");
+  showPrintScan(true);
+}
+
+function closePrintScan() {
+  showPrintScan(false);
+  const back = printScanBack?.isConnected ? printScanBack : scanButton("print");
+  back?.focus?.();
+  printScanBack = null;
+}
+
+async function printScanNow(b) {
+  const id = shownJob()?.dataset.session || scanSession;
+  if (!id) return;
+  const form = new URLSearchParams(printFields());
+  const pages = opts.pages;
+  b.disabled = true;
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/print`, form);
+    const text = (await res.text()).trim();
+    if (!res.ok) {
+      setNote($("scan-print-note"), text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return;
+    }
+    clearPages(pages);
+    closePrintScan();
+    scanNote(text, res.headers.get("X-Skra-Class") ?? "", "save-note");
+  } catch (err) {
+    setNote($("scan-print-note"), "Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    if (b.isConnected) b.disabled = false;
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (printScanOpen() && e.key === "Escape") {
+    e.preventDefault();
+    closePrintScan();
+  }
+});
 
 // showFiled draws the fragment's lines of the sends Paperless filed, and of
 // the kept scans whose send ended partial or overdue, into their slot, which
@@ -256,6 +356,7 @@ function showFiled(frag) {
 
 // forgetScan clears the strip once the shown scan is saved or discarded.
 function forgetScan() {
+  if (copyPrint && copyPrint.id === scanSession) copyPrint = null;
   scanSession = "";
   scanRunning = false;
   $("scan-job").innerHTML = scanEmpty;

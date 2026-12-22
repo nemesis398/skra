@@ -785,7 +785,60 @@ async function addImport() {
   }
 }
 
+// --- ASN labels ---
+// The next free number is a fragment of its own, so asking Paperless never
+// holds up the page. A sheet comes as the answer to a post and is handed to the
+// browser as a download.
+async function loadASN() {
+  const slot = $("asn-next");
+  if (!slot?.dataset.src) return;
+  try {
+    const res = await fetch(slot.dataset.src, { cache: "no-store" });
+    const text = await res.text();
+    if (!res.ok) {
+      slot.textContent = text.trim() || `skrá answered ${res.status}.`;
+      return;
+    }
+    slot.innerHTML = text;
+  } catch (err) {
+    slot.textContent = "Could not reach skrá. Is it still running?";
+  }
+}
+
+async function downloadASN(url) {
+  const buttons = document.querySelectorAll("#settings-asn [data-asn]");
+  for (const x of buttons) x.disabled = true;
+  try {
+    const res = await post(url);
+    if (!res.ok) {
+      say((await res.text()).trim() || `skrá answered ${res.status}.`, true);
+      return;
+    }
+    const m = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") ?? "");
+    const name = m ? m[1] : "asn-labels.pdf";
+    const blob = URL.createObjectURL(await res.blob());
+    const a = mk("a");
+    a.href = blob;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blob), 10000);
+    say(`Downloaded ${name}.`);
+    setTimeout(() => location.reload(), 1000); // show the new last printed number
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+  } finally {
+    for (const x of buttons) x.disabled = false;
+  }
+}
+
 document.addEventListener("click", (e) => {
+  const sheet = e.target.closest("#settings-asn [data-asn]");
+  if (sheet) {
+    downloadASN(sheet.dataset.asn);
+    return;
+  }
   const mode = e.target.closest("#preset-edit [data-mode]");
   if (mode) {
     const r = mode.closest(".frow");
@@ -862,3 +915,4 @@ document.addEventListener("keydown", (e) => {
   }
 });
 loadTrees();
+loadASN();

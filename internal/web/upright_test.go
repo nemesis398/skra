@@ -516,7 +516,7 @@ func TestUprightLeavesAHandTurn(t *testing.T) {
 	ready := make(chan struct{})
 	rig.s.deps.Helpers = &fakeCodes{upright: func(int, string) (int, bool, error) {
 		<-ready
-		if err := sess.Rotate(1, 180); err != nil {
+		if err := sess.Rotate(1, -90); err != nil {
 			t.Error(err)
 		}
 		return 90, true, nil
@@ -525,8 +525,8 @@ func TestUprightLeavesAHandTurn(t *testing.T) {
 	close(ready)
 	own(rig.s).adopt(sess)
 	waitTurned(t, sess)
-	if p := sess.PageList()[0]; p.Rotate != 180 || !p.Turned {
-		t.Errorf("page = %+v, want the hand turn of 180 to stay", p)
+	if p := sess.PageList()[0]; p.Rotate != 270 || !p.Turned {
+		t.Errorf("page = %+v, want the hand turn to 270 to stay", p)
 	}
 }
 
