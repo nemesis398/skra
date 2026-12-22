@@ -305,3 +305,19 @@ func TestPrintScanNeedsPages(t *testing.T) {
 		t.Errorf("Print was called %d times for scans with nothing to print", n)
 	}
 }
+
+// A page found blank while the print waited for the look is not printed, and
+// the answer says so.
+func TestPrintNamesAPageFoundBlank(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	scanPrintRig(rig).print = func(string, string, string, cups.JobOptions, io.Reader) (int, error) { return 31, nil }
+	sess := rig.session(t, 0)
+	addWanted(t, sess, inkedPageJPEG(t), blankPageJPEG(t))
+	form := url.Values{"printer": {"Virtual-MFC"}}
+	for i, want := range []bool{true, false} { // the second time the strip has said it
+		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/print", form)
+		if rec.Code != http.StatusOK || strings.HasSuffix(rec.Body.String(), " Left out as blank: page 2.") != want {
+			t.Errorf("print %d: %d %q", i+1, rec.Code, rec.Body.String())
+		}
+	}
+}

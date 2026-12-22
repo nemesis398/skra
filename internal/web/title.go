@@ -76,7 +76,7 @@ func (s *Server) suggestTitle(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pages := sess.OutPages()
+	pages := sess.SavedPages()
 	if len(pages) == 0 {
 		scanReply(w, http.StatusBadRequest, noOutText(sess), "need")
 		return
@@ -134,7 +134,7 @@ func (s *Server) suggestTitle(w http.ResponseWriter, r *http.Request) {
 // firstOutIs reports whether p is still the first page of sess that goes out,
 // with the edits it had, so that what was read from it may be used.
 func firstOutIs(sess *scan.Session, p scan.Page) bool {
-	pages := sess.OutPages()
+	pages := sess.SavedPages()
 	return len(pages) > 0 && pages[0].File == p.File && pages[0].EditKey() == p.EditKey()
 }
 

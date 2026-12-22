@@ -1583,15 +1583,21 @@ func lostPages(sess *scan.Session, files []string) (blank, separators []int) {
 	return blank, separators
 }
 
+// filesOf are the file names of pages.
+func filesOf(pages []scan.Page) []string {
+	files := make([]string, 0, len(pages))
+	for _, p := range pages {
+		files = append(files, p.File)
+	}
+	return files
+}
+
 // lostQuestions says which pages went out of the scan while a save or a send
 // waited for the looks, before being the pages that were to go out when it
 // came. The scan remembers them, so that the question stands until a yes. A
 // send takes separator sheets along, so it says nothing of them.
 func (d *desk) lostQuestions(sess *scan.Session, before []scan.Page, send bool) []string {
-	files := make([]string, 0, len(before))
-	for _, p := range before {
-		files = append(files, p.File)
-	}
+	files := filesOf(before)
 	blank, separators := lostPages(sess, files)
 	d.scanMu.Lock()
 	if j := d.scanJobs[sess.ID]; j != nil {
@@ -1815,6 +1821,7 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, "That form is too big or not readable.", "bad")
 		return
 	}
+	before := sess.OutPages()
 	if !d.waitLook(r.Context(), sess) {
 		return
 	}
@@ -1907,7 +1914,11 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 	}
 	s.record(r, "scan.print", p.Name, fmt.Sprintf("scan %s as job %d", sess.ID, id), err)
 	s.hub.Refresh()
-	// The preset's notes follow the answer.
+	// The scan stays, so a page found blank meanwhile needs no question, but it
+	// is said. The preset's notes follow the answer too.
+	if blank, _ := lostPages(sess, filesOf(before)); len(blank) > 0 {
+		notes = append(notes, "Left out as blank: "+pageList(blank)+".")
+	}
 	tail := ""
 	if len(notes) > 0 {
 		tail = " " + strings.Join(notes, " ")
