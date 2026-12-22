@@ -130,6 +130,7 @@ func newCardRig(t *testing.T, pages int, pdf *cardPDF) *cardRig {
 	cards := &fakeCards{}
 	f := &fakeCUPS{printers: []cups.Printer{
 		{Name: "MFC", MakeModel: "Brother MFC-J6975DW, driverless", DeviceURI: "ipp://printer.example/ipp/print"},
+		{Name: "Twin", MakeModel: "Brother MFC-J6975DW", DeviceURI: "ipps://printer.example/ipp/print"},
 		{Name: "Other", MakeModel: "Brother HL-L2350DW", DeviceURI: "ipp://other.example/ipp/print"},
 		{Name: "USB", MakeModel: "Brother MFC-J6975DW", DeviceURI: "usb://Brother/MFC-J6975DW"},
 	}}
@@ -291,47 +292,105 @@ func TestCardSendFails(t *testing.T) {
 	}
 }
 
-// TestCardLeftBehind: a job that skrá lost sight of never prints beside the one that
-// repeats it.
+// lostCard is a card whose first pass went to the printer, and then the printer did
+// not answer any more.
+func lostCard(t *testing.T) *cardRig {
+	c := newCardRig(t, 1, &cardPDF{})
+	c.run(c.start("MFC", "0"))
+	c.cards.answer(printer.Job{}, errors.New("no route to host"))
+	for _, turn := range []string{"1", "2"} { // away still: nothing more is sent
+		c.run(c.print("0", turn))
+		if run := c.until(over); run.State != "failed" || run.Text != cardLostText || c.cards.jobs() != 1 {
+			t.Fatalf("a printer that went away: %+v, %d jobs", run, c.cards.jobs())
+		}
+	}
+	return c
+}
+
+// TestCardLeftBehind: a pass that skrá lost sight of is never sent a second time on
+// its own, and never canceled while it prints.
 func TestCardLeftBehind(t *testing.T) {
-	lose := func(t *testing.T) *cardRig {
-		c := newCardRig(t, 1, &cardPDF{})
-		c.run(c.start("MFC", "0"))
-		c.cards.answer(printer.Job{}, errors.New("no route to host"))
-		c.run(c.print("0", "1"))
-		if run := c.until(over); run.Text != cardLostText {
-			t.Fatalf("a printer that went away: %+v", run)
-		}
-		// Away still: nothing is sent.
-		c.run(c.print("0", "2"))
-		if run := c.until(over); run.Text != cardLostText || c.cards.jobs() != 1 {
-			t.Fatalf("a printer that is still away: %+v, %d jobs", run, c.cards.jobs())
-		}
-		return c
+	media := []string{"media-needed-error"}
+	gone := &ipp.StatusError{Status: ipp.StatusNotFound}
+	for _, tc := range []struct {
+		name  string
+		step  string
+		job   printer.Job
+		err   error
+		text  string // "" for a pass that is done
+		jobs  int
+		calls int // cancels
+	}{
+		{"the same pass came out", "0", printer.Job{State: 9}, nil, cardCameText, 1, 0},
+		{"the same pass is forgotten", "0", printer.Job{}, gone, cardForgotText, 1, 0},
+		{"the same pass was canceled", "0", printer.Job{State: 7}, nil, "", 2, 0},
+		{"the next pass, and the lost one came out", "1", printer.Job{State: 9}, nil, "", 2, 0},
+		{"the next pass, and the lost one is forgotten", "1", printer.Job{}, gone, "", 2, 0},
+		{"the next pass, and the lost one prints", "1", printer.Job{State: 5}, nil, cardOldJobText, 1, 0},
+		{"the next pass, and the lost one cannot be canceled", "1", printer.Job{State: 5, Reasons: media}, nil, cardOldJobText, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := lostCard(t)
+			c.cards.answer(tc.job, tc.err)
+			c.cards.onSend = func() { c.cards.answer(printer.Job{State: 9}, nil) }
+			c.run(c.print(tc.step, "3"))
+			run := c.until(over)
+			if run.Text != tc.text || (run.State == "done") != (tc.text == "") || c.cards.jobs() != tc.jobs || len(c.cards.canceled) != tc.calls {
+				t.Errorf("%+v, %d jobs, canceled %v", run, c.cards.jobs(), c.cards.canceled)
+			}
+		})
 	}
 
-	c := lose(t)
-	c.cards.answer(printer.Job{State: 9}, nil)
-	c.run(c.print("0", "3"))
-	if run := c.until(over); run.State != "failed" || run.Text != cardCameText || c.cards.jobs() != 1 {
-		t.Errorf("printed after all: %+v, %d jobs", run, c.cards.jobs())
-	}
+	t.Run("the same pass still waits", func(t *testing.T) {
+		t.Parallel()
+		c := lostCard(t)
+		c.cards.answer(printer.Job{State: 6, Reasons: media}, nil)
+		c.run(c.print("0", "3"))
+		c.until(func(r cardRun) bool { return r.Text == cardLeverText && r.State == "printing" })
+		c.cards.answer(printer.Job{State: 9}, nil)
+		if run := c.until(over); run.State != "done" || c.cards.jobs() != 1 || len(c.cards.canceled) != 0 {
+			t.Errorf("%+v, %d jobs, canceled %v", run, c.cards.jobs(), c.cards.canceled)
+		}
+	})
+	t.Run("the next pass, and the lost one waits", func(t *testing.T) {
+		t.Parallel()
+		c := lostCard(t)
+		c.cards.answer(printer.Job{State: 6, Reasons: media}, nil)
+		c.cards.onCancel = func() error { c.cards.answer(printer.Job{State: 7}, nil); return nil }
+		c.cards.onSend = func() { c.cards.answer(printer.Job{State: 9}, nil) }
+		c.run(c.print("1", "3"))
+		if run := c.until(over); run.State != "done" || c.cards.jobs() != 2 || len(c.cards.canceled) != 1 || c.cards.canceled[0] != 101 {
+			t.Errorf("%+v, %d jobs, canceled %v", run, c.cards.jobs(), c.cards.canceled)
+		}
+	})
+}
 
-	c = lose(t)
+// TestCardWaitEnds: a pass that nobody puts a card in for is called off, and one that
+// has begun to print is left alone.
+func TestCardWaitEnds(t *testing.T) {
+	c := newCardRig(t, 1, &cardPDF{})
+	c.s.cardWait = 0
+	c.run(c.start("MFC", "0"))
 	c.cards.answer(printer.Job{State: 6}, nil)
-	c.cards.onCancel = func() error { return errors.New("not possible") }
-	c.run(c.print("0", "3"))
-	if run := c.until(over); run.State != "failed" || run.Text != cardOldJobText || c.cards.jobs() != 1 {
-		t.Errorf("a job that stays: %+v, %d jobs", run, c.cards.jobs())
+	c.cards.onCancel = func() error { c.cards.answer(printer.Job{State: 7}, nil); return nil }
+	c.run(c.print("0", "1"))
+	if run := c.until(over); run.State != "failed" || run.Text != cardWaitText || len(c.cards.canceled) != 1 {
+		t.Errorf("a card that never came: %+v, canceled %v", run, c.cards.canceled)
 	}
-	c.cards.onCancel = func() error {
-		c.cards.answer(printer.Job{}, &ipp.StatusError{Status: ipp.StatusNotFound})
-		return nil
+
+	asked := 0
+	c.cards.mu.Lock()
+	c.cards.state = func() (printer.Job, error) {
+		if asked++; asked < 5 {
+			return printer.Job{State: 5}, nil
+		}
+		return printer.Job{State: 9}, nil
 	}
-	c.cards.onSend = func() { c.cards.answer(printer.Job{State: 9}, nil) }
-	c.run(c.print("0", "4"))
-	if run := c.until(over); run.State != "done" || c.cards.jobs() != 2 || c.cards.canceled[len(c.cards.canceled)-1] != 101 {
-		t.Errorf("a job that was taken back: %+v, %d jobs, canceled %v", run, c.cards.jobs(), c.cards.canceled)
+	c.cards.mu.Unlock()
+	c.run(c.print("0", "2"))
+	if run := c.until(over); run.State != "done" || len(c.cards.canceled) != 1 {
+		t.Errorf("a card at the last moment: %+v, canceled %v", run, c.cards.canceled)
 	}
 }
 
@@ -348,7 +407,7 @@ func TestCardOneTray(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.id = held.ID
-	c.run(c.start("MFC", "0"))
+	c.run(c.start("Twin", "0")) // another queue of the same printer
 	if rec := c.print("0", "1"); rec.Code != http.StatusConflict || rec.Body.String() != cardOtherText {
 		t.Errorf("a second card: %d %s", rec.Code, rec.Body)
 	}
@@ -384,8 +443,8 @@ func TestCardRefused(t *testing.T) {
 		}
 	}
 	page := get(c.h, "/").Body.String()
-	if n := strings.Count(page, "&#34;card&#34;:true"); n != 1 {
-		t.Errorf("%d queues are offered for cards, want 1", n)
+	if n := strings.Count(page, "&#34;card&#34;:true"); n != 2 {
+		t.Errorf("%d queues are offered for cards, want 2", n)
 	}
 
 	// One page in another size, and the file holds no cards.

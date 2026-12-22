@@ -96,7 +96,7 @@ function openHeldReading(name) {
 }
 
 async function holdFile(file) {
-  if (cardBusy()) {
+  if (cardBusy() || cardStale) {
     say("A card is being printed. Wait until this pass is done.", true);
     return;
   }

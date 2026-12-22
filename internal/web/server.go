@@ -29,11 +29,12 @@ type Server struct {
 	// the printers' own answers. They live here, not in package variables,
 	// so a test that lowers them for its server races no other test.
 	pollEvery, liveEvery time.Duration
-	// cardEvery is how often a printer is asked about a card it prints.
-	cardEvery time.Duration
+	// cardEvery is how often a printer is asked about a card it prints, and
+	// cardWait how long it may wait for the card.
+	cardEvery, cardWait time.Duration
 
-	// cardMu guards cardTrays, the bypass trays of the printers that cards went
-	// to, by device URI.
+	// cardMu guards cardTrays, the bypass trays that cards went to, by the
+	// model of the printer.
 	cardMu    sync.Mutex
 	cardTrays map[string]*cardTray
 
@@ -117,6 +118,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		pollEvery: pollEvery,
 		liveEvery: liveEvery,
 		cardEvery: 2 * time.Second,
+		cardWait:  cardTimeout,
 		cardTrays: map[string]*cardTray{},
 		desks:     map[string]*desk{},
 		making:    map[string]*deskMaking{},

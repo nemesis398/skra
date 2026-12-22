@@ -30,7 +30,7 @@ const (
 // Profile is what was measured of a printer. The paper it is told is one of its
 // own borderless sizes, close to the width of the card.
 type Profile struct {
-	model string // part of the name of the model
+	Model string // part of the name of the model
 	// PageWidth and PageLength are the paper that the printer is told, in mm,
 	// and PageName is its name.
 	PageWidth, PageLength float64
@@ -45,7 +45,7 @@ type Profile struct {
 }
 
 var profiles = []Profile{{
-	model:     "MFC-J6975DW",
+	Model:     "MFC-J6975DW",
 	PageWidth: 101.6, PageLength: 152.4, PageName: "na_index-4x6_4x6in",
 	Tray: "by-pass-tray", Type: "photographic-glossy",
 	across: 1.0488, along: 1.0508, lead: 3.35, left: 0.22,
@@ -55,7 +55,7 @@ var profiles = []Profile{{
 // false for a printer that nobody has measured.
 func For(makeModel string) (p Profile, ok bool) {
 	for _, p := range profiles {
-		if strings.Contains(strings.ToUpper(makeModel), p.model) {
+		if strings.Contains(strings.ToUpper(makeModel), p.Model) {
 			return p, true
 		}
 	}

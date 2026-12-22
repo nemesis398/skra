@@ -144,6 +144,10 @@ func TestJobState(t *testing.T) {
 		}
 		w.Write(groups(nil, []ipp.Attr{ipp.Keyword("printer-state-reasons", "media-empty-error", "media-needed-error")}))
 	})
+	mute := fakePrinter(t, func(w http.ResponseWriter, _ *http.Request) { w.Write(groups(nil, nil)) })
+	if _, err := new(Direct).JobState(context.Background(), mute, "skra", 230); !errors.Is(err, ErrNoState) {
+		t.Errorf("an answer without a state: %v", err)
+	}
 	j, err := new(Direct).JobState(context.Background(), uri, "skra", 230)
 	if err != nil || j.State != 6 || len(j.Reasons) != 2 || j.Reasons[1] != "media-needed-error" {
 		t.Errorf("JobState = %+v, %v", j, err)

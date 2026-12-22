@@ -70,6 +70,9 @@ func (d Direct) Cancel(ctx context.Context, deviceURI, user string, id int) erro
 	return err
 }
 
+// ErrNoState says that the printer answered about a job, but not how it stands.
+var ErrNoState = errors.New("the printer does not say how the job stands")
+
 // JobState asks the printer at deviceURI about a job that Send started there.
 func (d Direct) JobState(ctx context.Context, deviceURI, user string, id int) (Job, error) {
 	uri, err := address(ctx, deviceURI, d.Resolver)
@@ -91,7 +94,7 @@ func (d Direct) JobState(ctx context.Context, deviceURI, user string, id int) (J
 		}
 	}
 	if j.State == 0 {
-		return Job{}, errors.New("the printer does not say how the job stands")
+		return Job{}, ErrNoState
 	}
 	res, err = post(ctx, uri, func(printerURI string) *ipp.Request {
 		return ipp.NewRequest(ipp.OpGetPrinterAttributes).

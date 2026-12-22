@@ -234,7 +234,11 @@ if ($("card")) {
   e.again.onclick = () => {
     if (cardRun) startCard(cardRun.card, e.again);
   };
-  e.stop.onclick = cancelHeld;
+  e.stop.onclick = () => {
+    // The press may have reached the printer, so the panel waits for the answer.
+    if (cardStale) say("skrá has not answered yet whether this pass prints. Wait a moment.", true);
+    else cancelHeld();
+  };
   // The printer is picked in the row beside the file.
   for (const kind of ["click", "change"]) document.addEventListener(kind, () => setTimeout(cardOffer));
 }

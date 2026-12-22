@@ -50,8 +50,9 @@
   millimeter, so keep text a few millimeters from the edge. A card goes straight
   to the printer and not through CUPS: it stands in the history and not in the
   queue, and a pass that has begun is canceled at the printer. After 15 minutes
-  without a card skrá calls it off itself. Drawing one side takes about 600 MB
-  of memory for a few seconds.
+  without a card skrá calls it off itself. A pass that the printer kept while it
+  was out of reach is forgotten when skrá restarts, so look at the printer's
+  display then. Drawing one side takes about 600 MB of memory for a few seconds.
 - **The preview is a drawing, not a proof.** It shows the pages, their order and
   their place on the sheet. Color, margins and the enlarging of a borderless
   print are up to the printer.

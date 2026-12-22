@@ -32,9 +32,12 @@ const (
 	cardMaxPages = 40
 	// cardDrawTimeout bounds the drawing of one side, and cardTimeout one whole
 	// pass. The printer waits with a job until the card is in, so that is long.
-	// cardAskTimeout bounds one question about a job.
+	// cardGrace is what a card gets on top that went in at the last moment, and
+	// cardSendTimeout and cardAskTimeout bound one request to the printer.
 	cardDrawTimeout = time.Minute
 	cardTimeout     = 15 * time.Minute
+	cardGrace       = 5 * time.Minute
+	cardSendTimeout = 3 * time.Minute
 	cardAskTimeout  = 5 * time.Second
 	// cardLost is how often in a row the printer may not answer about a job.
 	cardLost = 10
@@ -47,10 +50,11 @@ const (
 	cardDrawText    = "Could not draw the card. Try again."
 	cardLostText    = "The printer does not answer any more. Look whether the card came out before you go on."
 	cardStoppedText = "The printer stopped this pass. Look at the card before you go on."
-	cardUnsureText  = "The connection broke off, so the printer may have the card's print all the same. Look at the printer and the card before you go on."
+	cardUnsureText  = "The connection broke off, so the printer may have this pass all the same. Look at the card before you go on, and if the printer still waits for one, cancel that job there."
 	cardWaitText    = "The printer waited too long for the card, so skrá called this pass off. Look at the card before you go on."
-	cardOldJobText  = "The printer still holds the pass before this one. Cancel it at the printer, then try again."
-	cardCameText    = "The pass before this one was printed after all. Look at the card, and go on if it is on there."
+	cardOldJobText  = "The printer still has an earlier pass. Wait until it is printed, or cancel it at the printer, then try again."
+	cardCameText    = "The printer had this pass already and printed it, so skrá did not send it again. Look at the card, and go on if it is on there."
+	cardForgotText  = "The printer does not know any more what became of this pass, so skrá did not send it again. Look at the card: go on if it is on there, and print it again if not."
 	cardOtherText   = "This printer is busy with another card. Wait until that pass is printed."
 	cardLeverText   = "The printer does not see the card. Put it into the bypass tray and push it all the way in with the lever."
 )
@@ -95,27 +99,36 @@ type cardRun struct {
 	State string     `json:"state"` // ready, printing, done or failed
 	Text  string     `json:"text,omitempty"`
 
-	queue, uri string
-	profile    card.Profile
+	file, queue, uri string
+	profile          card.Profile
 }
 
-// cardTray is what is known of the bypass tray of one printer. It takes one card at
-// a time, whoever prints it. Left is a job that skrá gave up on and the printer may
-// still have: it would take the next card. Guarded by cardMu.
+// cardTray is the bypass tray of a printer. It takes one card at a time, whoever
+// prints it. Busy is guarded by cardMu, and left belongs to the pass that made it
+// busy.
 type cardTray struct {
 	busy bool
-	left int
+	left cardJob
 }
 
-// takeTray returns the tray of a printer for one pass, or nil while another card is
-// on its way there.
-func (s *Server) takeTray(uri string) *cardTray {
+// cardJob is a pass that the printer has under a number. While one is left in the
+// tray, nobody saw its end, and it may take the next card.
+type cardJob struct {
+	uri, file string
+	step      cardStep
+	id        int
+}
+
+// takeTray returns the tray for one pass, or nil while another card is on its way
+// there. Two queues of one printer have different addresses, so a tray belongs to
+// the model.
+func (s *Server) takeTray(model string) *cardTray {
 	s.cardMu.Lock()
 	defer s.cardMu.Unlock()
-	t := s.cardTrays[uri]
+	t := s.cardTrays[model]
 	if t == nil {
 		t = &cardTray{}
-		s.cardTrays[uri] = t
+		s.cardTrays[model] = t
 	}
 	if t.busy {
 		return nil
@@ -248,7 +261,7 @@ func (s *Server) startCard(w http.ResponseWriter, r *http.Request) {
 	d.heldMu.Unlock()
 	stayForCard(s.holdIdle())
 
-	run := cardRun{Card: n, Cards: cards, Steps: []cardStep{}, Turn: turn, Step: -1, State: "ready", queue: p.Name, uri: p.DeviceURI, profile: profile}
+	run := cardRun{Card: n, Cards: cards, Steps: []cardStep{}, Turn: turn, Step: -1, State: "ready", file: id, queue: p.Name, uri: p.DeviceURI, profile: profile}
 	for page := first; page <= last && err == nil; page++ {
 		var passes []card.Pass
 		passes, err = s.cardPasses(ctx, id, page)
@@ -322,7 +335,7 @@ func (s *Server) printCard(w http.ResponseWriter, r *http.Request) {
 	}
 	var tray *cardTray
 	if refuse == "" {
-		if tray = s.takeTray(hf.run.uri); tray == nil {
+		if tray = s.takeTray(hf.run.profile.Model); tray == nil {
 			refuse = cardOtherText
 		}
 	}
@@ -360,68 +373,82 @@ func (s *Server) printCard(w http.ResponseWriter, r *http.Request) {
 // cardPass prints the current step of run and waits until the printer is done with
 // it. It returns the number of the printer's job, and what went wrong as a
 // sentence for the person.
-func (s *Server) cardPass(ctx context.Context, d *desk, hf *heldFile, run cardRun, tray *cardTray) (job int, problem string) {
-	ctx, cancel := context.WithTimeout(ctx, cardTimeout)
+func (s *Server) cardPass(ctx context.Context, d *desk, hf *heldFile, run cardRun, tray *cardTray) (id int, problem string) {
+	ctx, cancel := context.WithTimeout(ctx, s.cardWait+cardGrace)
 	defer cancel()
-	if text := s.clearTray(ctx, run.uri, tray); text != "" {
-		return 0, text
+	end := time.Now().Add(s.cardWait)
+	this := cardJob{uri: run.uri, file: run.file, step: run.Steps[run.Step]}
+	send, problem := s.settleTray(ctx, tray, this)
+	if problem != "" {
+		return tray.left.id, problem
 	}
-	doc, err := s.cardDocument(ctx, hf.id, run)
-	if err != nil {
-		log.Printf("skra: drawing a card: %v", err)
-		return 0, cardDrawText
-	}
-	name := fmt.Sprintf("card %d, step %d, %s", run.Card+1, run.Step+1, hf.name)
-	job, err = s.deps.Cards.Send(ctx, run.uri, "skra", name, "image/pwg-raster", run.profile.Attrs(), doc)
-	if err != nil {
-		log.Printf("skra: sending a card to the printer: %v", err)
-		if errors.Is(err, printer.ErrUnsure) {
-			return 0, cardUnsureText
+	if send {
+		doc, err := s.cardDocument(ctx, run)
+		if err != nil {
+			log.Printf("skra: drawing a card: %v", err)
+			return 0, cardDrawText
 		}
-		return 0, "The printer did not take the card: " + err.Error()
+		name := fmt.Sprintf("card %d, step %d, %s", run.Card+1, run.Step+1, hf.name)
+		sctx, cancel := context.WithTimeout(ctx, cardSendTimeout)
+		this.id, err = s.deps.Cards.Send(sctx, run.uri, "skra", name, "image/pwg-raster", run.profile.Attrs(), doc)
+		cancel()
+		if err != nil {
+			log.Printf("skra: sending a card to the printer: %v", err)
+			if errors.Is(err, printer.ErrUnsure) {
+				return 0, cardUnsureText
+			}
+			return 0, "The printer did not take the card: " + err.Error()
+		}
+		tray.left = this
 	}
-	s.setLeft(tray, job)
+	id = tray.left.id
 	for lost := 0; lost < cardLost; {
+		j, err := s.askCard(ctx, tray.left)
+		if err == nil && cardWaits(j) && time.Now().After(end) {
+			j, err = s.callOff(ctx, tray.left)
+			if err == nil && (j.State == jobCanceled || j.State == jobUnknown) {
+				tray.left = cardJob{}
+				return id, cardWaitText
+			}
+		}
+		switch {
+		case err != nil || j.State == jobUnknown:
+			lost++
+		case j.State == jobCompleted:
+			tray.left = cardJob{}
+			return id, ""
+		case j.State >= jobCanceled:
+			tray.left = cardJob{}
+			return id, cardStoppedText
+		default:
+			lost = 0
+			d.heldMu.Lock()
+			hf.run.Text = cardNeeds(j)
+			d.heldMu.Unlock()
+		}
 		select {
 		case <-time.After(s.cardEvery):
 		case <-ctx.Done():
-			if text := s.clearTray(context.WithoutCancel(ctx), run.uri, tray); text != "" {
-				return job, text
-			}
-			return job, cardWaitText
+			return id, cardLostText
 		}
-		j, err := s.askCard(ctx, run.uri, job)
-		if err != nil {
-			lost++
-			continue
-		}
-		lost = 0
-		if j.State >= jobCanceled {
-			s.setLeft(tray, 0)
-			if j.State == jobCompleted {
-				return job, ""
-			}
-			return job, cardStoppedText
-		}
-		d.heldMu.Lock()
-		hf.run.Text = cardNeeds(j)
-		d.heldMu.Unlock()
 	}
-	return job, cardLostText
+	return id, cardLostText
 }
 
 // The states of an IPP job that matter here; those from jobCanceled on are final.
+// jobUnknown is none of IPP's: the printer answers, but does not know the job.
 const (
+	jobUnknown    = 0
 	jobProcessing = 5
 	jobCanceled   = 7
 	jobCompleted  = 9
 )
 
 // cardDocument draws the current step of run as the file for the printer.
-func (s *Server) cardDocument(ctx context.Context, id string, run cardRun) ([]byte, error) {
+func (s *Server) cardDocument(ctx context.Context, run cardRun) ([]byte, error) {
 	defer debug.FreeOSMemory()
 	step := run.Steps[run.Step]
-	passes, err := s.cardPasses(ctx, id, step.Page)
+	passes, err := s.cardPasses(ctx, run.file, step.Page)
 	if err != nil {
 		return nil, err
 	}
@@ -436,61 +463,69 @@ func (s *Server) cardDocument(ctx context.Context, id string, run cardRun) ([]by
 	return doc.Bytes(), nil
 }
 
-// askCard asks the printer once about a job. One that the printer does not know any
-// more counts as canceled.
-func (s *Server) askCard(ctx context.Context, uri string, job int) (printer.Job, error) {
+// askCard asks the printer once about a job. An error means that it did not answer.
+func (s *Server) askCard(ctx context.Context, job cardJob) (printer.Job, error) {
 	ctx, cancel := context.WithTimeout(ctx, cardAskTimeout)
 	defer cancel()
-	j, err := s.deps.Cards.JobState(ctx, uri, "skra", job)
+	j, err := s.deps.Cards.JobState(ctx, job.uri, "skra", job.id)
 	var status *ipp.StatusError
-	if errors.As(err, &status) && (status.Status == ipp.StatusNotFound || status.Status == ipp.StatusGone) {
-		return printer.Job{State: jobCanceled}, nil
+	if errors.As(err, &status) || errors.Is(err, printer.ErrNoState) {
+		return printer.Job{State: jobUnknown}, nil
 	}
 	return j, err
 }
 
-func (s *Server) setLeft(tray *cardTray, job int) {
-	s.cardMu.Lock()
-	tray.left = job
-	s.cardMu.Unlock()
+// callOff cancels a job and says how it stands after that.
+func (s *Server) callOff(ctx context.Context, job cardJob) (j printer.Job, err error) {
+	cctx, cancel := context.WithTimeout(ctx, cardAskTimeout)
+	if err := s.deps.Cards.Cancel(cctx, job.uri, "skra", job.id); err != nil {
+		log.Printf("skra: canceling a pass of a card: %v", err)
+	}
+	cancel()
+	for range 5 { // the printer takes a moment to let go of it
+		if j, err = s.askCard(ctx, job); err != nil || j.State == jobUnknown || j.State >= jobCanceled {
+			break
+		}
+		time.Sleep(s.cardEvery)
+	}
+	return j, err
 }
 
-// clearTray takes back the job that a pass before this one left in the printer, so
-// that no card gets it twice. It returns a sentence for the person when the tray is
-// not clear, or when that job was printed in the meantime.
-func (s *Server) clearTray(ctx context.Context, uri string, tray *cardTray) string {
-	s.cardMu.Lock()
-	job := tray.left
-	s.cardMu.Unlock()
-	if job == 0 {
-		return ""
+// settleTray looks after a pass that was left in the printer, before the pass this
+// goes there. Send is false when the printer still has this very pass: it is not
+// sent twice, only watched again. A pass that is being printed is never canceled.
+// problem is a sentence for the person, and nothing may be sent then.
+func (s *Server) settleTray(ctx context.Context, tray *cardTray, this cardJob) (send bool, problem string) {
+	left := tray.left
+	if left.id == 0 {
+		return true, ""
 	}
-	j, err := s.askCard(ctx, uri, job)
-	if err == nil && j.State < jobCanceled {
-		cctx, cancel := context.WithTimeout(ctx, cardAskTimeout)
-		if err := s.deps.Cards.Cancel(cctx, uri, "skra", job); err != nil {
-			log.Printf("skra: canceling a pass of a card: %v", err)
-		}
-		cancel()
-		// The printer takes a moment to let go of it.
-		for range 5 {
-			if j, err = s.askCard(ctx, uri, job); err != nil || j.State >= jobCanceled {
-				break
-			}
-			time.Sleep(s.cardEvery)
-		}
+	same := left.file == this.file && left.step == this.step
+	j, err := s.askCard(ctx, left)
+	if err == nil && !same && cardWaits(j) {
+		j, err = s.callOff(ctx, left)
 	}
-	switch {
+	switch over := j.State == jobUnknown || j.State >= jobCanceled; {
 	case err != nil:
-		return cardLostText
-	case j.State < jobCanceled:
-		return cardOldJobText
+		return false, cardLostText
+	case !over && same:
+		return false, ""
+	case !over:
+		return false, cardOldJobText
 	}
-	s.setLeft(tray, 0)
-	if j.State == jobCompleted {
-		return cardCameText
+	tray.left = cardJob{}
+	if same && j.State == jobCompleted {
+		return false, cardCameText
 	}
-	return ""
+	if same && j.State == jobUnknown {
+		return false, cardForgotText
+	}
+	return true, ""
+}
+
+// cardWaits reports whether a job has not begun to print, because no card is in.
+func cardWaits(j printer.Job) bool {
+	return j.State != jobUnknown && j.State < jobCanceled && (j.State != jobProcessing || cardNeeds(j) == cardLeverText)
 }
 
 // cardNeeds says what the printer waits for in the middle of a pass, and "" when
