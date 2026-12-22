@@ -527,5 +527,6 @@ function editPage(b) {
   const file = new URL(img?.src || location.href, location.href).searchParams.get("f") ?? "";
   const fields = new URLSearchParams({ file });
   if (b.dataset.scan === "rotate") fields.set("by", b.dataset.by);
+  else if (b.dataset.scan === "mirror") fields.set("axis", b.dataset.axis);
   send(url, fields, b);
 }

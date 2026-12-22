@@ -801,7 +801,10 @@ func printRig(t *testing.T, tree string) (s *Server, h http.Handler, path string
 	other.Name, other.Info = "Other-Queue", "Other"
 	other.SidesSupported = []string{"one-sided"}
 	other.ColorSupported = []string{"monochrome"}
-	s, h = actionServer(t, &fakeCUPS{printers: []cups.Printer{main, other}, def: "Virtual-MFC"})
+	var qo cups.QueueOptions
+	_, qo = printQueueWithOptions()
+	s, h = actionServer(t, &fakeCUPS{printers: []cups.Printer{main, other}, def: "Virtual-MFC",
+		options: map[string]cups.QueueOptions{main.Name: qo}})
 	path = filepath.Join(t.TempDir(), "presets.json")
 	if tree != "" {
 		if err := os.WriteFile(path, []byte(tree), 0o600); err != nil {
@@ -934,9 +937,9 @@ func TestResolvePrintPresetNotes(t *testing.T) {
 	if !contains(a.Notes, `Small asks for A6 paper, which Brother does not list. The default stays.`) {
 		t.Errorf("notes = %q", a.Notes)
 	}
-	// The row has one 2-sided choice, the long edge when the queue lists it.
+	// The row offers both 2-sided choices, so the short edge stands as asked.
 	a = pickPrint(t, h, "Short", "Virtual-MFC")
-	if a.value("sides") != "two-sided-long-edge" || !contains(a.Notes, `Short asks for 2-sided, short edge. The row offers one 2-sided choice, 2-sided, long edge, so that is used.`) {
+	if a.value("sides") != "two-sided-short-edge" || len(a.Notes) != 0 {
 		t.Errorf("Short = %q, notes %q", a.value("sides"), a.Notes)
 	}
 	// The same words from the other queue: it lists one-sided only.
@@ -950,6 +953,92 @@ func TestResolvePrintPresetNotes(t *testing.T) {
 	// A name that is not there, and a path that is a folder of the scan tree.
 	if a := pickPrint(t, h, "Nothing", "Virtual-MFC"); a.code != 404 {
 		t.Errorf("a missing preset: %d", a.code)
+	}
+}
+
+func TestPrintPresetWithTheNewFields(t *testing.T) {
+	const tree = `{"version": 1, "print": {"presets": {
+		"Full": {"tray": "Auto", "type": "Glossy", "borderless": true, "paper": "iso_a4_210x297mm", "pages": "1-3, 5", "per_sheet": 4, "scaling": "actual"},
+		"Lacks": {"tray": "Tray9", "type": "Card", "borderless": true, "paper": "iso_a5_148x210mm", "pages": "0-2", "per_sheet": 4, "scaling": "actual"}
+	}}}`
+	s, h, path := printRig(t, tree)
+	a := pickPrint(t, h, "Full", "Virtual-MFC")
+	if a.code != 200 {
+		t.Fatalf("pick Full: %d %v", a.code, a.Notes)
+	}
+	for k, want := range map[string]string{
+		"tray": "Auto", "type": "Glossy", "borderless": "true", "pages": "1-3, 5",
+		"per_sheet": "4", "scaling": "actual",
+	} {
+		if got := a.value(k); got != want {
+			t.Errorf("Full %s = %q, want %q", k, got, want)
+		}
+	}
+	if len(a.Notes) != 0 {
+		t.Errorf("Full notes = %q", a.Notes)
+	}
+
+	// What the queue lacks goes back to the default with a note.
+	a = pickPrint(t, h, "Lacks", "Virtual-MFC")
+	for k, want := range map[string]string{
+		"tray": "<default>", "type": "<default>", "borderless": "<default>", "pages": "<default>",
+		"per_sheet": "4", "scaling": "actual",
+	} {
+		if got := a.value(k); got != want {
+			t.Errorf("Lacks %s = %q, want %q", k, got, want)
+		}
+	}
+	for _, want := range []string{
+		`Lacks asks for Tray9, which Brother does not list. The default stays.`,
+		`Lacks asks for Card, which Brother does not list. The default stays.`,
+		`Lacks asks for borderless, which Brother cannot print on that paper. The default stays.`,
+		`Lacks asks for pages 0-2, which is not like 1-3, 5. The default stays.`,
+	} {
+		if !contains(a.Notes, want) {
+			t.Errorf("notes = %q, want %q", a.Notes, want)
+		}
+	}
+
+	// The new fields are saved and refused when the queue does not offer them.
+	form := printRow(url.Values{
+		"stamp": {fileStamp(t, path)}, "name": {"New"}, "paper": {"iso_a4_210x297mm"},
+		"sides": {"one-sided"},
+		"tray":  {"Auto"}, "type": {"Glossy"}, "borderless": {"true"}, "pages": {"1-3, 5"},
+		"per_sheet": {"4"}, "scaling": {"actual"},
+	})
+	if rec := postTo(s, h, "/presets/print/save", form); rec.Code != 200 {
+		t.Fatalf("save: %d: %s", rec.Code, rec.Body.String())
+	}
+	got := printValuesOf(t, path, "New")
+	for k, want := range map[string]string{
+		"tray": `"Auto"`, "type": `"Glossy"`, "borderless": "true", "pages": `"1-3, 5"`,
+		"per_sheet": "4", "scaling": `"actual"`,
+	} {
+		if got[k] != want {
+			t.Errorf("stored %s = %s, want %s", k, got[k], want)
+		}
+	}
+	before := readFile(t, path)
+	for name, tc := range map[string]struct {
+		field [2]string
+		text  string
+	}{
+		"tray":       {[2]string{"tray", "Tray9"}, "That tray is not one this printer offers."},
+		"type":       {[2]string{"type", "Card"}, "That paper type is not one this printer offers."},
+		"borderless": {[2]string{"borderless", "true"}, "This printer cannot print borderless on that paper."},
+		"pages":      {[2]string{"pages", "0-2"}, "Write the pages like 1-3, 5."},
+		"per_sheet":  {[2]string{"per_sheet", "17"}, "Pages per sheet are 1, 2, 4, 6, 9 or 16."},
+		"scaling":    {[2]string{"scaling", "stretch"}, "Pick fit to page or actual size."},
+	} {
+		bad := printRow(url.Values{"stamp": {fileStamp(t, path)}, "name": {"Bad"}, "sides": {"one-sided"},
+			"paper": {"iso_a5_148x210mm"}, tc.field[0]: {tc.field[1]}})
+		rec := postTo(s, h, "/presets/print/save", bad)
+		if rec.Code != 400 || rec.Body.String() != tc.text {
+			t.Errorf("%s: %d %q, want 400 %q", name, rec.Code, rec.Body.String(), tc.text)
+		}
+	}
+	if readFile(t, path) != before {
+		t.Error("a refused save changed the file")
 	}
 }
 

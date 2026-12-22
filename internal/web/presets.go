@@ -827,20 +827,6 @@ func isPrintPreset(f *presets.File, path []string) bool {
 // qualityEnum maps the word a preset keeps to the IPP enum, as a string.
 var qualityEnum = map[string]string{"draft": "3", "normal": "4", "high": "5"}
 
-// twoSided is the one 2-sided choice the print row offers for a queue: the
-// long edge when it lists it, else the first 2-sided keyword it lists.
-func twoSided(sides []string) string {
-	if slices.Contains(sides, "two-sided-long-edge") {
-		return "two-sided-long-edge"
-	}
-	for _, s := range sides {
-		if strings.HasPrefix(s, "two-sided") {
-			return s
-		}
-	}
-	return ""
-}
-
 // printPresetPick says what the print row should show for a preset, in the
 // row's own terms: the queue first, and for each other field the queue's
 // default when the queue does not list what the preset asks for.
@@ -929,6 +915,15 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 	unlisted := func(what string) {
 		note("%s asks for %s, which %s does not list. The default stays.", name, what, labels[target.Name])
 	}
+	var qo cups.QueueOptions
+	if haveTarget {
+		qo = s.queueOptions(ctx, target.Name)
+	}
+	paper := ""
+	if haveTarget {
+		paper = target.MediaDefault
+	}
+	sidesVal := ""
 
 	for _, rf := range resolved {
 		t, set := text(rf)
@@ -943,11 +938,7 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 				unlisted(words("sides", t))
 				ans.Fields["sides"] = field(presets.Resolved{}, "")
 			default:
-				// The row offers 1-sided and one 2-sided choice.
-				if two := twoSided(target.SidesSupported); haveTarget && strings.HasPrefix(t, "two-sided") && two != "" && t != two {
-					note("%s asks for %s. The row offers one 2-sided choice, %s, so that is used.", name, words("sides", t), words("sides", two))
-					t = two
-				}
+				sidesVal = t
 				ans.Fields["sides"] = field(rf, t)
 			}
 		case "color":
@@ -976,7 +967,62 @@ func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
 				ans.Fields["paper"] = field(presets.Resolved{}, "")
 				continue
 			}
+			if set {
+				paper = t
+			}
 			ans.Fields["paper"] = field(rf, t)
+		case "tray":
+			if set && haveTarget && !hasChoice(qo.Trays, t) {
+				unlisted(t)
+				ans.Fields["tray"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["tray"] = field(rf, t)
+		case "type":
+			if set && haveTarget && !hasChoice(qo.Types, t) {
+				unlisted(t)
+				ans.Fields["type"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["type"] = field(rf, t)
+		case "borderless":
+			switch {
+			case !set:
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
+			case t != "true":
+				ans.Fields["borderless"] = field(rf, "false")
+			case haveTarget && qo.BorderlessFor(paper) == "":
+				note("%s asks for borderless, which %s cannot print on that paper. The default stays.", name, labels[target.Name])
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
+			case strings.HasPrefix(sidesVal, "two-sided"):
+				note("%s asks for borderless on both sides, which %s cannot print. The default stays.", name, labels[target.Name])
+				ans.Fields["borderless"] = field(presets.Resolved{}, "")
+			default:
+				ans.Fields["borderless"] = field(rf, "true")
+			}
+		case "pages":
+			if set {
+				if _, err := ParseRanges(t); err != nil {
+					note("%s asks for pages %s, which is not like 1-3, 5. The default stays.", name, t)
+					ans.Fields["pages"] = field(presets.Resolved{}, "")
+					continue
+				}
+			}
+			ans.Fields["pages"] = field(rf, t)
+		case "per_sheet":
+			if set {
+				if n, err := strconv.Atoi(t); err != nil || !slices.Contains(perSheet, n) {
+					ans.Fields["per_sheet"] = field(presets.Resolved{}, "")
+					continue
+				}
+			}
+			ans.Fields["per_sheet"] = field(rf, t)
+		case "scaling":
+			if set && t != "fit" && t != "actual" {
+				ans.Fields["scaling"] = field(presets.Resolved{}, "")
+				continue
+			}
+			ans.Fields["scaling"] = field(rf, t)
 		default: // copies, hold
 			ans.Fields[rf.Key] = field(rf, t)
 		}
@@ -1022,6 +1068,10 @@ func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (prese
 		}
 		out["sides"] = jsonText(v)
 	}
+	var qo cups.QueueOptions
+	if haveTarget {
+		qo = s.queueOptions(ctx, target.Name)
+	}
 	if v := f.Get("color"); v != "" {
 		if v != "color" && v != "monochrome" || haveTarget && !slices.Contains(target.ColorSupported, v) {
 			return bad("Pick color or gray.")
@@ -1043,6 +1093,110 @@ func (s *Server) printValues(ctx context.Context, f url.Values, all bool) (prese
 		out["paper"] = jsonText(v)
 	} else if !all && f.Has("paper") {
 		out["paper"] = json.RawMessage("null")
+	}
+	if f.Has("tray") {
+		v, ref := presetFormText(f, "tray")
+		if ref != nil {
+			return nil, ref
+		}
+		switch {
+		case v == "":
+			if !all {
+				out["tray"] = json.RawMessage("null")
+			}
+		case haveTarget && !hasChoice(qo.Trays, v):
+			return bad(trayText)
+		default:
+			out["tray"] = jsonText(v)
+		}
+	}
+	if f.Has("type") {
+		v, ref := presetFormText(f, "type")
+		if ref != nil {
+			return nil, ref
+		}
+		switch {
+		case v == "":
+			if !all {
+				out["type"] = json.RawMessage("null")
+			}
+		case haveTarget && !hasChoice(qo.Types, v):
+			return bad(typeText)
+		default:
+			out["type"] = jsonText(v)
+		}
+	}
+	if f.Has("borderless") {
+		switch v := f.Get("borderless"); v {
+		case "":
+			if !all {
+				out["borderless"] = json.RawMessage("null")
+			}
+		case "true", "false", "yes", "no":
+			on := v == "true" || v == "yes"
+			if on {
+				if strings.HasPrefix(f.Get("sides"), "two-sided") {
+					return bad(borderlessSidesText)
+				}
+				if haveTarget {
+					paper := strings.TrimSpace(f.Get("paper"))
+					if paper == "" {
+						paper = target.MediaDefault
+					}
+					if qo.BorderlessFor(paper) == "" {
+						return bad(borderlessText)
+					}
+				}
+			}
+			out["borderless"] = json.RawMessage(strconv.FormatBool(on))
+		default:
+			return bad("Pick borderless yes or no.")
+		}
+	}
+	if f.Has("pages") {
+		v, ref := presetFormText(f, "pages")
+		if ref != nil {
+			return nil, ref
+		}
+		switch {
+		case v == "":
+			if !all {
+				out["pages"] = json.RawMessage("null")
+			}
+		default:
+			if _, err := ParseRanges(v); err != nil {
+				return bad(pagesText)
+			}
+			out["pages"] = jsonText(v)
+		}
+	}
+	if f.Has("per_sheet") {
+		v := strings.TrimSpace(f.Get("per_sheet"))
+		switch v {
+		case "":
+			if !all {
+				out["per_sheet"] = json.RawMessage("null")
+			}
+		default:
+			n, err := strconv.Atoi(v)
+			if err != nil || !slices.Contains(perSheet, n) {
+				return bad(perSheetText)
+			}
+			out["per_sheet"] = json.RawMessage(strconv.Itoa(n))
+		}
+	}
+	if f.Has("scaling") {
+		v := strings.TrimSpace(f.Get("scaling"))
+		switch v {
+		case "":
+			if !all {
+				out["scaling"] = json.RawMessage("null")
+			}
+		case "fit", "actual":
+			out["scaling"] = jsonText(v)
+		default:
+			return bad(scalingText)
+		}
 	}
 	if v := f.Get("copies"); v != "" {
 		n, err := strconv.Atoi(v)

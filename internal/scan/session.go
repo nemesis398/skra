@@ -854,6 +854,61 @@ func (s *Session) Rotate(n, by int) error {
 	return nil
 }
 
+// Mirror flips page n, counted from 1, as the page is shown: sideways flips
+// it left to right, otherwise top to bottom. A quarter turn swaps the axis the
+// page stores, so the flip stays the one the person saw. A non-empty file must
+// name the page as it still is, or Mirror refuses with ErrMoved.
+func (s *Session) Mirror(n int, file string, sideways bool) error {
+	return s.Update(n, file, func(p *Page) error {
+		flipX := sideways != (p.Rotate == 90 || p.Rotate == 270)
+		if flipX {
+			p.MirrorX = !p.MirrorX
+		} else {
+			p.MirrorY = !p.MirrorY
+		}
+		return nil
+	})
+}
+
+// Reorder puts the pages in the order of files, which must name every page
+// file once. Anything else is ErrMoved, and a send on its way refuses the
+// change with ErrSending. No page is added or dropped, so a partial send is
+// not marked changed.
+func (s *Session) Reorder(files []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked() {
+		return ErrSending
+	}
+	if s.gone {
+		return ErrGone
+	}
+	if len(files) != len(s.Pages) {
+		return ErrMoved
+	}
+	byFile := make(map[string]Page, len(s.Pages))
+	for _, p := range s.Pages {
+		byFile[p.File] = p
+	}
+	next := make([]Page, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	for _, file := range files {
+		p, ok := byFile[file]
+		if !ok || seen[file] {
+			return ErrMoved
+		}
+		seen[file] = true
+		next = append(next, p)
+	}
+	old := s.Pages
+	s.Pages = next
+	if err := s.save(); err != nil {
+		s.Pages = old
+		return err
+	}
+	return nil
+}
+
 // Drop removes page n, counted from 1, and deletes its file. The other pages
 // keep their files and names. A dropped page's number is not used again.
 func (s *Session) Drop(n int) error {

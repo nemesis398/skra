@@ -28,6 +28,7 @@ type CUPS interface {
 	Cancel(ctx context.Context, id int) error
 	Restart(ctx context.Context, id int) error
 	Move(ctx context.Context, id int, to string) error
+	Options(ctx context.Context, printer string) (cups.QueueOptions, error)
 	Print(ctx context.Context, printer, name, format string, o cups.JobOptions, doc io.Reader) (int, error)
 	PrintTestPage(ctx context.Context, printer string, hold bool) (int, error)
 
@@ -124,8 +125,9 @@ type Deps struct {
 	Presets string
 
 	// Desk gives what belongs to a person, and is called the first time that
-	// person comes. An error answers the request with 500 and is asked again on
-	// the next one. Nil means the one desk of the configured user, made from
+	// person comes, for different persons also at once. An error, or scans that
+	// cannot be listed, answers the request with 500, and the next one calls it
+	// again. Nil means the one desk of the configured user, made from
 	// Scans, Presets and Paperless above and the folders of the config; with
 	// Desk set, those three are not used.
 	Desk func(Person) (DeskDeps, error)

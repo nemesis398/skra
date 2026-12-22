@@ -165,6 +165,8 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scan/{id}/page/{n}", s.pageImage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/rotate", s.rotatePage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/drop", s.dropPage)
+	mux.HandleFunc("POST /scan/{id}/page/{n}/mirror", s.mirrorPage)
+	mux.HandleFunc("POST /scan/{id}/order", s.orderPages)
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
 	mux.HandleFunc("POST /scan/{id}/discard", s.discardScan)
@@ -656,7 +658,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
 	go s.runScan(jctx, d, j, c, set, s.holdIdle())
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
 
@@ -673,7 +675,7 @@ func (s *Server) setScan(d *desk, j *scanJob, msg, class string, running bool) {
 	d.scanMu.Lock()
 	j.msg, j.class, j.running = msg, class, running
 	d.scanMu.Unlock()
-	s.hub.Refresh()
+	d.refresh()
 }
 
 // runScan is the background job: it starts the scan and takes the pages into
@@ -853,6 +855,13 @@ func (s *Server) keptScans(d *desk) []*scan.Session {
 	if err != nil {
 		log.Printf("skra: listing the scans: %v", err)
 		return nil
+	}
+	if d.unresumed.CompareAndSwap(true, false) {
+		// A send of this process has a wait of its own, or gets one.
+		s.resumeList(d, slices.DeleteFunc(slices.Clone(list), func(sess *scan.Session) bool {
+			send, ok := sess.Send()
+			return !ok || !send.At.Before(s.born)
+		}))
 	}
 	var out []*scan.Session
 	for _, sess := range list {
@@ -1125,7 +1134,7 @@ func (s *Server) editPage(w http.ResponseWriter, r *http.Request, edit func(*sca
 		scanReply(w, http.StatusInternalServerError, failed, "bad")
 		return
 	}
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, fmt.Sprintf(done, n), "")
 }
 
@@ -1149,6 +1158,113 @@ func (s *Server) dropPage(w http.ResponseWriter, r *http.Request) {
 		s.desk(r).sendChanged(sess)
 		return nil
 	}, "Dropped page %d.", "Could not drop the page. Try again.")
+}
+
+// editFailed answers a failed change of the pages of sess: a page that moved
+// or a send on its way is a 409, a discarded scan or a missing page a 404,
+// and anything else is logged and answered with failed.
+func (s *Server) editFailed(w http.ResponseWriter, d *desk, sess *scan.Session, what string, err error, failed string) {
+	switch {
+	case errors.Is(err, scan.ErrMoved), errors.Is(err, scan.ErrSending):
+		scanReply(w, http.StatusConflict, err.Error(), "need")
+	case errors.Is(err, scan.ErrGone):
+		d.forget(sess.ID)
+		scanReply(w, http.StatusNotFound, scanGoneText, "need")
+	default:
+		log.Printf("skra: scan %s, %s: %v", sess.ID, what, err)
+		scanReply(w, http.StatusInternalServerError, failed, "bad")
+	}
+}
+
+// mirrorPage flips a page left to right (axis x) or top to bottom (axis y), as
+// the page is shown.
+func (s *Server) mirrorPage(w http.ResponseWriter, r *http.Request) {
+	axis := r.PostFormValue("axis")
+	if axis != "x" && axis != "y" {
+		scanReply(w, http.StatusBadRequest, "A mirror is x or y.", "bad")
+		return
+	}
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	defer release()
+	n, ok := pageNumber(w, r, sess)
+	if !ok {
+		return
+	}
+	what := fmt.Sprintf("page %d", n)
+	detail := fmt.Sprintf("page %d · scan %s", n, sess.ID)
+	if err := sess.Mirror(n, r.PostFormValue("file"), axis == "x"); err != nil {
+		s.record(r, "scan.mirror", sess.Scanner.Name, detail, err)
+		s.editFailed(w, d, sess, what, err, "Could not mirror the page. Try again.")
+		return
+	}
+	s.record(r, "scan.mirror", sess.Scanner.Name, detail, nil)
+	d.lookAt(sess)
+	d.refresh()
+	scanReply(w, http.StatusOK, fmt.Sprintf("Mirrored page %d.", n), "")
+}
+
+// movedPage names the page of before that moved and where it went in files.
+// hint, when it names a page that moved, is the page the strip moved; without
+// it the page that travelled farthest is the one, and a tie takes the earlier.
+func movedPage(before []scan.Page, files []string, hint int) (from, to int, moved bool) {
+	newPos := make(map[string]int, len(files))
+	for i, f := range files {
+		newPos[f] = i + 1
+	}
+	if hint >= 1 && hint <= len(before) {
+		if pos, ok := newPos[before[hint-1].File]; ok && pos != hint {
+			return hint, pos, true
+		}
+	}
+	best := 0
+	for i, p := range before {
+		pos := newPos[p.File]
+		dist := pos - (i + 1)
+		if dist < 0 {
+			dist = -dist
+		}
+		if dist > best {
+			best, from, to = dist, i+1, pos
+		}
+	}
+	return from, to, best > 0
+}
+
+// orderPages puts the pages in the order of the comma-separated files, which
+// must name every page once, and says which page moved where.
+func (s *Server) orderPages(w http.ResponseWriter, r *http.Request) {
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	defer release()
+	raw := r.PostFormValue("files")
+	var files []string
+	if raw != "" {
+		files = strings.Split(raw, ",")
+	}
+	before := sess.PageList()
+	if err := sess.Reorder(files); err != nil {
+		s.record(r, "scan.order", sess.Scanner.Name, "scan "+sess.ID, err)
+		s.editFailed(w, d, sess, "order", err, "Could not move the pages. Try again.")
+		return
+	}
+	hint, _ := strconv.Atoi(r.PostFormValue("n"))
+	from, to, moved := movedPage(before, files, hint)
+	detail := "scan " + sess.ID
+	msg := "No page moved."
+	if moved {
+		detail = fmt.Sprintf("page %d to %d · scan %s", from, to, sess.ID)
+		msg = fmt.Sprintf("Moved page %d to %d.", from, to)
+	}
+	s.record(r, "scan.order", sess.Scanner.Name, detail, nil)
+	d.refresh()
+	scanReply(w, http.StatusOK, msg, "")
 }
 
 // andMore names the first of count files, and how many follow it.
@@ -1242,7 +1358,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	}
 	d.forget(sess.ID)
 	s.record(r, "scan.save", strings.Join(paths, ", "), detail, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
 		" in "+filepath.Base(folder)+".", "")
 }
@@ -1268,6 +1384,6 @@ func (s *Server) discardScan(w http.ResponseWriter, r *http.Request) {
 	}
 	d.forget(sess.ID)
 	s.record(r, "scan.discard", sess.Scanner.Name, plural(n, "page", "pages")+" · scan "+sess.ID, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, "Discarded the scan and its "+plural(n, "page", "pages")+".", "")
 }

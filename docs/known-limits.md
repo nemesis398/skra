@@ -35,9 +35,7 @@
   skrá shows what is wrong, and gives no presets and writes none until you
   fix it. After an edit by someone else, a save says the presets changed and
   asks for a reload.
-- **Print presets are flat and the row has one 2-sided choice.** There are no
-  folders for prints. The print row offers 2-sided on the long edge, so a
-  preset that asks for the short edge gets that choice, with a note.
+- **Print presets are flat.** There are no folders for prints.
 - **A preset never starts a job.** It fills the form. The scanner and the
   resolution stay as they are while a scan holds pages, because scan more adds
   pages from the same scanner at the same resolution.
