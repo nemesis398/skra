@@ -77,3 +77,16 @@
   <span class="msg{{if .MsgBad}} bad{{end}}" id="msg">{{.Msg}}</span>
   <span id="fresh">{{.Fresh}}</span>
 </footer>{{end}}
+
+{{/* The folder picker's fragment: the roots to start at when there are
+     several, or the way from the root as links, the folders in the current
+     one, a field to make a new folder, and the button that takes the current
+     one. Folder names come from the disk: the template escapes them. */}}
+{{define "folders"}}<div class="folderpick">
+{{if .Roots}}<div class="dirs">{{range .Roots}}<button type="button" class="btn sm" data-folder-go="{{.Path}}">{{.Name}}</button>{{end}}</div>
+{{else}}<nav class="crumbs">{{range .Crumbs}}<a href="/folders?path={{.Path}}" data-folder-go="{{.Path}}">{{.Name}}</a>{{end}}</nav>
+<div class="dirs">{{range .Dirs}}<button type="button" class="btn sm" data-folder-go="{{.Path}}">{{.Name}}</button>{{else}}<div class="empty">No folders here.</div>{{end}}</div>
+{{if .More}}<div class="hint">The list stops at 500 folders. Pick one of these or make a new folder.</div>{{end}}
+<div class="frow"><label class="k" for="folder-new-name">new folder</label><input class="f" id="folder-new-name" type="text" maxlength="200" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-folder-new>new folder</button></div>
+<div class="row wrap"><button type="button" class="btn go" data-folder-use="{{.Path}}">use this folder</button></div>
+{{end}}</div>{{end}}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
@@ -16,9 +17,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
-	"github.com/nemesis398/skra/internal/config"
 	"github.com/nemesis398/skra/internal/escl"
 	"github.com/nemesis398/skra/internal/scan"
 )
@@ -171,6 +172,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
 	mux.HandleFunc("POST /scan/{id}/discard", s.discardScan)
+	s.folderRoutes(mux)
 	s.paperlessRoutes(mux)
 }
 
@@ -791,11 +793,16 @@ type scanPageView struct {
 	Dest      segView
 	// Presets says there is a presets file: the page has the preset row.
 	Presets bool
+	// Picker says there is a folder root: the save row offers another folder
+	// and the page has its panel.
+	Picker bool
 }
 
-// folderView is one scan folder to pick: its name and its path with ~ for the
-// home and a closing /.
-type folderView struct{ Name, Path string }
+// folderView is one scan folder to pick: its name, its path with ~ for the
+// home and a closing /, and the path the save sends.
+type folderView struct {
+	Name, Path, Value string
+}
 
 // unsavedView is one scan kept from before: when it began and its pages.
 // Waiting says it is on its way to Paperless, and Note why an earlier send
@@ -813,13 +820,14 @@ func (s *Server) scanPage(d *desk) *scanPageView {
 	v := &scanPageView{
 		Format:  segFirst("format", slices.Clone(saveFormats), "pdf"),
 		Presets: d.presets != "",
+		Picker:  len(d.roots) > 0,
 	}
 	if d.paperless != nil {
 		v.Paperless = true
 		v.Dest = segFirst("dest", []choice{{Value: "folder", Label: "Folder"}, {Value: "paperless", Label: "Paperless"}}, "folder")
 	}
 	for _, f := range d.folders {
-		v.Folders = append(v.Folders, folderView{Name: f.Name, Path: homeShort(f.Path) + "/"})
+		v.Folders = append(v.Folders, folderView{Name: f.Name, Path: homeShort(f.Path) + "/", Value: folderParam(f.Path)})
 	}
 	if len(v.Folders) > 0 {
 		v.Folder = v.Folders[0].Path
@@ -1283,23 +1291,27 @@ func andMore(first string, count int) string {
 	return fmt.Sprintf("%s and %d more", first, count-1)
 }
 
-// pickFolderText answers a folder name that is not in the config.
+// pickFolderText answers a folder path that is not allowed to save to.
 const pickFolderText = "Pick one of the folders in the list."
 
-// pickFolder resolves the folder a save names, the first for an empty name,
-// to its path. A desk without a folder answers 503, a name that is not among
-// its folders 400; then it returns false and the caller writes nothing.
-func (d *desk) pickFolder(w http.ResponseWriter, name string) (string, bool) {
-	if len(d.folders) == 0 {
-		scanReply(w, http.StatusServiceUnavailable, noFolderText, "bad")
-		return "", false
+// nameFolder resolves the path a save name request names and opens it the
+// same way a save does.
+func (s *Server) nameFolder(w http.ResponseWriter, d *desk, raw string) (pickedFolder, string, *os.File, bool) {
+	folder, err := d.pickPath(raw)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errNoFolder) {
+			status = http.StatusServiceUnavailable
+		}
+		scanReply(w, status, err.Error(), "bad")
+		return pickedFolder{}, "", nil, false
 	}
-	f, ok := config.Config{ScanFolders: d.folders}.Folder(name)
-	if !ok || f.Path == "" {
-		scanReply(w, http.StatusBadRequest, pickFolderText, "bad")
-		return "", false
+	dir, open, err := d.openPickedFolder(folder)
+	if err != nil {
+		scanReply(w, http.StatusBadRequest, err.Error(), "bad")
+		return pickedFolder{}, "", nil, false
 	}
-	return f.Path, true
+	return folder, dir, open, true
 }
 
 // saveName answers the path a save would write now, with ~ for the home, so
@@ -1317,20 +1329,24 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, pickFormatText, "bad")
 		return
 	}
-	folder, ok := d.pickFolder(w, q.Get("folder"))
+	folder, dir, open, ok := s.nameFolder(w, d, q.Get("path"))
 	if !ok {
 		return
 	}
-	paths, err := scan.Names(folder, q.Get("title"), format, len(sess.OutPages()), s.now())
+	if open != nil {
+		defer open.Close()
+	}
+	paths, err := scan.Names(dir, q.Get("title"), format, len(sess.OutPages()), s.now())
 	if err != nil {
 		scanReply(w, http.StatusBadRequest, noPagesText, "need")
 		return
 	}
+	paths = pickedPaths(paths, folder.path)
 	scanReply(w, http.StatusOK, andMore(homeShort(paths[0]), len(paths)), "")
 }
 
-// saveScan writes the scan into the scan folder under its title, and then
-// forgets it. A failed save keeps the scan, so it can be saved again.
+// saveScan writes the scan into the folder the person picked under its title,
+// and then forgets it. A failed save keeps the scan, so it can be saved again.
 func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	d := s.desk(r)
 	sess, release, ok := d.claim(w, r.PathValue("id"))
@@ -1343,8 +1359,13 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, pickFormatText, "bad")
 		return
 	}
-	folder, ok := d.pickFolder(w, r.PostFormValue("folder"))
-	if !ok {
+	folder, err := d.pickPath(r.PostFormValue("path"))
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errNoFolder) {
+			status = http.StatusServiceUnavailable
+		}
+		scanReply(w, status, err.Error(), "bad")
 		return
 	}
 	n := len(sess.OutPages())
@@ -1353,14 +1374,28 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := fmt.Sprintf("%s, %s · scan %s", strings.ToUpper(format), plural(n, "page", "pages"), sess.ID)
-	paths, err := saveScanFiles(sess, folder, r.PostFormValue("title"), format, s.now())
+	dir, open, err := d.openPickedFolder(folder)
 	if err != nil {
-		log.Printf("skra: saving scan %s in %s: %v", sess.ID, folder, err)
-		s.record(r, "scan.save", folder, detail, err)
-		scanReply(w, http.StatusInternalServerError, "Could not save the scan in "+filepath.Base(folder)+
-			". Check that the folder exists or can be made and that skrá may write there, then save again.", "bad")
+		s.record(r, "scan.save", folder.path, detail, err)
+		scanReply(w, http.StatusBadRequest, err.Error(), "bad")
 		return
 	}
+	if open != nil {
+		defer open.Close()
+	}
+	paths, err := saveScanFiles(sess, dir, r.PostFormValue("title"), format, s.now())
+	if err != nil {
+		log.Printf("skra: saving scan %s in %s: %v", sess.ID, folder.path, err)
+		s.record(r, "scan.save", folder.path, detail, err)
+		msg := "Could not save the scan in " + folderParam(folder.path) +
+			". Check that the folder exists or can be made and that skrá may write there, then save again."
+		if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
+			msg = "skrá may not write in " + folderParam(folder.path) + "."
+		}
+		scanReply(w, http.StatusInternalServerError, msg, "bad")
+		return
+	}
+	paths = pickedPaths(paths, folder.path)
 	if err := d.scans.Discard(sess.ID); err != nil {
 		log.Printf("skra: forgetting the saved scan %s: %v", sess.ID, err)
 	}
@@ -1368,7 +1403,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "scan.save", strings.Join(paths, ", "), detail, nil)
 	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
-		" in "+filepath.Base(folder)+".", "")
+		" in "+folderParam(folder.path)+".", "")
 }
 
 // discardScan deletes the scan and its pages.

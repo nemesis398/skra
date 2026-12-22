@@ -60,8 +60,9 @@ const presetDefault = {
   destination: () => (!$("scan-dest") ? null : remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
   folder: () => {
     const f = $("scan-folder");
+    const opts = [...(f?.options ?? [])].filter((o) => !o.dataset.more);
     const was = remembered("skra.scan.folder");
-    return f && was && [...f.options].some((o) => o.value === was) ? was : f?.options[0]?.value ?? null;
+    return f && was && opts.some((o) => o.value === was) ? was : opts[0]?.value ?? null;
   },
   document_type: () => "",
   correspondent: () => "",
@@ -93,7 +94,15 @@ const presetWrite = {
   },
   folder: (v) => {
     const f = $("scan-folder");
-    if (!f || ![...f.options].some((o) => o.value === v)) return false;
+    if (!f) return false;
+    for (const o of [...f.options]) if (o.dataset.preset) o.remove();
+    if (![...f.options].some((o) => o.value === v)) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      opt.dataset.preset = "1";
+      f.insertBefore(opt, f.querySelector('option[data-more]') ?? null);
+    }
     f.value = v;
     return true;
   },
@@ -711,6 +720,13 @@ document.addEventListener("change", (e) => {
     loadScanForm();
   }
   if (e.target.id === "scan-folder") {
+    if (e.target.selectedOptions[0]?.dataset.more) {
+      const back = lastScanFolder || [...e.target.options].find((o) => !o.dataset.more)?.value || "";
+      e.target.value = back;
+      openFolderPanel(back);
+      return;
+    }
+    lastScanFolder = e.target.value;
     remember("skra.scan.folder", e.target.value);
     showScanPath();
   }

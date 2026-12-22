@@ -857,7 +857,7 @@ func TestSaveWritesAndForgets(t *testing.T) {
 	sess := rig.session(t, 2)
 	own(rig.s).adopt(sess)
 	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}})
-	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in Scans.` {
+	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in ~/Nextcloud/Documents/Scans.` {
 		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
 	}
 	file := filepath.Join(folder, "2026-11-14 X.pdf")
@@ -876,7 +876,7 @@ func TestSaveWritesAndForgets(t *testing.T) {
 
 	three := rig.session(t, 3)
 	rec = postTo(rig.s, rig.h, "/scan/"+three.ID+"/save", url.Values{"title": {"Y"}, "format": {"jpeg"}})
-	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 Y 1.jpg" and 2 more in Scans.` {
+	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 Y 1.jpg" and 2 more in ~/Nextcloud/Documents/Scans.` {
 		t.Errorf("save as JPEG: status %d, %q", rec.Code, rec.Body.String())
 	}
 	if e := lastEvent(t, rig.s); e.Action != "scan.save" || !strings.Contains(e.Target, filepath.Join(folder, "2026-11-14 Y 3.jpg")) {
@@ -1271,8 +1271,8 @@ func TestSaveIntoANamedFolder(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	first, second := twoFolders(t, rig)
 	sess := rig.session(t, 1)
-	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "folder": {"Second"}})
-	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in second.` {
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "path": {second}})
+	if rec.Code != 200 || rec.Body.String() != `Saved "2026-11-14 X.pdf" in `+second+`.` {
 		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
 	}
 	file := filepath.Join(second, "2026-11-14 X.pdf")
@@ -1291,7 +1291,7 @@ func TestSaveRefusesAnUnknownFolder(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	first, second := twoFolders(t, rig)
 	sess := rig.session(t, 1)
-	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "folder": {"Elsewhere"}})
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "path": {"Elsewhere"}})
 	if rec.Code != 400 || rec.Body.String() != "Pick one of the folders in the list." {
 		t.Errorf("an unknown folder: status %d, %q", rec.Code, rec.Body.String())
 	}
@@ -1303,7 +1303,7 @@ func TestSaveRefusesAnUnknownFolder(t *testing.T) {
 	if n := rig.pages(t, sess.ID); n != 1 {
 		t.Errorf("the refused save left %d pages, want 1", n)
 	}
-	if rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&folder=Elsewhere"); rec.Code != 400 ||
+	if rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&path=Elsewhere"); rec.Code != 400 ||
 		rec.Body.String() != "Pick one of the folders in the list." {
 		t.Errorf("the name of an unknown folder: status %d, %q", rec.Code, rec.Body.String())
 	}
@@ -1329,12 +1329,12 @@ func TestNameFollowsTheFolder(t *testing.T) {
 	rig, _ := newSaveRig(t, nil)
 	_, second := twoFolders(t, rig)
 	sess := rig.session(t, 1)
-	rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&folder=Second")
+	rec := get(rig.h, "/scan/"+sess.ID+"/name?format=pdf&title=t&path="+url.QueryEscape(second))
 	if want := filepath.Join(second, "2026-11-14 t.pdf"); rec.Code != 200 || rec.Body.String() != want {
 		t.Errorf("name: status %d, %q; want %q", rec.Code, rec.Body.String(), want)
 	}
 	v := rig.s.scanPage(own(rig.s))
-	if len(v.Folders) != 2 || v.Folders[1] != (folderView{Name: "Second", Path: second + "/"}) {
+	if len(v.Folders) != 2 || v.Folders[1] != (folderView{Name: "Second", Path: second + "/", Value: second}) {
 		t.Errorf("the page's folders: %+v", v.Folders)
 	}
 }
@@ -1366,8 +1366,8 @@ func TestSaveRowFolderSelect(t *testing.T) {
 		not     []string
 	}{
 		{"two folders", []config.Folder{{Name: "Scans", Path: "/srv/scans"}, {Name: "Haushalt", Path: "/srv/haushalt"}},
-			[]string{`<select class="f" name="folder" id="scan-folder">`, `<option value="Scans">Scans</option>`,
-				`<option value="Haushalt">Haushalt</option>`}, nil},
+			[]string{`<select class="f" name="path" id="scan-folder">`, `<option value="/srv/scans">Scans</option>`,
+				`<option value="/srv/haushalt">Haushalt</option>`}, nil},
 		{"one folder", []config.Folder{{Name: "Scans", Path: "/srv/scans"}}, nil, []string{"<select", `name="folder"`, "scan-folder"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

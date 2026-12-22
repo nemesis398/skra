@@ -23,13 +23,18 @@
 {{end}}<div class="panel" id="scan-save" hidden>
   {{if .Paperless}}<div class="frow" id="scan-dest"><span class="k">save to</span><span>{{template "seg" .Dest}}</span><span class="hint"><span class="src" data-from="destination"></span></span></div>
   {{end}}<div class="frow"><label class="k" for="scan-title">title</label><input class="f" id="scan-title" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="the date and time stand in for an empty title"><span class="hint"><span class="src" data-from="title"></span></span></div>
-  {{if gt (len .Folders) 1}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><label class="k" for="scan-folder">folder</label><select class="f" name="folder" id="scan-folder">{{range .Folders}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select><span class="hint"><span class="src" data-from="folder"></span></span></div>
+  {{if or (gt (len .Folders) 1) .Picker}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><label class="k" for="scan-folder">folder</label><select class="f" name="path" id="scan-folder"{{if .Picker}} data-picker="1"{{end}}>{{range .Folders}}<option value="{{.Value}}">{{.Name}}</option>{{end}}{{if .Picker}}<option value="" data-more="1">another folder …</option>{{end}}</select><span class="hint"><span class="src" data-from="folder"></span></span></div>
   {{end}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">format</span><span>{{template "seg" .Format}}</span><span class="hint"><span>PNG and JPEG give a file a page</span><span class="src" data-from="format"></span></span></div>
   <div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">saves</span><span class="path" id="scan-path">{{.Folder}}</span></div>
   {{if .Paperless}}<div id="scan-paperless-slot" hidden></div>
   {{end}}<div class="scanmsg" id="save-note" hidden></div>
   <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?">discard</button>{{if .Presets}}<button type="button" class="btn" data-scan="preset" title="Keep these settings as a preset">save as preset</button>{{end}}<button type="button" class="btn go" data-scan="save">save</button></div>
-</div>{{if .Presets}}{{template "presetpanel" "scan"}}{{end}}{{end}}{{end}}
+</div>{{if .Picker}}<div class="dialog" id="folder-panel" role="dialog" aria-modal="true" aria-labelledby="folder-panel-title" hidden>
+  <h4 id="folder-panel-title">another folder</h4>
+  <div id="folder-view"><span class="wait">looking for folders</span></div>
+  <div class="scanmsg" id="folder-note" hidden></div>
+  <div class="row wrap"><button type="button" class="btn" data-folder="cancel">cancel</button></div>
+</div>{{end}}{{if .Presets}}{{template "presetpanel" "scan"}}{{end}}{{end}}{{end}}
 
 {{/* The buttons that continue or discard a kept scan, for the unsaved row and
      for the line the scan fragment has of a scan whose send did not end in

@@ -51,6 +51,8 @@ const presetTree = `{
 // empty), and the two scan folders Scans and Haushalt.
 func presetRig(t *testing.T, tree string) (rig *scanRig, path string) {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	rig = newScanRig(t, 3, nil)
 	path = filepath.Join(t.TempDir(), "presets.json")
 	if tree != "" {
@@ -59,7 +61,10 @@ func presetRig(t *testing.T, tree string) (rig *scanRig, path string) {
 		}
 	}
 	own(rig.s).presets = path
-	rig.s.cfg.ScanFolders = []config.Folder{{Name: "Scans", Path: t.TempDir()}, {Name: "Haushalt", Path: t.TempDir()}}
+	rig.s.cfg.ScanFolders = []config.Folder{
+		{Name: "Scans", Path: filepath.Join(home, "Scans")},
+		{Name: "Haushalt", Path: filepath.Join(home, "Haushalt")},
+	}
 	own(rig.s).folders = configFolders(rig.s.cfg)
 	return rig, path
 }
@@ -345,8 +350,8 @@ func TestResolvePresetNotes(t *testing.T) {
 	}
 
 	a = pickPreset(t, rig, q("Remote"))
-	for _, want := range []string{"Paperless is not set up in skrá's config.", `Remote names the folder "Nowhere", which is not in skrá's config.`} {
-		if !contains(a.Notes, want) {
+	for _, want := range []string{"Paperless is not set up in skrá's config.", `Remote names the folder "Nowhere", which skrá cannot use:`} {
+		if !containsPrefix(a.Notes, want) {
 			t.Errorf("notes = %q, want %q", a.Notes, want)
 		}
 	}
@@ -380,9 +385,19 @@ func TestResolvePresetNotes(t *testing.T) {
 	if got := a.value("scanner"); got != rig.url {
 		t.Errorf("scanner = %q, want %q", got, rig.url)
 	}
-	if got := a.value("folder"); got != "Haushalt" {
+	if got := a.value("folder"); got != "~/Haushalt" {
 		t.Errorf("folder = %q", got)
 	}
+}
+
+// containsPrefix reports whether a note starts with s.
+func containsPrefix(list []string, s string) bool {
+	for _, x := range list {
+		if strings.HasPrefix(x, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // What the scanner does not offer goes to the form's default, so that nothing
@@ -449,7 +464,7 @@ func saveRow(rig *scanRig, path string, extra url.Values) url.Values {
 		"p": {"Versicherungen"}, "name": {"Neu"}, "stamp": {""},
 		"scanner": {rig.url}, "source": {"Feeder"}, "duplex": {"true"}, "color": {"Grayscale8"},
 		"resolution": {"300"}, "size": {"A4"}, "destination": {"paperless"},
-		"folder": {"Scans"}, "format": {"pdf"}, "document_type": {"Letter"}, "correspondent": {"Neu GmbH"},
+		"folder": {"~/Scans"}, "format": {"pdf"}, "document_type": {"Letter"}, "correspondent": {"Neu GmbH"},
 		"title": {"Rechnung"},
 	}
 	for k, v := range extra {
@@ -533,7 +548,7 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 		rig, path := presetRig(t, presetTree)
 		withPaperless(rig)
 		form := saveRow(rig, path, url.Values{"p": {}, "name": {"Büro 📎"}, "stamp": {fileStamp(t, path)}, "destination": {"folder"},
-			"folder": {"Haushalt"}, "format": {"png"}, "document_type": {"Letter"}})
+			"folder": {"~/Haushalt"}, "format": {"png"}, "document_type": {"Letter"}})
 		if rec := postTo(rig.s, rig.h, "/presets/scan/save", form); rec.Code != 200 {
 			t.Fatalf("save: %d: %s", rec.Code, rec.Body.String())
 		}

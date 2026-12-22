@@ -503,12 +503,13 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				ans.Fields["folder"] = field(rf, "")
 				continue
 			}
-			if _, ok := d.configFolder(t); !ok {
-				note("%s names the folder %q, which is not in skrá's config.", name, t)
+			folder, err := d.presetFolder(t)
+			if err != nil {
+				note("%s names the folder %q, which skrá cannot use: %s Pick the folder again.", name, t, err.Error())
 				ans.Fields["folder"] = field(presets.Resolved{}, "")
 				continue
 			}
-			ans.Fields["folder"] = field(rf, t)
+			ans.Fields["folder"] = field(rf, folder)
 		case "title":
 			if set {
 				ans.Fields["title"] = field(rf, t)
@@ -520,16 +521,6 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(ans)
-}
-
-// configFolder finds the scan folder of that exact name.
-func (d *desk) configFolder(name string) (string, bool) {
-	for _, f := range d.folders {
-		if f.Name == name {
-			return f.Path, true
-		}
-	}
-	return "", false
 }
 
 // field is the form's value v for rf. An unset rf, or one that holds null,
@@ -645,12 +636,13 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 	if wantFolder {
 		name := f.Get("folder")
 		if name == "" && len(d.folders) == 1 {
-			name = d.folders[0].Name // the save row has no folder select with one folder
+			name = folderParam(d.folders[0].Path) // the save row has no folder select with one folder
 		}
-		if _, ok := d.configFolder(name); !ok {
-			return bad("That folder is not in skrá's config. Pick one of the folders in the list.")
+		folder, err := d.presetFolder(name)
+		if err != nil {
+			return bad(err.Error())
 		}
-		out["folder"] = jsonText(name)
+		out["folder"] = jsonText(d.folderWord(folder))
 	}
 	if f.Has("format") && !all || all && dest == "folder" {
 		switch f.Get("format") {

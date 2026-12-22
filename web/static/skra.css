@@ -165,6 +165,9 @@ td.ja .btn + .btn { margin-left:6px; }
 .dialog .frow .hint { display:none; }
 .dialog .chk { color:var(--sub0); }
 .dialog .btn { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+.folderpick .crumbs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; color:var(--o1); }
+.folderpick .crumbs a { color:var(--accent); }
+.folderpick .dirs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; max-height:12rem; overflow:auto; }
 [type=checkbox] { appearance:none; width:14px; height:14px; border:1px solid var(--s2); background:var(--base); vertical-align:-2px; margin-right:6px; cursor:pointer; }
 [type=checkbox]:checked { background:var(--accent); border-color:var(--accent); }
 
