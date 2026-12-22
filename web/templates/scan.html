@@ -61,9 +61,11 @@
   <div class="vtools" id="viewer-tools">
     <button type="button" class="btn sm" data-edit="crop" aria-pressed="false">crop</button>
     <button type="button" class="btn sm" data-edit="black" aria-pressed="false">black out</button>
+    <button type="button" class="btn sm" data-edit="edge" title="Find the edge of the sheet and crop the page">find the edge</button>
     <span class="vangle"><button type="button" class="btn sm" data-edit="angle" data-by="-0.1" aria-label="Straighten left by 0.1 degrees">−</button><input class="f" id="viewer-angle" type="number" step="0.1" min="-15" max="15" value="0" aria-label="Straighten angle in degrees"><button type="button" class="btn sm" data-edit="angle" data-by="0.1" aria-label="Straighten right by 0.1 degrees">+</button></span>
     <span class="spacer"></span>
     <span class="scanmsg" id="viewer-edit-note" hidden></span>
+    <button type="button" class="btn" data-edit="unblack" hidden>remove the box</button>
     <button type="button" class="btn" data-edit="whole" title="Remove the crop and the straightening" hidden>whole page</button>
     <button type="button" class="btn go" data-edit="apply" hidden>apply</button>
     <button type="button" class="btn" data-edit="cancel" hidden>cancel</button>
@@ -87,7 +89,7 @@
 {{end}}<div class="strip">
 {{- range .Pages}}<div class="pg" draggable="true"{{if .Skip}} data-left-out="true"{{end}}>
 {{- /* the picture opens the large view */ -}}
-<button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" alt="page {{.N}}"></button>
+<button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" data-view="{{.View}}" alt="page {{.N}}"></button>
 {{- ""}}<div class="pgbar">
 {{- if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="-90" title="Turn page {{.N}} to the left" aria-label="Turn page {{.N}} to the left"><i>&#xF0465;</i></button>{{end -}}
 <span class="n">{{.N}}</span>
@@ -97,6 +99,7 @@
 {{- if .Skip}}<div class="pgskip">{{if .Blank}}blank, left out{{else}}left out{{end}}</div>{{end -}}
 {{- if not $running}}<div class="pgact"><button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
 {{- if .ASN}}<div class="pgasn">ASN {{.ASN}}</div>{{end -}}
+{{- if eq .Sheet "found"}}<div class="pgsize">automatic size</div>{{end -}}
 </div>{{end}}
 {{- if and .Pages (not .Running)}}<button type="button" class="more" data-scan="more">scan more</button>{{end -}}
 </div>

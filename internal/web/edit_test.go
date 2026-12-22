@@ -9,12 +9,14 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,6 +112,7 @@ type editsJSON struct {
 	Straighten float64   `json:"straighten"`
 	Crop       *editRect `json:"crop"`
 	Boxes      []editBox `json:"boxes"`
+	Keys       []string  `json:"keys"`
 }
 
 func getEdits(t *testing.T, h http.Handler, id string, n int) editsJSON {
@@ -126,6 +129,70 @@ func getEdits(t *testing.T, h http.Handler, id string, n int) editsJSON {
 		t.Fatalf("GET edits: %v: %s", err, rec.Body.String())
 	}
 	return got
+}
+
+// viewOf is the view of page n, as the strip gives it to the browser.
+func viewOf(sess *scan.Session, n int) string { return sess.PageList()[n-1].ViewKey() }
+
+// TestAnOutdatedPictureTakesNoBox: a box or a crop drawn on a picture that has
+// changed since would land beside its text, so it is refused.
+func TestAnOutdatedPictureTakesNoBox(t *testing.T) {
+	area := url.Values{"x": {"0.2"}, "y": {"0.2"}, "w": {"0.2"}, "h": {"0.2"}}
+	for name, change := range map[string]func(*scan.Page) error{
+		"turn":       func(p *scan.Page) error { p.Rotate = 90; return nil },
+		"mirror":     func(p *scan.Page) error { p.MirrorX = true; return nil },
+		"straighten": func(p *scan.Page) error { p.Straighten = 6; return nil },
+		"crop":       func(p *scan.Page) error { p.Crop = &scan.Rect{X: 0.1, Y: 0.1, W: 0.5, H: 0.5}; return nil },
+	} {
+		rig := newScanRig(t, 1, nil)
+		sess := rig.session(t, 1)
+		file, seen := sess.PageList()[0].File, viewOf(sess, 1)
+		if err := sess.Update(1, file, change); err != nil {
+			t.Fatal(err)
+		}
+		before := sess.PageList()[0]
+		for _, what := range []string{"black", "crop"} {
+			for _, view := range []string{seen, ""} {
+				form := url.Values{"file": {file}, "view": {view}}
+				maps.Copy(form, area)
+				rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/"+what, form)
+				if rec.Code != http.StatusConflict || rec.Body.String() != changedPageText {
+					t.Errorf("%s after a %s, view %q: %d %q", what, name, view, rec.Code, rec.Body.String())
+				}
+			}
+		}
+		if got := sess.PageList()[0]; !reflect.DeepEqual(got, before) {
+			t.Errorf("after a %s the refused edits changed the page: %+v", name, got)
+		}
+	}
+}
+
+// TestABoxGoesOnce: a box is taken away by what it is and not by its number,
+// so a second click takes no other box with it.
+func TestABoxGoesOnce(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 1)
+	file := sess.PageList()[0].File
+	for _, x := range []string{"0.1", "0.4", "0.7"} {
+		if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black", url.Values{"view": {viewOf(sess, 1)},
+			"file": {file}, "x": {x}, "y": {"0.2"}, "w": {"0.1"}, "h": {"0.1"}}); rec.Code != http.StatusOK {
+			t.Fatalf("black: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	keys := getEdits(t, rig.h, sess.ID, 1).Keys
+	if len(keys) != 3 {
+		t.Fatalf("keys = %q, want one for each box", keys)
+	}
+	form := url.Values{"file": {file}, "remove": {keys[0]}}
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black", form); rec.Code != http.StatusOK {
+		t.Fatalf("remove: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black", form); rec.Code != http.StatusBadRequest {
+		t.Errorf("the second remove: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := getEdits(t, rig.h, sess.ID, 1).Keys; !slices.Equal(got, keys[1:]) {
+		t.Errorf("boxes left = %q, want %q", got, keys[1:])
+	}
 }
 
 // TestCropRoute crops the same corner of the shown page at each quarter turn
@@ -160,7 +227,7 @@ func TestCropRoute(t *testing.T) {
 				}
 			}
 			rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/crop",
-				url.Values{"file": {file}, "x": {"0"}, "y": {"0"}, "w": {"0.5"}, "h": {"0.5"}})
+				url.Values{"view": {viewOf(sess, 1)}, "file": {file}, "x": {"0"}, "y": {"0"}, "w": {"0.5"}, "h": {"0.5"}})
 			if rec.Code != http.StatusOK || rec.Header().Get("X-Skra-Class") != "" {
 				t.Fatalf("crop at turn %d: status %d, %q, class %q", turn, rec.Code, rec.Body.String(), rec.Header().Get("X-Skra-Class"))
 			}
@@ -203,11 +270,11 @@ func TestWholePageBringsItBack(t *testing.T) {
 		t.Fatalf("straighten: status %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/crop",
-		url.Values{"file": {file}, "x": {"0.1"}, "y": {"0.2"}, "w": {"0.5"}, "h": {"0.6"}}); rec.Code != http.StatusOK {
+		url.Values{"view": {viewOf(sess, 1)}, "file": {file}, "x": {"0.1"}, "y": {"0.2"}, "w": {"0.5"}, "h": {"0.6"}}); rec.Code != http.StatusOK {
 		t.Fatalf("crop: status %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black",
-		url.Values{"file": {file}, "x": {"0.25"}, "y": {"0.25"}, "w": {"0.2"}, "h": {"0.2"}}); rec.Code != http.StatusOK {
+		url.Values{"view": {viewOf(sess, 1)}, "file": {file}, "x": {"0.25"}, "y": {"0.25"}, "w": {"0.2"}, "h": {"0.2"}}); rec.Code != http.StatusOK {
 		t.Fatalf("black: status %d: %s", rec.Code, rec.Body.String())
 	}
 	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/crop",
@@ -268,6 +335,7 @@ func TestBlackRoute(t *testing.T) {
 		post := func(what string, form url.Values) {
 			t.Helper()
 			form.Set("file", file)
+			form.Set("view", viewOf(sess, 1))
 			rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/"+what, form)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("%s: status %d: %s", what, rec.Code, rec.Body.String())
@@ -345,6 +413,7 @@ func TestBlackAtTheEdge(t *testing.T) {
 				{"black", url.Values{"x": {fmt.Sprint(at.X)}, "y": {fmt.Sprint(at.Y)}, "w": {"0.4"}, "h": {"0.4"}}},
 			} {
 				step.form.Set("file", file)
+				step.form.Set("view", viewOf(sess, 1))
 				if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/"+step.what, step.form); rec.Code != http.StatusOK {
 					t.Fatalf("%s: status %d: %s", step.what, rec.Code, rec.Body.String())
 				}
@@ -382,7 +451,7 @@ func TestBlackStaysOnItsText(t *testing.T) {
 	})
 	file := p.File
 	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black",
-		url.Values{"file": {file}, "x": {"0.38"}, "y": {"0.33"}, "w": {"0.24"}, "h": {"0.24"}})
+		url.Values{"view": {viewOf(sess, 1)}, "file": {file}, "x": {"0.38"}, "y": {"0.33"}, "w": {"0.24"}, "h": {"0.24"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("black: status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -392,7 +461,7 @@ func TestBlackStaysOnItsText(t *testing.T) {
 		t.Fatalf("straighten: status %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/crop",
-		url.Values{"file": {file}, "x": {"0.15"}, "y": {"0.1"}, "w": {"0.7"}, "h": {"0.8"}}); rec.Code != http.StatusOK {
+		url.Values{"view": {viewOf(sess, 1)}, "file": {file}, "x": {"0.15"}, "y": {"0.1"}, "w": {"0.7"}, "h": {"0.8"}}); rec.Code != http.StatusOK {
 		t.Fatalf("crop: status %d: %s", rec.Code, rec.Body.String())
 	}
 	got := sess.PageList()[0]
@@ -418,7 +487,7 @@ func TestSendWithBlackAsks(t *testing.T) {
 	sess := addPages(t, rig.scans, scannerURL, 2)
 	pages := sess.PageList()
 	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/2/black",
-		url.Values{"file": {pages[1].File}, "x": {"0.2"}, "y": {"0.2"}, "w": {"0.2"}, "h": {"0.2"}})
+		url.Values{"view": {viewOf(sess, 2)}, "file": {pages[1].File}, "x": {"0.2"}, "y": {"0.2"}, "w": {"0.2"}, "h": {"0.2"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("black: status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -435,7 +504,7 @@ func TestSendWithBlackAsks(t *testing.T) {
 		t.Error("the refused send began a send")
 	}
 	rec = postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black",
-		url.Values{"file": {pages[0].File}, "x": {"0.2"}, "y": {"0.2"}, "w": {"0.2"}, "h": {"0.2"}})
+		url.Values{"view": {viewOf(sess, 1)}, "file": {pages[0].File}, "x": {"0.2"}, "y": {"0.2"}, "w": {"0.2"}, "h": {"0.2"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("black: status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -504,6 +573,7 @@ func TestEditsRefuseNonsense(t *testing.T) {
 			if _, ok := form["file"]; !ok {
 				form.Set("file", file)
 			}
+			form.Set("view", viewOf(sess, 1))
 			rec := postTo(rig.s, rig.h, "/scan/"+id+"/page/1/"+c.what, form)
 			if rec.Code != c.code || rec.Header().Get("X-Skra-Class") != c.cls {
 				t.Errorf("%s: status %d, class %q, body %q; want %d %q",
@@ -539,7 +609,7 @@ func TestEditsRefuseNonsense(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := postTo(rig.s, rig.h, "/scan/"+id+"/page/1/black",
-		url.Values{"file": {file}, "x": {"0.3"}, "y": {"0.3"}, "w": {"0.1"}, "h": {"0.1"}})
+		url.Values{"view": {viewOf(sess, 1)}, "file": {file}, "x": {"0.3"}, "y": {"0.3"}, "w": {"0.1"}, "h": {"0.1"}})
 	if rec.Code != http.StatusBadRequest || rec.Header().Get("X-Skra-Class") != "bad" {
 		t.Errorf("the 201st box: status %d, class %q, body %q; want 400 bad",
 			rec.Code, rec.Header().Get("X-Skra-Class"), rec.Body.String())

@@ -55,6 +55,7 @@ const (
 	scanUnreadable    = "skrá cannot read that scan. Reload the page."
 	noPageText        = "There is no such page in this scan. Reload the page."
 	movedPageText     = "The pages moved up since. Look at the page again."
+	changedPageText   = "The page has changed since. Look at it and draw again."
 	noPagesText       = "There are no pages to save."
 	allLeftOutText    = "Every page is left out. Keep one first."
 	noFolderText      = "Scans have no folder to go to. Set scan_folder in the config."
@@ -72,14 +73,17 @@ const minDPI, maxDPI = 100, 600
 
 // paperSize is a size the form offers, in three-hundredths of an inch rounded
 // down, as eSCL counts. A large size shows only for a scanner that takes it
-// whole; the others are cut to the scanner's largest when it is smaller.
+// whole; the others are cut to the scanner's largest when it is smaller. Auto
+// asks the scanner for the largest area of the chosen source.
 type paperSize struct {
 	Name  string
+	Label string
 	W, H  int
 	Large bool
 }
 
 var scanSizes = []paperSize{
+	{Name: "Auto", Label: "automatic"},
 	{Name: "A4", W: 2480, H: 3507},
 	{Name: "Letter", W: 2550, H: 3300},
 	{Name: "A3", W: 3507, H: 4960, Large: true},
@@ -147,7 +151,6 @@ type scanJob struct {
 	gone       bool
 	busy       bool
 	sendHeld   bool
-	leaveBlank bool // blank pages of this scan are looked at and left out
 	msg, class string
 	// looking says a background look worker runs for the session, and
 	// lookDone is closed when it ends.
@@ -316,7 +319,11 @@ func formFor(caps escl.Caps) scanFormView {
 	}
 	for _, p := range scanSizes {
 		if p.offered(caps) {
-			sizes = append(sizes, choice{Value: p.Name, Label: p.Name})
+			label := p.Label
+			if label == "" {
+				label = p.Name
+			}
+			sizes = append(sizes, choice{Value: p.Name, Label: label})
 		}
 	}
 	source := segFirst("source", sources, "Feeder")
@@ -391,7 +398,9 @@ type pageView struct {
 	N, Rotate   int
 	File        string
 	Key         string
+	View        string
 	ASN         int
+	Sheet       string
 	Skip, Blank bool
 }
 
@@ -415,12 +424,12 @@ func (d *desk) scanViews() []scanJobView {
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), ASN: p.ASN, Skip: p.Skip, Blank: p.Blank})
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), View: p.ViewKey(), ASN: p.ASN, Sheet: p.Sheet, Skip: p.Skip, Blank: p.Blank})
 			if !p.Skip {
 				r.v.Out++
 			}
 		}
-		r.v.Needs = d.codeNeeds(r.sess)
+		r.v.Needs = d.scanNeeds(r.sess)
 		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {
 			r.v.Kept = &keptView{ID: r.v.ID, Title: send.Title, Text: unfiledText(send, r.lead), Pages: plural(len(r.v.Pages), "page", "pages")}
 		}
@@ -517,7 +526,7 @@ func parseScanForm(f url.Values) (scanRequest, string) {
 	req.resolution = dpi
 	i := slices.IndexFunc(scanSizes, func(p paperSize) bool { return p.Name == f.Get("size") })
 	if i < 0 {
-		return req, "Pick A4, Letter or A3."
+		return req, "Pick automatic, A4, Letter or A3."
 	}
 	req.size = scanSizes[i]
 	return req, ""
@@ -541,8 +550,18 @@ func scanSettingsFor(req scanRequest, caps escl.Caps) (escl.Settings, string) {
 	case !req.size.offered(caps):
 		return escl.Settings{}, req.size.Name + " is larger than this scanner takes."
 	}
-	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution,
-		Width: req.size.W, Height: req.size.H}
+	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution}
+	if req.size.Name == "Auto" {
+		set.Width, set.Height = caps.MaxArea(req.source)
+		if set.Width <= 0 {
+			set.Width = 2480
+		}
+		if set.Height <= 0 {
+			set.Height = 3507
+		}
+		return set, ""
+	}
+	set.Width, set.Height = req.size.W, req.size.H
 	if caps.MaxWidth > 0 {
 		set.Width = min(set.Width, caps.MaxWidth)
 	}
@@ -657,7 +676,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	// The job outlives this request: it ends on stop or after scanLimit.
 	jctx, jcancel := context.WithTimeout(context.Background(), scanLimit)
 	j := &scanJob{session: sess, scanner: sc, started: time.Now(), created: created, cancel: jcancel,
-		done: make(chan struct{}), running: true, leaveBlank: req.blank == "leave-out", msg: scanStartingText}
+		done: make(chan struct{}), running: true, msg: scanStartingText}
 	// The claim of a save, discard or send and this one exclude each other,
 	// so no page comes into a session that a save is about to delete or a
 	// send has locked. A session that went or was sent in the meantime is
@@ -687,7 +706,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
-	go s.runScan(jctx, d, j, c, set, s.holdIdle())
+	go s.runScan(jctx, d, j, c, set, scan.Wants{Edge: req.size.Name == "Auto", Blank: req.blank == "leave-out"}, s.holdIdle())
 	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
@@ -712,7 +731,7 @@ func (s *Server) setScan(d *desk, j *scanJob, msg, class string, running bool) {
 // the session one by one, until the scanner has no more, something goes
 // wrong, or ctx ends. The pages that came stay in the session whatever ends
 // it. release lets go of the idle clock once the job has ended.
-func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClient, set escl.Settings, release func()) {
+func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClient, set escl.Settings, want scan.Wants, release func()) {
 	defer release()
 	defer j.cancel()
 	n := 0
@@ -729,7 +748,7 @@ func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClie
 		} else if err != nil {
 			break
 		}
-		_, err = j.session.AddPageForScan(page, j.leaveBlank)
+		_, err = j.session.AddPageFor(page, want)
 		page.Close()
 		if err == nil {
 			n++

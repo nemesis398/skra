@@ -128,11 +128,14 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 	if r.Context().Err() != nil {
 		return // the request ended while it waited: nobody reads the page
 	}
+	if which == "overview" {
+		s.warmQueueOptions(r.Context(), snap.Printers)
+	}
 	var buf bytes.Buffer
 	data := struct {
 		Token, Page string
 		V           view
-	}{s.token, which, s.viewFor(r.Context(), snap)}
+	}{s.token, which, s.view(snap)}
 	if which == "scan" {
 		data.V.Scan = s.scanPage(d)
 	}
@@ -355,11 +358,9 @@ type jobView struct {
 	MoveTo, MoveTitle string
 }
 
+// view is what the pages and the event stream draw from snap. It never waits:
+// PPD choices that are not read yet are left out and come with a later poll.
 func (s *Server) view(snap Snapshot) view {
-	return s.viewFor(context.Background(), snap)
-}
-
-func (s *Server) viewFor(ctx context.Context, snap Snapshot) view {
 	now := snap.At
 	if now.IsZero() {
 		now = time.Now()
@@ -388,7 +389,8 @@ func (s *Server) viewFor(ctx context.Context, snap Snapshot) view {
 		o := optPrinter{Name: p.Name, Label: names[p.Name], Sides: p.SidesSupported, Color: p.ColorSupported,
 			SidesDefault: p.SidesDefault, ColorDefault: p.ColorDefault}
 		printOptions(&o, p)
-		printQueueOptions(&o, p, s.queueOptions(ctx, p.Name))
+		choices, _ := s.readQueueOptions(p.Name)
+		printQueueOptions(&o, p, choices)
 		opts = append(opts, o)
 	}
 	if raw, err := json.Marshal(opts); err == nil {

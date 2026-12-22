@@ -131,7 +131,9 @@ const printRead = {
   paper: () => (offer.paper ? opts.paper : null),
   tray: () => (offer.tray ? opts.tray : null),
   type: () => (offer.type ? opts.type : null),
-  borderless: () => (offer.borderless ? String(opts.borderless) : null),
+  // On a paper that cannot print it, a preset's borderless reads as off, so
+  // that an update takes it out of the preset too.
+  borderless: () => (offer.borderless || presetBase.borderless === "true" ? String(opts.borderless) : null),
   pages: () => opts.pages.trim(),
   per_sheet: () => String(opts.per_sheet),
   scaling: () => opts.scaling,
@@ -491,6 +493,7 @@ async function fillPrint({ fields, notes, name }) {
     else opts[key] = f.value ?? ""; // renderOpts takes the queue's default for ""
   }
   if (["tray", "type", "pages", "per_sheet", "scaling"].some((k) => fields[k]?.value != null)) opts.more = true;
+  wasBorderless = false; // what the preset says counts as picked just now
   renderOpts();
   for (const [key, v] of Object.entries(asked)) {
     if (v === null) continue;

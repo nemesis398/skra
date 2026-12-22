@@ -118,6 +118,8 @@ func factWords(key string, raw json.RawMessage) string {
 			return "black and white"
 		case key == "destination" && text == "paperless":
 			return "Paperless"
+		case key == "size" && text == "Auto":
+			return "automatic"
 		}
 		return words(key, text)
 	}

@@ -498,3 +498,24 @@ func TestAFailedLookupIsNoAnswer(t *testing.T) {
 		t.Errorf("send: %d %q, want the question about the taken number", rec.Code, rec.Body.String())
 	}
 }
+
+// TestOnePageThatFailsHoldsUpNoOther: a page whose codes cannot be read is
+// passed over, and the pages after it are read.
+func TestOnePageThatFailsHoldsUpNoOther(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := lookSession(t, rig, 3, 100)
+	first := sess.PageList()[0].File
+	rig.s.deps.Helpers = &fakeCodes{next: func(_ int, picture string) ([]helper.Code, error) {
+		if filepath.Base(picture) == first {
+			return nil, errors.New("the reader fell over")
+		}
+		return []helper.Code{{Text: "ASN5"}}, nil
+	}}
+	if !own(rig.s).waitLook(t.Context(), sess) {
+		t.Fatal("the reading did not end")
+	}
+	pages := sess.PageList()
+	if pages[0].CodesRead || pages[1].ASN != 5 || pages[2].ASN != 5 {
+		t.Errorf("pages = %+v, want the second and third read", pages)
+	}
+}

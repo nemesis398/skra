@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -221,43 +222,108 @@ const queueOptionsTTL = 10 * time.Minute
 // queueOptionsRetry is how long it waits after CUPS did not answer.
 const queueOptionsRetry = 15 * time.Second
 
-// queueOptionsWait bounds the read of a PPD during a page load or a print.
-// The answer is kept, so only the first request for a queue waits.
-const queueOptionsWait = time.Second
+// queueOptionsRead bounds one read of a PPD, queueOptionsWait how long a print
+// or a preset waits for it, and queueOptionsFirst how long a page does. A page
+// that did not wait long enough gets the choices from its event stream.
+const (
+	queueOptionsRead  = 5 * time.Second
+	queueOptionsWait  = time.Second
+	queueOptionsFirst = 200 * time.Millisecond
+)
 
 // queueOptionsEntry is what CUPS last answered for a queue, and until when it
-// is good.
+// is good. reading is the read on its way, closed when it ends, or nil.
 type queueOptionsEntry struct {
-	opt   cups.QueueOptions
-	until time.Time
+	opt     cups.QueueOptions
+	until   time.Time
+	reading chan struct{}
 }
 
-// queueOptions gives the choices of a queue's PPD, from the cache while it is
-// fresh. When CUPS does not answer, the choices are empty and there is no
-// error: the page offers only what the queue itself lists.
-func (s *Server) queueOptions(ctx context.Context, name string) cups.QueueOptions {
-	now := s.now()
+// readQueueOptions gives the choices of a queue's PPD as last read. When they
+// are missing or old it starts to read them, one read for a queue at a time,
+// and returns the channel that closes with it. A read outlives the request that
+// started it, and one that fails keeps the last answer: choices that vanish for
+// a moment would reset what people have picked.
+func (s *Server) readQueueOptions(name string) (cups.QueueOptions, <-chan struct{}) {
 	s.optsMu.Lock()
-	entry, ok := s.opts[name]
-	s.optsMu.Unlock()
-	if ok && now.Before(entry.until) {
-		return entry.opt
+	defer s.optsMu.Unlock()
+	entry := s.opts[name]
+	if entry == nil {
+		entry = &queueOptionsEntry{}
+		s.opts[name] = entry
 	}
-	keep := queueOptionsTTL
+	if entry.reading != nil || s.now().Before(entry.until) {
+		return entry.opt, entry.reading
+	}
+	done := make(chan struct{})
+	entry.reading = done
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), queueOptionsRead)
+		defer cancel()
+		opt, err := s.deps.CUPS.Options(ctx, name)
+		s.optsMu.Lock()
+		changed := err == nil && !reflect.DeepEqual(opt, entry.opt)
+		if err == nil {
+			entry.opt, entry.until = opt, s.now().Add(queueOptionsTTL)
+		} else {
+			entry.until = s.now().Add(queueOptionsRetry)
+		}
+		entry.reading = nil
+		s.optsMu.Unlock()
+		close(done)
+		if changed {
+			s.hub.Refresh()
+		}
+	}()
+	return entry.opt, done
+}
+
+// queueOptions gives the choices of a queue's PPD for a print or a preset and
+// waits a moment when they have to be read. When CUPS does not answer, they are
+// the last ones known, or empty, and there is no error: what the queue itself
+// lists is still offered.
+func (s *Server) queueOptions(ctx context.Context, name string) cups.QueueOptions {
+	opt, reading := s.readQueueOptions(name)
+	if reading == nil {
+		return opt
+	}
 	ctx, cancel := context.WithTimeout(ctx, queueOptionsWait)
 	defer cancel()
-	qo, err := s.deps.CUPS.Options(ctx, name)
-	if err != nil {
-		keep = queueOptionsRetry
+	select {
+	case <-reading:
+	case <-ctx.Done():
 	}
 	s.optsMu.Lock()
-	s.opts[name] = queueOptionsEntry{opt: qo, until: s.now().Add(keep)}
-	s.optsMu.Unlock()
-	return qo
+	defer s.optsMu.Unlock()
+	if entry := s.opts[name]; entry != nil {
+		return entry.opt
+	}
+	return opt
+}
+
+// warmQueueOptions reads what is missing for the queues, all at once, and gives
+// CUPS queueOptionsFirst to answer.
+func (s *Server) warmQueueOptions(ctx context.Context, printers []cups.Printer) {
+	var wait []<-chan struct{}
+	for _, p := range printers {
+		if _, reading := s.readQueueOptions(p.Name); reading != nil {
+			wait = append(wait, reading)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, queueOptionsFirst)
+	defer cancel()
+	for _, reading := range wait {
+		select {
+		case <-reading:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // invalidateQueueOptions forgets what was read for a queue, so its next use
-// asks CUPS again after the queue changed.
+// asks CUPS again after the queue changed. A read on its way ends in the
+// forgotten entry.
 func (s *Server) invalidateQueueOptions(name string) {
 	s.optsMu.Lock()
 	delete(s.opts, name)

@@ -216,15 +216,29 @@ func TestPrintSendsTheOptions(t *testing.T) {
 			t.Errorf("%s = %+v, want tag %#x and %q", want.name, a, want.tag, want.value)
 		}
 	}
-	if a := find("page-ranges"); a == nil || a.Tag != ipp.TagRange ||
-		!reflect.DeepEqual(a.Values, []any{ipp.Range{Lower: 1, Upper: 3}, ipp.Range{Lower: 5, Upper: 5}}) {
-		t.Errorf("page-ranges = %+v", a)
+	// With several pages on a sheet the ranges count the document's pages.
+	ranges := []any{ipp.Range{Lower: 1, Upper: 3}, ipp.Range{Lower: 5, Upper: 5}}
+	if a := find("input-page-ranges"); a == nil || a.Tag != ipp.TagRange || !reflect.DeepEqual(a.Values, ranges) {
+		t.Errorf("input-page-ranges = %+v", a)
+	}
+	if a := find("page-ranges"); a != nil {
+		t.Errorf("page-ranges sent with several pages on a sheet: %+v", a)
 	}
 	if a := find("number-up"); a == nil || a.Tag != ipp.TagInteger || len(a.Values) != 1 || a.Values[0] != int32(4) {
 		t.Errorf("number-up = %+v", a)
 	}
 	if a := find("media"); a != nil {
 		t.Errorf("media sent alongside PageSize: %+v", a)
+	}
+
+	cOne, gotOne := capture(t, 7)
+	if _, err := cOne.Print(context.Background(), "q", "n", "application/pdf",
+		JobOptions{Ranges: [][2]int{{1, 3}, {5, 5}}}, strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	job = gotOne.group(ipp.GroupJob)
+	if a := find("page-ranges"); a == nil || a.Tag != ipp.TagRange || !reflect.DeepEqual(a.Values, ranges) {
+		t.Errorf("page-ranges = %+v", a)
 	}
 
 	// Without PageSize the media keyword goes as before, and unset options are

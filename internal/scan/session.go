@@ -97,6 +97,10 @@ type Page struct {
 	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
 	Separator  bool `json:",omitempty"` // the page is a separator sheet
 	CodesRead  bool `json:",omitempty"` // the codes have been read
+
+	// Sheet is the state of finding the edge of an automatic-size scan:
+	// "" nothing to do, "want" to look, "found" cropped, "unsure" left whole.
+	Sheet string `json:",omitempty"`
 }
 
 // SendState says how far a send to Paperless has come.
@@ -747,17 +751,16 @@ func (s *Session) CancelSend() error {
 // cap leaves no file behind. The session is not locked while r is read, so a
 // slow scanner does not hold up Rotate or Drop.
 func (s *Session) AddPage(r io.Reader) (Page, error) {
-	return s.addPage(r, false)
+	return s.AddPageFor(r, Wants{})
 }
 
-// AddPageForScan is AddPage and marks the page to be looked at for being blank
-// when leaveOut is set, as a scan whose form leaves blank pages out asks. A
-// page kept by the form is never looked at.
-func (s *Session) AddPageForScan(r io.Reader, leaveOut bool) (Page, error) {
-	return s.addPage(r, leaveOut)
-}
+// Wants says what a page still waits for once it has arrived, as its scan
+// asked: Edge to be cropped to the edge of its sheet, Blank to be left out
+// when it is blank.
+type Wants struct{ Edge, Blank bool }
 
-func (s *Session) addPage(r io.Reader, blankLook bool) (Page, error) {
+// AddPageFor is AddPage for a page that still waits for what want names.
+func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
 	s.mu.Lock()
 	if s.gone {
 		s.mu.Unlock()
@@ -783,8 +786,9 @@ func (s *Session) addPage(r io.Reader, blankLook bool) (Page, error) {
 	name := fmt.Sprintf("%03d.jpg", num)
 	path := filepath.Join(s.dir, name)
 	page, err := s.writePage(r, path, name)
-	if err == nil {
-		page.BlankLook = blankLook
+	page.BlankLook = want.Blank
+	if want.Edge {
+		page.Sheet = "want"
 	}
 
 	s.mu.Lock()

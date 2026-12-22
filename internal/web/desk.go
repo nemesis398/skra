@@ -53,6 +53,10 @@ type desk struct {
 	scanMu   sync.Mutex
 	scanJobs map[string]*scanJob
 
+	// codesOff is set once a helper program is missing, so code work does
+	// not hold up the finding of the edges of later pages.
+	codesOff atomic.Bool
+
 	// plMu guards what the server keeps of Paperless: the lists for the
 	// save row, the scans a wait runs for, the last sends it filed and the
 	// archive serial numbers looked up once per scan.
@@ -65,9 +69,6 @@ type desk struct {
 	// unresumed is set when the scans could not be listed as the server
 	// started. keptScans resumes their sends once it can list them.
 	unresumed atomic.Bool
-	// codesMissing is set once a code reader was found missing, so the blank
-	// look of later pages is not held up by it.
-	codesMissing atomic.Bool
 
 	// newsMu guards news, a channel for each open event stream that draws
 	// the scans of this desk.

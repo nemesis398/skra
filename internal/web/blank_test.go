@@ -246,7 +246,7 @@ func TestKeepIt(t *testing.T) {
 	t.Run("kept by hand before it is looked at", func(t *testing.T) {
 		sub := newScanRig(t, 1, nil)
 		sess := sub.session(t, 0)
-		p, err := sess.AddPageForScan(bytes.NewReader(blank), true)
+		p, err := sess.AddPageFor(bytes.NewReader(blank), scan.Wants{Blank: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,7 +386,7 @@ func TestAllLeftOut(t *testing.T) {
 		rig, _ := newSaveRig(t, nil)
 		sess := rig.session(t, 0)
 		for range 2 {
-			if _, err := sess.AddPageForScan(bytes.NewReader(blankPageJPEG(t)), true); err != nil {
+			if _, err := sess.AddPageFor(bytes.NewReader(blankPageJPEG(t)), scan.Wants{Blank: true}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -406,7 +406,7 @@ func TestAllLeftOut(t *testing.T) {
 		rig := newSendRig(t, f, "", "")
 		sess := addPages(t, rig.scans, scannerURL, 0)
 		for range 2 {
-			if _, err := sess.AddPageForScan(bytes.NewReader(blankPageJPEG(t)), true); err != nil {
+			if _, err := sess.AddPageFor(bytes.NewReader(blankPageJPEG(t)), scan.Wants{Blank: true}); err != nil {
 				t.Fatal(err)
 			}
 		}
