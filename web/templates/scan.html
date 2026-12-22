@@ -1,10 +1,10 @@
-{{/* The scan tab. The page asks no scanner: skra.js loads the list of
+{{/* The scan tab. The page asks no scanner: scan.js loads the list of
      scanners from data-src, and then the form for the one picked. The
      pages of the scan come with the event stream's scan fragment. Scans
      kept from before are offered first, to continue or discard. The save
      row is not swapped by the event stream, so a title being typed stays;
-     skra.js shows it while the shown scan has pages. Above it, with
-     Paperless, skra.js draws the fragment's lines of the filed sends and of
+     scan.js shows it while the shown scan has pages. Above it, with
+     Paperless, scan.js draws the fragment's lines of the filed sends and of
      the scans whose send did not end in Paperless. */}}
 {{define "scanpage"}}{{with .Scan}}{{if .Unsaved}}<div id="scan-unsaved"><div class="sec"><b>unsaved</b><span class="rule"></span></div>
 {{range .Unsaved}}<div class="unsaved" data-unsaved="{{.ID}}"><span>An unsaved scan from {{.From}} with {{.Pages}}.{{with .Note}} {{.}}{{end}}</span>{{if .Waiting}}<span class="wait">waiting for Paperless</span>{{else}}{{template "keptbtns" .}}{{end}}</div>
@@ -48,7 +48,7 @@
 <div class="frow"><span class="k">size</span><span>{{template "seg" .Size}}</span><span class="hint"><span class="src" data-from="size"></span></span></div>
 {{end}}{{end}}
 
-{{/* One scanned page as large as the window, over the whole page. skra.js
+{{/* One scanned page as large as the window, over the whole page. viewer.js
      fills it from the strip, so it needs nothing of the server. */}}
 {{define "viewer"}}<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Scanned page" tabindex="-1" hidden>
   <div class="vbar"><button type="button" class="btn sm" data-view="-1" title="Previous page (←)" aria-label="Previous page"><i>&#xF0141;</i></button><span class="n" id="viewer-n" aria-live="polite"></span><button type="button" class="btn sm" data-view="1" title="Next page (→)" aria-label="Next page"><i>&#xF0142;</i></button>
@@ -62,7 +62,7 @@
 
 {{/* The event stream's scan fragment: every scan the service knows, with
      its last message, its pages, and the scanner and resolution they share.
-     skra.js shows the one the page started, and forgets it when it is gone.
+     scan.js shows the one the page started, and forgets it when it is gone.
      After the filed lines comes one line, with continue and discard, for each
      kept scan whose send ended partial or overdue; the page leaves out the
      ones it shows or has an unsaved row for.
@@ -78,13 +78,13 @@
 
 {{/* The preset select of the Scan tab or the print row (.Kind), or why there
      is none, and the folders the save panel offers on the Scan tab, which
-     skra.js copies into its own select. The stamp is the file's
+     presets.js copies into its own select. The stamp is the file's
      as read now; a save or an update posts it back. */}}
 {{define "presets"}}{{if .Problem}}<span class="scanmsg need">{{.Problem}}</span>{{else}}<select class="f" id="{{.Kind}}-preset" autocomplete="off" data-stamp="{{.Stamp}}"><option value="" selected>no preset</option>{{range .Options}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{if .Folders}}<select id="scan-preset-folders" hidden>{{range .Folders}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>{{end}}{{end}}{{end}}
 
 {{/* The panel that saves the form as a preset, for the Scan tab or the print
      row (the dot is "scan" or "print"; a print preset has no folder and no
-     title). skra.js opens it. */}}
+     title). presets.js opens it. */}}
 {{define "presetpanel"}}<div class="dialog" id="preset-panel" role="dialog" aria-modal="true" aria-labelledby="preset-title" hidden>
   <h4 id="preset-title">Save as preset</h4>
   <div class="frow"><label class="k" for="preset-name">name</label><input class="f" id="preset-name" type="text" maxlength="100" autocomplete="off" spellcheck="false"><span class="hint"></span></div>

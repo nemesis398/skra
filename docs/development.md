@@ -16,10 +16,10 @@ make harness-down  remove the container
 `make dev` is how to look at the interface without a printer of your own. The
 screenshots in the README come from it. `dev/harness/README.md` has the details.
 
-### Checking the page script by hand
+### Checking the page scripts by hand
 
-`web/static/skra.js` has no test suite and the repo has no JavaScript
-toolchain, so these checks are run by a person. The first four and the sixth
+The page scripts in `web/static` have no test suite and the repo has no
+JavaScript toolchain, so these checks are run by a person. The first four and the sixth
 run against `make dev`; the fifth needs `paperless` in your own config. Open
 `http://127.0.0.1:7631/printers` in a browser. They need two printers for the
 second check, so add one in the harness first, for example

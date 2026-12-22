@@ -5,7 +5,10 @@ package web
 import (
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +104,64 @@ func TestServeWithoutIdleTimeNeverExits(t *testing.T) {
 	sv.ln.Close()
 	if ok, err := sv.exited(2 * time.Second); !ok || err == nil {
 		t.Errorf("closing the listener gave (returned %t, err %v), want an error", ok, err)
+	}
+}
+
+// The page loads the scripts in the order they depend on each other: core
+// first, then the tabs, then the statements that run at load.
+func TestPageLoadsItsScripts(t *testing.T) {
+	h := newTestServer().Handler()
+	rec := get(h, "/")
+	if rec.Code != 200 {
+		t.Fatalf("GET /: status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	want := []string{
+		"/static/core.js",
+		"/static/printers.js",
+		"/static/print.js",
+		"/static/scan.js",
+		"/static/viewer.js",
+		"/static/presets.js",
+		"/static/settings.js",
+		"/static/start.js",
+	}
+	srcs := regexp.MustCompile(`<script\b[^>]*\bsrc="([^"]+)"`).FindAllStringSubmatch(body, -1)
+	if len(srcs) != len(want) {
+		var got []string
+		for _, m := range srcs {
+			got = append(got, m[1])
+		}
+		t.Fatalf("the page names scripts %v, want %v", got, want)
+	}
+	node, nodeErr := exec.LookPath("node")
+	dir := t.TempDir()
+	for i, m := range srcs {
+		src := m[1]
+		if src != want[i] {
+			t.Errorf("script %d is %q, want %q", i+1, src, want[i])
+		}
+		if n := strings.Count(body, src); n != 1 {
+			t.Errorf("the page names %s %d times, want once", src, n)
+		}
+		res := get(h, src)
+		if res.Code != 200 {
+			t.Errorf("GET %s: status %d, want 200", src, res.Code)
+			continue
+		}
+		if ct := res.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+			t.Errorf("GET %s: Content-Type %q, want a script", src, ct)
+		}
+		if nodeErr != nil {
+			continue
+		}
+		path := filepath.Join(dir, filepath.Base(src))
+		if err := os.WriteFile(path, res.Body.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(node, "--check", path).CombinedOutput(); err != nil {
+			t.Errorf("node --check %s: %v\n%s", src, err, out)
+		}
 	}
 }
 

@@ -75,7 +75,7 @@ func (s *Server) actionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /printers/{name}/testpage", s.testPage)
 }
 
-// reply answers with a short text that skra.js shows in the footer.
+// reply answers with a short text that core.js shows in the footer.
 func reply(w http.ResponseWriter, status int, msg string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
