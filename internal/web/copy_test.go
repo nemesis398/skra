@@ -55,13 +55,16 @@ func TestPrintScan(t *testing.T) {
 	skipPages(t, sess, 2)
 	own(rig.s).adopt(sess)
 
-	form := url.Values{"printer": {"Virtual-MFC"}, "sides": {"two-sided-long-edge"}, "color": {"monochrome"}, "copies": {"2"}}
+	form := url.Values{"printer": {"Virtual-MFC"}, "sides": {"two-sided-long-edge"}, "color": {"monochrome"}, "copies": {"2"}, "title": {"2026-11-14 Muster"}}
 	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/print", form)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Brother") || !strings.Contains(rec.Body.String(), "as job 31.") {
 		t.Fatalf("print: status %d, body %q", rec.Code, rec.Body.String())
 	}
 	if got.printer != "Virtual-MFC" || got.format != "application/pdf" {
 		t.Errorf("CUPS was given printer %q and format %q", got.printer, got.format)
+	}
+	if got.name != "2026-11-14 Muster.pdf" {
+		t.Errorf("the job is named %q, want the title of the scan", got.name)
 	}
 	if want := (cups.JobOptions{Sides: "two-sided-long-edge", Color: "monochrome", Copies: 2}); !reflect.DeepEqual(got.o, want) {
 		t.Errorf("CUPS was given %+v, want %+v", got.o, want)

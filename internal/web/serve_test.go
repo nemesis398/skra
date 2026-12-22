@@ -120,6 +120,7 @@ func TestPageLoadsItsScripts(t *testing.T) {
 		"/static/core.js",
 		"/static/printers.js",
 		"/static/print.js",
+		"/static/held.js",
 		"/static/scan.js",
 		"/static/viewer.js",
 		"/static/edit.js",
@@ -303,7 +304,7 @@ func TestScriptsCallWhatExists(t *testing.T) {
 	}
 	known := map[string]bool{}
 	for _, name := range strings.Fields(`if for while switch catch return function
-		Boolean Date Event EventSource FormData Map MutationObserver Number Option Promise Set String URL URLSearchParams
+		AbortController Boolean Date Event EventSource FormData Map MutationObserver Number Option Promise Set String URL URLSearchParams
 		addEventListener clearInterval clearTimeout decodeURIComponent encodeURIComponent fetch getComputedStyle parseFloat
 		setInterval setTimeout resolve`) {
 		known[name] = true

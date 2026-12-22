@@ -176,10 +176,19 @@ type scanJob struct {
 	lead string
 }
 
+// takeLook takes over the look worker of the job before, which goes on with
+// the pages of the same scan. It is called with scanMu held.
+func (j *scanJob) takeLook(old *scanJob) {
+	if old != nil {
+		j.looking, j.lookDone = old.looking, old.lookDone
+	}
+}
+
 func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scan/scanners", s.scannerList)
 	mux.HandleFunc("GET /scan/form", s.scanForm)
 	mux.HandleFunc("POST /scan/start", s.startScan)
+	mux.HandleFunc("POST /scan/pdf", s.addPDF)
 	mux.HandleFunc("POST /scan/{id}/stop", s.stopScan)
 	mux.HandleFunc("GET /scan/{id}/page/{n}", s.pageImage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/rotate", s.rotatePage)
@@ -424,6 +433,7 @@ type scanJobView struct {
 	DPI                     int
 	Running, Gone, Busy     bool
 	Upright                 bool // the pages can be turned upright by Tesseract
+	PDF                     bool // the scan began with a PDF file, so no scanner can add pages
 	Complete                bool // the last scan took all its pages
 	Pages                   []pageView
 	Out                     int  // pages that go out, without those left out
@@ -471,7 +481,7 @@ func (d *desk) scanViews() []scanJobView {
 	rows := make([]row, 0, len(d.scanJobs))
 	for id, j := range d.scanJobs {
 		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone, Complete: j.complete, Busy: j.busy, Upright: d.s.uprightAvailable(),
-			Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
+			PDF: j.session.Scanner.URL == "", Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
 	}
 	d.scanMu.Unlock()
 	slices.SortFunc(rows, func(a, b row) int { return a.started.Compare(b.started) })
@@ -740,6 +750,10 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		sess = nil
 	}
 	if sess != nil {
+		if sess.Scanner.URL == "" {
+			scanReply(w, http.StatusBadRequest, pdfScanMoreText, "need")
+			return
+		}
 		// A page's size in the PDF comes from the resolution the session
 		// was opened with, so the pages of one scan share it.
 		if sess.Scanner.URL != req.scanner || sess.Settings.Resolution != req.resolution {
@@ -805,6 +819,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, refuse, msg, "need")
 		return
 	}
+	j.takeLook(d.scanJobs[sess.ID])
 	d.scanJobs[sess.ID] = j
 	d.scanMu.Unlock()
 
@@ -965,6 +980,8 @@ type scanPageView struct {
 	// Suggest is the text of the button beside the title, empty without
 	// Tesseract to read the page.
 	Suggest string
+	// PDF says pdftoppm and pdfinfo are there to add PDF files.
+	PDF bool
 }
 
 // folderView is one scan folder to pick: its name, its path with ~ for the
@@ -992,6 +1009,7 @@ func (s *Server) scanPage(d *desk) *scanPageView {
 		Picker:      len(d.roots) > 0,
 		FindNumbers: s.uprightAvailable(),
 		Searchable:  s.uprightAvailable(),
+		PDF:         s.pdfAvailable(),
 	}
 	if s.uprightAvailable() {
 		v.Suggest = "suggest"
@@ -1767,7 +1785,7 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := scan.FileName("", s.now(), "pdf")
+	name := scan.FileName(r.PostForm.Get("title"), s.now(), "pdf")
 	f, _, err := sess.SendPDF()
 	if err != nil {
 		log.Printf("skra: building the PDF of scan %s: %v", sess.ID, err)

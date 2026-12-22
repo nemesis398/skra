@@ -111,6 +111,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		born:      time.Now(),
 	}
 	s.waitCtx, s.waitStop = context.WithCancel(context.Background())
+	s.cleanupHeldOnStart()
 	s.hub = s.newHub()
 	self := Person{Name: cfg.User, Admin: true}
 	s.who = func(*http.Request) Person { return self }
@@ -152,6 +153,7 @@ func (s *Server) handlerOn(port string) http.Handler {
 	}
 	mux.HandleFunc("GET /events", s.events)
 	s.actionRoutes(mux)
+	s.heldRoutes(mux)
 	s.printerRoutes(mux)
 	s.scanRoutes(mux)
 	s.presetRoutes(mux)

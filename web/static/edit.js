@@ -353,8 +353,9 @@ function buildBlackOverlay(o) {
       b.type = "button";
       b.className = "blackbox findbox";
       b.dataset.find = String(i);
-      b.setAttribute("aria-label", m.kind);
-      b.textContent = m.kind;
+      // The box is as small as the number, so its kind stands beside it.
+      b.title = `Black out this ${m.kind}`;
+      b.setAttribute("aria-label", b.title);
       placeRect(b, r);
       b.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -696,7 +697,7 @@ async function findNumbers() {
     if (!suggestions.length) {
       showEditNote("Found no IBAN, tax ID or health insurance number on this page. Look yourself too.");
     } else {
-      showEditNote("");
+      showEditNote(`Found: ${suggestions.map((m) => m.kind).join(", ")}. Look yourself too.`);
     }
   } catch (err) {
     if (mine === findAsked) showEditNote("Could not reach skrá. Is it still running?", "bad");
