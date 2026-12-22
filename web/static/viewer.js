@@ -70,7 +70,7 @@ function drawViewer() {
   for (const b of v.querySelectorAll("[data-scan]")) {
     b.dataset.n = viewerAt;
     b.hidden = scanRunning;
-    b.disabled = scanHeld;
+    b.disabled = scanHeld || scanBusy();
   }
   v.querySelector('[data-view="-1"]').disabled = viewerAt === 1;
   v.querySelector('[data-view="1"]').disabled = viewerAt === pages.length;

@@ -286,9 +286,9 @@ func TestAddPDFRefusesOthers(t *testing.T) {
 	})
 	t.Run("too many pages", func(t *testing.T) {
 		rig := newScanRig(t, 1, nil)
-		rig.s.deps.Helpers = &pdfFake{pages: 501, picture: tinyJPEG(t)}
-		rec := pdfUpload(t, rig.s, rig.h, [][2]string{{"session", ""}}, "long.pdf", bytes.NewReader(pdfBytes(501)))
-		if rec.Code != http.StatusBadRequest || rec.Body.String() != "A PDF of up to 500 pages can be added." {
+		rig.s.deps.Helpers = &pdfFake{pages: 201, picture: tinyJPEG(t)}
+		rec := pdfUpload(t, rig.s, rig.h, [][2]string{{"session", ""}}, "long.pdf", bytes.NewReader(pdfBytes(201)))
+		if rec.Code != http.StatusBadRequest || rec.Body.String() != "A PDF of up to 200 pages can be added." {
 			t.Errorf("status %d, body %q", rec.Code, rec.Body.String())
 		}
 	})
@@ -543,4 +543,61 @@ func TestAddPDFLeavesNothing(t *testing.T) {
 			t.Errorf("the upload left by a crash is still there: %v", err)
 		}
 	})
+}
+
+// TestAddPDFRoom: a PDF that cannot fit into the scan is refused before any
+// page of it is looked at, and one that just fits is taken.
+func TestAddPDFRoom(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	fake := &pdfFake{pages: 199, picture: tinyJPEG(t), sizeErr: errors.New("no drawing in this test")}
+	rig.s.deps.Helpers = fake
+	sess := rig.session(t, 2)
+	rec := pdfUpload(t, rig.s, rig.h, [][2]string{{"session", sess.ID}}, "long.pdf", bytes.NewReader(pdfBytes(199)))
+	want := "This PDF has 199 pages and this scan has 2 pages. A scan holds at most 200. Save this scan first, then add the file again."
+	if rec.Code != http.StatusBadRequest || rec.Body.String() != want {
+		t.Errorf("status %d, body %q, want 400 %q", rec.Code, rec.Body.String(), want)
+	}
+	if calls, _, _, asked := fake.snapshot(); len(calls) != 0 || len(asked) != 0 {
+		t.Errorf("a refused PDF was drawn: %d drawings, %d sizes", len(calls), len(asked))
+	}
+	if n := len(sess.PageList()); n != 2 {
+		t.Errorf("the scan holds %d pages, want the 2 it had", n)
+	}
+
+	fake.mu.Lock()
+	fake.pages = 198
+	fake.mu.Unlock()
+	rec = pdfUpload(t, rig.s, rig.h, [][2]string{{"session", sess.ID}}, "fits.pdf", bytes.NewReader(pdfBytes(198)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("a PDF that fills the scan: status %d, body %q", rec.Code, rec.Body.String())
+	}
+	rig.waitDone(t, sess.ID)
+}
+
+// TestPDFPageCapIsTheScans: the most pages a PDF may hold is what a scan
+// holds, which the scan package keeps to itself.
+func TestPDFPageCapIsTheScans(t *testing.T) {
+	rig := newScanRig(t, 1, nil)
+	sess := rig.session(t, 0)
+	picture := tinyJPEG(t)
+	var err error
+	n := 0
+	for n <= pdfMaxPages {
+		if _, err = sess.AddPage(bytes.NewReader(picture)); err != nil {
+			break
+		}
+		n++
+	}
+	if n != pdfMaxPages || !errors.Is(err, scan.ErrTooManyPages) {
+		t.Errorf("a scan took %d pages and then said %v, pdfMaxPages is %d", n, err, pdfMaxPages)
+	}
+}
+
+func TestAddPDFKeepsKnownReasons(t *testing.T) {
+	for _, known := range []error{scan.ErrTooManyPages, scan.ErrPageTooBig, scan.ErrNotJPEG} {
+		msg, class := addPDFOutcome(context.Background(), fmt.Errorf("adding: %w", known), 3)
+		if msg != known.Error() || class != "bad" {
+			t.Errorf("%v: the job would end with %q (%q)", known, msg, class)
+		}
+	}
 }
