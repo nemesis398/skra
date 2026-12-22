@@ -12,7 +12,7 @@
 // that needs another scanner switches to it and waits for its form first, and
 // fills only when the form is there; a newer pick drops an older one.
 const presetSep = "\x1f";
-const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
+const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "turn", "destination", "folder", "format", "title", "split_name", "document_type", "correspondent"];
 let presetValue = ""; // the pick whose values are in the form; "" for none
 let presetPath = [];
 let presetStamp = "";
@@ -39,10 +39,12 @@ const presetRead = {
   color: () => groupOn("#scan-form", "color"),
   resolution: () => groupOn("#scan-form", "resolution"),
   size: () => groupOn("#scan-form", "size"),
+  turn: () => groupOn("#scan-form", "turn"),
   destination: () => ($("scan-dest") ? scanDest : null),
   folder: () => $("scan-folder")?.value ?? null,
   format: () => groupOn("#scan-save", "format"),
   title: () => $("scan-title")?.value ?? null,
+  split_name: () => $("scan-split-name")?.value ?? null,
   document_type: () => {
     const o = paperlessLists() ? $("paperless-type").selectedOptions[0] : null;
     return o ? (o.value ? o.textContent : "") : null;
@@ -58,7 +60,9 @@ const presetDefault = {
   color: () => groupWas("#scan-form", "color"),
   resolution: () => groupWas("#scan-form", "resolution"),
   size: () => groupWas("#scan-form", "size"),
+  turn: () => groupWas("#scan-form", "turn"),
   format: () => groupWas("#scan-save", "format"),
+  split_name: () => "",
   destination: () => (!$("scan-dest") ? null : remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
   folder: () => {
     const f = $("scan-folder");
@@ -89,6 +93,7 @@ const presetWrite = {
   color: (v) => setGroup("#scan-form", "color", v),
   resolution: (v) => setGroup("#scan-form", "resolution", v),
   size: (v) => setGroup("#scan-form", "size", v),
+  turn: (v) => setGroup("#scan-form", "turn", v),
   format: (v) => setGroup("#scan-save", "format", v),
   destination: (v) => {
     if (!$("scan-dest") || (v !== "folder" && v !== "paperless")) return false;
@@ -107,10 +112,17 @@ const presetWrite = {
       f.insertBefore(opt, f.querySelector('option[data-more]') ?? null);
     }
     f.value = v;
+    lastScanFolder = v; // where another folder … comes back to
     return true;
   },
   title: (v) => {
     $("scan-title").value = v;
+    return true;
+  },
+  split_name: (v) => {
+    const input = $("scan-split-name");
+    if (!input) return false;
+    input.value = v;
     return true;
   },
   document_type: (v) => {
@@ -703,17 +715,23 @@ document.addEventListener("click", (e) => {
   if (!b) return;
   const act = b.dataset.scan;
   if (act === "start") startScan(b);
+  else if (act === "copy") startScan(b, true);
   else if (act === "more") startScan(scanButton("start"));
   else if (act === "stop" && scanSession) send(`/scan/${encodeURIComponent(scanSession)}/stop`, undefined, b);
   else if (act === "find") {
     dropPreset(); // the form comes back with its defaults
     loadScanners();
   } else if (act === "view") openViewer(Number(b.dataset.n));
-  else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip") editPage(b);
+  else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip" || act === "mark") editPage(b);
   else if (act === "save") saveScan(b);
+  else if (act === "suggest") suggestTitle(b);
+  else if (act === "upright") uprightScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
   else if (act === "preset") openPresetPanel();
+  else if (act === "print") openPrintScan();
+  else if (act === "print-cancel") closePrintScan();
+  else if (act === "print-go") printScanNow(b);
 });
 document.addEventListener("click", (e) => {
   if (e.target.closest('button[data-print="preset"]')) openPresetPanel();
@@ -730,20 +748,21 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.id === "scan-folder") {
     if (e.target.selectedOptions[0]?.dataset.more) {
-      const back = lastScanFolder || [...e.target.options].find((o) => !o.dataset.more)?.value || "";
-      e.target.value = back;
-      openFolderPanel(back);
+      const folders = [...e.target.options].filter((o) => !o.dataset.more).map((o) => o.value);
+      if (!folders.includes(lastScanFolder)) lastScanFolder = folders[0] ?? "";
+      e.target.value = lastScanFolder;
+      openFolderPanel(lastScanFolder);
       return;
     }
-    lastScanFolder = e.target.value;
-    remember("skra.scan.folder", e.target.value);
-    showScanPath();
+    takeFolder(e.target.value);
   }
+  if (e.target.id === "scan-one") showScanPath();
   refreshSources();
 });
 document.addEventListener("input", (e) => {
   if (e.target.closest("#preset-panel")) presetPanelEdited();
-  if (e.target.id === "scan-title") showScanPath();
+  if (e.target.id === "scan-title" || e.target.id === "scan-split-name") showScanPath();
+  if (e.target.id === "scan-title") setTitleNote("");
   if (e.target.id === "paperless-correspondent") showNewMark();
   refreshSources();
 });

@@ -47,6 +47,16 @@ type Config struct {
 	// Paperless is the Paperless-ngx scans are sent to. Nil when the key is
 	// absent.
 	Paperless *Paperless `json:"paperless"`
+	// TitleAI is the language model that suggests a title from a page's text.
+	// Nil when the key is absent, which is off.
+	TitleAI *TitleAI `json:"title_ai"`
+	// ASNRange is the range of archive serial numbers this skrá prints on
+	// labels. Nil when the key is absent, and then the Settings tab has no
+	// label section.
+	ASNRange *ASNRange `json:"asn_range"`
+	// ASNElsewhere says another skrá prints this Paperless's labels, so the
+	// Settings tab says where they are made when Paperless is set up too.
+	ASNElsewhere bool `json:"asn_elsewhere"`
 
 	// idle is IdleExit as Load parsed it.
 	idle time.Duration
@@ -102,12 +112,32 @@ type Paperless struct {
 	TokenFile string `json:"token_file"`
 }
 
+// TitleAI is the OpenAI-compatible chat/completions address of a model that
+// suggests a title from a page's text, its model name and the optional file
+// that holds its API token.
+type TitleAI struct {
+	URL       string `json:"url"`
+	Model     string `json:"model"`
+	TokenFile string `json:"token_file"`
+}
+
+// ASNRange is the archive serial numbers skrá hands out for labels: from and
+// to are the ends of the range, and printed is the last number printed before
+// skrá kept the record in its store, 0 when there was none.
+type ASNRange struct {
+	From    int `json:"from"`
+	To      int `json:"to"`
+	Printed int `json:"printed"`
+}
+
 func defaults() Config {
 	home := os.Getenv("HOME")
 	scans := filepath.Join(home, "Nextcloud", "Documents", "Scans")
-	root := home
-	if root != "" {
-		root = filepath.Clean(root)
+	// Without a home folder of its own, as in a service, there is no default
+	// root: it would be the whole disk or wherever skra was started.
+	var roots []Folder
+	if root := filepath.Clean(home); filepath.IsAbs(root) && root != "/" {
+		roots = []Folder{{Name: "Home", Path: root}}
 	}
 	return Config{
 		Listen:      "127.0.0.1:7631",
@@ -118,7 +148,7 @@ func defaults() Config {
 		idle:        5 * time.Minute,
 		ScanFolder:  scans,
 		ScanFolders: []Folder{{Name: defaultFolderName, Path: scans}},
-		FolderRoots: []Folder{{Name: "Home", Path: root}},
+		FolderRoots: roots,
 	}
 }
 
@@ -164,6 +194,11 @@ func Load(path string) (Config, error) {
 	if cfg.Paperless != nil {
 		if cfg.Paperless.TokenFile, err = tokenFile(cfg.Paperless.TokenFile); err != nil {
 			return Config{}, fmt.Errorf("paperless.token_file: %w", err)
+		}
+	}
+	if cfg.TitleAI != nil && cfg.TitleAI.TokenFile != "" {
+		if cfg.TitleAI.TokenFile, err = titleTokenFile(cfg.TitleAI.TokenFile); err != nil {
+			return Config{}, fmt.Errorf("title_ai.token_file: %w", err)
 		}
 	}
 	if err := validate(cfg); err != nil {
@@ -292,6 +327,21 @@ func tokenFile(path string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
+// titleTokenFile expands a leading ~/ and requires an absolute path for the
+// title model's token file, as tokenFile does for Paperless.
+func titleTokenFile(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("empty; name the file that holds the title model's API token")
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		path = filepath.Join(os.Getenv("HOME"), rest)
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%q is not an absolute path; write it as /… or ~/…", path)
+	}
+	return filepath.Clean(path), nil
+}
+
 func validate(cfg Config) error {
 	if err := requireLoopback(cfg.Listen); err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -305,6 +355,32 @@ func validate(cfg Config) error {
 		if err := checkPaperlessURL(cfg.Paperless.URL); err != nil {
 			return fmt.Errorf("paperless.url: %w", err)
 		}
+	}
+	if cfg.TitleAI != nil {
+		if err := checkTitleAI(*cfg.TitleAI); err != nil {
+			return err
+		}
+	}
+	if cfg.ASNRange != nil {
+		if err := checkASNRange(*cfg.ASNRange); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkASNRange requires the label range to hold five digit numbers and the
+// last printed number to be 0 or between one before the start and the end.
+func checkASNRange(r ASNRange) error {
+	switch {
+	case r.From < 1:
+		return fmt.Errorf("asn_range.from: %d is below 1", r.From)
+	case r.To > 99999:
+		return fmt.Errorf("asn_range.to: %d is above 99999", r.To)
+	case r.From >= r.To:
+		return fmt.Errorf("asn_range: from %d must be below to %d", r.From, r.To)
+	case r.Printed != 0 && r.Printed < r.From-1 || r.Printed > r.To:
+		return fmt.Errorf("asn_range.printed: %d is not between %d and %d", r.Printed, r.From-1, r.To)
 	}
 	return nil
 }
@@ -333,6 +409,46 @@ func checkPaperlessURL(raw string) error {
 		return fmt.Errorf("%q has a query or fragment; give only the host, such as https://paperless.example", raw)
 	}
 	return nil
+}
+
+// checkTitleAI checks the title model's address, model and optional token
+// file. The address is https, or plain http only to this machine, never
+// carries a user name or password, and the page text would be sent there, so
+// a redirect is refused by the client as well.
+func checkTitleAI(t TitleAI) error {
+	if strings.TrimSpace(t.URL) == "" {
+		return errors.New("title_ai.url: empty; name the model's address, such as https://api.example/v1")
+	}
+	if strings.TrimSpace(t.Model) == "" {
+		return errors.New("title_ai.model: empty; name the model to ask")
+	}
+	u, err := url.Parse(t.URL)
+	if err != nil {
+		return fmt.Errorf("title_ai.url: %w", err)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("title_ai.url: %q is not an https address", t.URL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("title_ai.url: %q carries a user name or password", t.URL)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("title_ai.url: no host in %q", t.URL)
+	}
+	if u.Scheme == "http" && !isLoopbackHost(host) {
+		return fmt.Errorf("title_ai.url: %q is plain http to %s, which is not this machine; use https or a loopback address", t.URL, host)
+	}
+	return nil
+}
+
+// isLoopbackHost reports whether host is localhost or a loopback address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // checkScanner accepts a scanner with a name and an http or https URL that

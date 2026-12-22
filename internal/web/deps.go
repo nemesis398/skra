@@ -67,6 +67,7 @@ var _ ScannerClient = (*escl.Client)(nil)
 // can stand in the fake Paperless or a client of their own.
 type Paperless interface {
 	ByASN(ctx context.Context, asn int) (paperless.Document, bool, error)
+	HighestASN(ctx context.Context, from, to int) (int, error)
 	Account(ctx context.Context) (string, error)
 	DocumentTypes(ctx context.Context) ([]paperless.Item, error)
 	Correspondents(ctx context.Context) ([]paperless.Item, error)
@@ -82,6 +83,8 @@ var _ Paperless = (*paperless.Client)(nil)
 // test can stand in a fake. Later tasks add the methods their pages need.
 type Helpers interface {
 	Codes(ctx context.Context, picture string) ([]helper.Code, error)
+	Upright(ctx context.Context, picture string) (int, bool, error)
+	Words(ctx context.Context, picture string, dpi int) ([]helper.Word, error)
 }
 
 var _ Helpers = helper.Set{}
@@ -117,7 +120,7 @@ type Deps struct {
 	Paperless Paperless
 
 	// Helpers are the outside programs that read pages; nil means no page is
-	// read for codes.
+	// read for codes or turned upright.
 	Helpers Helpers
 
 	// Presets is the path of presets.json. Empty means there are no presets: the

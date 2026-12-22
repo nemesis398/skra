@@ -45,10 +45,12 @@ var ScanFields = []Field{
 	// outside them.
 	{Key: "resolution", Kind: Int, Min: 100, Max: 600, Fills: "start"},
 	{Key: "size", Kind: Enum, Allowed: []string{"Auto", "A4", "Letter", "A3"}, Fills: "start"},
+	{Key: "turn", Kind: Enum, Allowed: []string{"none", "upright", "a3-90", "a3-180", "a3-270"}, Fills: "start"},
 	{Key: "format", Kind: Enum, Allowed: []string{"pdf", "png", "jpeg"}, Fills: "save"},
 	{Key: "destination", Kind: Enum, Allowed: []string{"folder", "paperless"}, Fills: "save"},
 	{Key: "folder", Kind: Text, Fills: "save"},
 	{Key: "title", Kind: Text, Fills: "save"},
+	{Key: "split_name", Kind: Text, Fills: "save"},
 	{Key: "document_type", Kind: Text, Fills: "send"},
 	{Key: "correspondent", Kind: Text, Fills: "send"},
 }

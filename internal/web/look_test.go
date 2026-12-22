@@ -29,9 +29,13 @@ import (
 
 // fakeCodes stands in for the helper programs and hands out codes by call.
 type fakeCodes struct {
-	mu    sync.Mutex
-	calls int
-	next  func(n int, picture string) ([]helper.Code, error)
+	mu      sync.Mutex
+	calls   int
+	ucalls  int
+	wcalls  int
+	next    func(n int, picture string) ([]helper.Code, error)
+	upright func(n int, picture string) (int, bool, error)
+	words   func(n int, picture string, dpi int) ([]helper.Word, error)
 }
 
 func (f *fakeCodes) Codes(ctx context.Context, picture string) ([]helper.Code, error) {
@@ -46,10 +50,46 @@ func (f *fakeCodes) Codes(ctx context.Context, picture string) ([]helper.Code, e
 	return next(n, picture)
 }
 
+func (f *fakeCodes) Upright(ctx context.Context, picture string) (int, bool, error) {
+	f.mu.Lock()
+	f.ucalls++
+	n := f.ucalls
+	next := f.upright
+	f.mu.Unlock()
+	if next == nil {
+		return 0, false, nil
+	}
+	return next(n, picture)
+}
+
+func (f *fakeCodes) Words(ctx context.Context, picture string, dpi int) ([]helper.Word, error) {
+	f.mu.Lock()
+	f.wcalls++
+	n := f.wcalls
+	next := f.words
+	f.mu.Unlock()
+	if next == nil {
+		return nil, nil
+	}
+	return next(n, picture, dpi)
+}
+
+func (f *fakeCodes) wordsCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.wcalls
+}
+
 func (f *fakeCodes) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
+}
+
+func (f *fakeCodes) uprightCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ucalls
 }
 
 // countingPaperless counts the archive serial number lookups of another

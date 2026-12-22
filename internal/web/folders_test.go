@@ -3,6 +3,7 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,9 +42,9 @@ func TestSaveIntoAPickedFolder(t *testing.T) {
 	scans := filepath.Join(home, "Scans")
 
 	var asked string
-	saveScanFiles = func(s *scan.Session, folder, title, format string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
 		asked = folder
-		return scan.Save(s, folder, title, format, now)
+		return scan.Save(s, folder, title, format, docs, names, now)
 	}
 	t.Cleanup(func() { saveScanFiles = scan.Save })
 
@@ -91,8 +92,8 @@ func TestSaveIntoAPickedFolder(t *testing.T) {
 				t.Errorf("missing %s: %v", name, err)
 			}
 		}
-		if e := lastEvent(t, rig.s); e.Action != "scan.save" || !strings.Contains(e.Target, filepath.Join(picked, "2026-11-14 Y 2."+ext)) {
-			t.Errorf("logged %+v, want the picked paths", e)
+		if e := lastEvent(t, rig.s); e.Action != "scan.save" || e.Target != filepath.Join(picked, "2026-11-14 Y 1."+ext)+" and 1 more" {
+			t.Errorf("logged %+v, want the first picked path and how many follow", e)
 		}
 	}
 
@@ -312,5 +313,134 @@ func TestFolderPickerWithOneScanFolder(t *testing.T) {
 	body := get(rig.h, "/scan").Body.String()
 	if !strings.Contains(body, `<option value="~/Scans">Scans</option>`) {
 		t.Errorf("the save row lacks the configured folder by path:\n%s", body)
+	}
+}
+
+// Only a refusal that is about the folder carries X-Skra-Folder, as the page
+// holds the save on it until a person picks another folder.
+func TestFolderRefusalsAreMarked(t *testing.T) {
+	rig, home, _ := rootRig(t)
+	ask := func(id, how, format, path string) (int, string) {
+		q := url.Values{"title": {"X"}, "format": {format}, "path": {path}}
+		rec := get(rig.h, "/scan/"+id+"/name?"+q.Encode())
+		if how == "save" {
+			rec = postTo(rig.s, rig.h, "/scan/"+id+"/save", q)
+		}
+		return rec.Code, rec.Header().Get("X-Skra-Folder")
+	}
+	full, empty := rig.session(t, 1), rig.session(t, 0)
+	for _, how := range []string{"name", "save"} {
+		for _, c := range []struct {
+			what, id, format, path, want string
+			code                         int
+		}{
+			{"a folder that is gone", full.ID, "pdf", "~/Gone", "gone", 400},
+			{"a folder outside", full.ID, "pdf", t.TempDir(), "gone", 400},
+			{"no path at all", full.ID, "pdf", "Elsewhere", "gone", 400},
+			{"another format", full.ID, "docx", "~/Documents/Tax", "", 400},
+			{"a scan without pages", empty.ID, "pdf", "~/Documents/Tax", "", 400},
+			{"a scan that is gone", "20000101-000000-0000", "pdf", "~/Documents/Tax", "", 404},
+		} {
+			if code, got := ask(c.id, how, c.format, c.path); code != c.code || got != c.want {
+				t.Errorf("%s, %s: status %d, X-Skra-Folder %q; want %d, %q", how, c.what, code, got, c.code, c.want)
+			}
+		}
+	}
+	for path, want := range map[string]string{"~/Gone": "gone", t.TempDir(): "gone", home: ""} {
+		if got := get(rig.h, "/folders?path="+url.QueryEscape(path)).Header().Get("X-Skra-Folder"); got != want {
+			t.Errorf("GET /folders?path=%s: X-Skra-Folder %q, want %q", path, got, want)
+		}
+	}
+}
+
+// A folder of the config may be a link, also one that leads out of the roots.
+// A save goes to where it led when the save began, all files of it, even when
+// the link is swapped meanwhile.
+func TestSaveStaysInTheConfiguredFolder(t *testing.T) {
+	rig, home, _ := rootRig(t)
+	was, other, link := t.TempDir(), t.TempDir(), filepath.Join(home, "Scans")
+	if err := os.Symlink(was, link); err != nil {
+		t.Fatal(err)
+	}
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
+		if err := os.Remove(link); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(other, link); err != nil {
+			t.Error(err)
+		}
+		return scan.Save(s, folder, title, format, docs, names, now)
+	}
+	t.Cleanup(func() { saveScanFiles = scan.Save })
+	sess := rig.session(t, 2)
+	rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"jpeg"}, "path": {"~/Scans"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "in ~/Scans.") {
+		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
+	}
+	for dir, want := range map[string]int{was: 2, other: 0} {
+		if got, err := os.ReadDir(dir); err != nil || len(got) != want {
+			t.Errorf("%s holds %v, %v; want %d files", dir, got, err, want)
+		}
+	}
+}
+
+// A failed save removes the folders it made, and neither the log nor the
+// answer names the descriptor it wrote through.
+func TestFailedSaveLeavesNoFolder(t *testing.T) {
+	rig, home, picked := rootRig(t)
+	deep := filepath.Join(home, "New", "Scans")
+	own(rig.s).folders = []config.Folder{{Name: "Scans", Path: deep}}
+	saveScanFiles = func(_ *scan.Session, folder, _, _ string, _ [][]scan.Page, _ []string, _ time.Time) ([]string, error) {
+		if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
+			t.Errorf("the save got %q: %v, %v; want a folder that is there", folder, fi, err)
+		}
+		return nil, fmt.Errorf("scan: write %s/x.tmp: disk full", folder)
+	}
+	t.Cleanup(func() { saveScanFiles = scan.Save })
+	for _, dir := range []string{deep, picked} {
+		sess := rig.session(t, 1)
+		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "path": {dir}})
+		if rec.Code != 500 || strings.Contains(rec.Body.String(), "/proc") {
+			t.Errorf("save to %s: status %d, %q", dir, rec.Code, rec.Body.String())
+		}
+		if e := lastEvent(t, rig.s); e.OK || strings.Contains(e.Detail, "/proc") || !strings.Contains(e.Detail, dir+"/x.tmp: disk full") {
+			t.Errorf("logged %+v, want the reason with %s", e, dir)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(home, "New")); !os.IsNotExist(err) {
+		t.Errorf("the failed save left the folders it made: %v", err)
+	}
+	if _, err := os.Stat(picked); err != nil {
+		t.Errorf("the failed save took a folder it did not make: %v", err)
+	}
+
+	// The save that works makes them, and they stay.
+	saveScanFiles = scan.Save
+	sess := rig.session(t, 1)
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}}); rec.Code != 200 {
+		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(deep, "2026-11-14 X.pdf")); err != nil {
+		t.Error(err)
+	}
+	if fi, err := os.Stat(deep); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the folder made: %v, %v; want mode 0700", fi, err)
+	}
+}
+
+// A drop folder that may be written to but not read still takes a scan.
+func TestSaveIntoAFolderThatCannotBeRead(t *testing.T) {
+	rig, home, _ := rootRig(t)
+	drop := filepath.Join(home, "Scans")
+	if err := os.Mkdir(drop, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(drop, 0o700) })
+	sess := rig.session(t, 1)
+	if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/save", url.Values{"title": {"X"}, "format": {"pdf"}, "path": {"~/Scans"}}); rec.Code != 200 {
+		t.Fatalf("save: status %d, %q", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(drop, "2026-11-14 X.pdf")); err != nil {
+		t.Error(err)
 	}
 }

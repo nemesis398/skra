@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/nemesis398/skra/internal/folders"
+	"github.com/nemesis398/skra/internal/scan"
 )
 
 const (
@@ -25,8 +26,9 @@ const (
 var errNoFolder = errors.New(noFolderText)
 
 // pickedFolder is a folder a save or a preset names: its absolute path as the
-// person picked it, and whether it lies inside a folder root and so is opened
-// through the tree.
+// person picked it, and whether it was picked inside a folder root and so is
+// opened through the tree. A folder of the config is not: its owner chose it,
+// so it may be a link to anywhere.
 type pickedFolder struct {
 	path   string
 	inRoot bool
@@ -85,28 +87,33 @@ func folderError(err error) error {
 	return errors.New(folderBadText)
 }
 
+// markFolder says in the X-Skra-Folder header that a refusal is about the
+// folder asked for. The page then holds the save until a person picks another
+// one; no other refusal says anything about the folder.
+func markFolder(w http.ResponseWriter) { w.Header().Set("X-Skra-Folder", "gone") }
+
+// folderRefused answers a save or name request whose folder pickPath or
+// openPickedFolder refused.
+func folderRefused(w http.ResponseWriter, err error) {
+	status := http.StatusServiceUnavailable
+	if !errors.Is(err, errNoFolder) {
+		status = http.StatusBadRequest
+		markFolder(w)
+	}
+	scanReply(w, status, err.Error(), "bad")
+}
+
 // pickPath resolves the folder a save or name request names: the configured
 // default when raw is empty, a configured scan folder even when it lies
 // outside the roots, or a folder inside a root. A folder inside a root is
 // opened through the tree, so a link swapped after the check leads nowhere
 // else.
 func (d *desk) pickPath(raw string) (pickedFolder, error) {
-	configured := func(abs string) pickedFolder {
-		// A configured folder inside a root is opened through the tree too
-		// when it exists; one outside the roots, or not made yet, keeps its
-		// path, which a save makes as before.
-		if len(d.roots) > 0 {
-			if got, err := d.tree().Resolve(abs); err == nil {
-				return pickedFolder{path: got, inRoot: true}
-			}
-		}
-		return pickedFolder{path: abs}
-	}
 	if raw == "" {
 		if len(d.folders) == 0 {
 			return pickedFolder{}, errNoFolder
 		}
-		return configured(filepath.Clean(d.folders[0].Path)), nil
+		return pickedFolder{path: filepath.Clean(d.folders[0].Path)}, nil
 	}
 	if raw != "~" && !strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "~/") {
 		return pickedFolder{}, errors.New(pickFolderText)
@@ -118,7 +125,7 @@ func (d *desk) pickPath(raw string) (pickedFolder, error) {
 	abs = filepath.Clean(abs)
 	for _, f := range d.folders {
 		if f.Path != "" && filepath.Clean(f.Path) == abs {
-			return configured(abs), nil
+			return pickedFolder{path: abs}, nil
 		}
 	}
 	if len(d.roots) == 0 {
@@ -161,10 +168,10 @@ func (d *desk) folderWord(param string) string {
 	return param
 }
 
-// openPickedFolder opens the folder a save or a name preview writes to. A
+// openPickedFolder opens the folder a name preview or a save is about. A
 // folder inside a root comes back as /proc/self/fd/<descriptor> of the open
 // directory, which the caller closes when it is done. A configured folder
-// outside the roots keeps its path.
+// keeps its path, as it may not be there yet; openSaveFolder opens it.
 func (d *desk) openPickedFolder(p pickedFolder) (dir string, open *os.File, err error) {
 	if !p.inRoot {
 		return p.path, nil, nil
@@ -174,6 +181,60 @@ func (d *desk) openPickedFolder(p pickedFolder) (dir string, open *os.File, err 
 		return "", nil, folderError(err)
 	}
 	return fmt.Sprintf("/proc/self/fd/%d", f.Fd()), f, nil
+}
+
+// oPath is Linux's O_PATH, which package syscall does not have. It opens a
+// folder that may be written to but not read.
+const oPath = 0x200000
+
+// saveFolder is the open folder a save writes into, and the folders that were
+// made for it, outermost first.
+type saveFolder struct {
+	f    *os.File
+	made []string
+}
+
+// keep leaves the folders that were made, as a scan is in them now.
+func (o *saveFolder) keep() { o.made = nil }
+
+// Close closes the folder and removes the folders that were made for a save
+// that failed. Rmdir takes only an empty folder, never a link or a file that
+// is in its place by now.
+func (o *saveFolder) Close() {
+	_ = o.f.Close()
+	for i := len(o.made) - 1; i >= 0; i-- {
+		_ = syscall.Rmdir(o.made[i])
+	}
+}
+
+// openSaveFolder opens the folder a save writes to, as openPickedFolder does,
+// and a configured folder too, which it makes when it is missing. All files of
+// the save so land in one folder, even when a link on the way to it is swapped
+// meanwhile. The caller closes it, and calls keep when the scan is saved.
+func (d *desk) openSaveFolder(p pickedFolder) (dir string, open *saveFolder, err error) {
+	if p.inRoot {
+		dir, f, err := d.openPickedFolder(p)
+		return dir, &saveFolder{f: f}, err
+	}
+	made, err := scan.MakeFolder(p.path)
+	open = &saveFolder{made: made}
+	if err == nil {
+		open.f, err = os.OpenFile(p.path, oPath|syscall.O_DIRECTORY, 0)
+	}
+	if err != nil {
+		open.Close()
+		return "", nil, err
+	}
+	return fmt.Sprintf("/proc/self/fd/%d", open.f.Fd()), open, nil
+}
+
+// pickedError is err for the log of a save into folder, without the descriptor
+// dir that the save wrote through.
+func pickedError(err error, dir, folder string) error {
+	if dir == "" {
+		return err
+	}
+	return errors.New(strings.ReplaceAll(err.Error(), dir, folder))
 }
 
 // pickedPaths names the files a save wrote by the folder the person picked,
@@ -292,17 +353,20 @@ func (s *Server) folderList(w http.ResponseWriter, r *http.Request) {
 	}
 	abs := expandPath(raw)
 	if abs == "" || !filepath.IsAbs(abs) {
+		markFolder(w)
 		reply(w, http.StatusBadRequest, pickFolderText)
 		return
 	}
 	clean, err := tree.Resolve(filepath.Clean(abs))
 	if err != nil {
 		status, text := folderStatus(err)
+		markFolder(w)
 		reply(w, status, text)
 		return
 	}
 	root, rel, ok := rootOf(tree, clean)
 	if !ok {
+		markFolder(w)
 		reply(w, http.StatusBadRequest, folders.ErrOutside.Error())
 		return
 	}
@@ -313,6 +377,7 @@ func (s *Server) folderList(w http.ResponseWriter, r *http.Request) {
 	dirs, more, err := tree.List(current)
 	if err != nil {
 		status, text := folderStatus(err)
+		markFolder(w)
 		reply(w, status, text)
 		return
 	}

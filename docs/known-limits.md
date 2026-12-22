@@ -43,9 +43,10 @@
   hidden name and then links it to its own, so it never overwrites a file.
   FAT and exFAT, and some network mounts, cannot link, and a save there
   fails. Point `scan_folder` at a folder on a Linux file system.
-- **Saving a picture takes memory.** A page saved as PNG, or turned and
-  saved as JPEG, is decoded and encoded again: about 110 MB at 600 dpi on
-  A4, and twice that on A3. A PDF and an unturned JPEG are copied as the
-  scanner sent them and take next to nothing. After a save, the memory goes
-  back to the system. The unit caps the service at 256 MB
-  (`MemoryMax=256M`).
+- **Working on a picture takes memory.** A page that is cropped, turned,
+  blacked out or saved as PNG is decoded and encoded again: about 110 MB at
+  600 dpi on A4, and twice that on A3. skrá does this for one page at a time
+  and gives the memory back afterwards. A PDF and a JPEG without edits are
+  copied as the scanner sent them and take next to nothing. The programs
+  that read text and codes and draw a PDF count as well, so the unit caps
+  the service at 1 GB (`MemoryMax=1G`).

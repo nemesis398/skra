@@ -8,12 +8,12 @@ import (
 	"io"
 )
 
-// labelsPerSheet is the number of labels on one Avery L4731REV sheet.
-const labelsPerSheet = 189
+// PerSheet is the number of labels on one Avery L4731REV sheet.
+const PerSheet = 189
 
 // Sheet writes the PDF of 189 labels from start up.
 func Sheet(w io.Writer, start int) error {
-	if start < 1 || start+labelsPerSheet-1 > 99999 {
+	if start < 1 || start+PerSheet-1 > 99999 {
 		return fmt.Errorf("sheet start %d does not fit five digit numbers", start)
 	}
 	var buf bytes.Buffer
@@ -75,7 +75,7 @@ func pt(mm float64) float64 { return mm * 72 / 25.4 }
 func sheetContent(start int) []byte {
 	var b bytes.Buffer
 	pageH := pt(pageHeightMM)
-	for i := 0; i < labelsPerSheet; i++ {
+	for i := 0; i < PerSheet; i++ {
 		col := i % cols
 		row := i / cols
 		left := labelLeftMM + float64(col)*acrossMM

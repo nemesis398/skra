@@ -239,6 +239,32 @@ func (c *Client) ByASN(ctx context.Context, asn int) (Document, bool, error) {
 	return Document{}, false, nil
 }
 
+// HighestASN is the highest archive serial number among Paperless's documents
+// from through to, or 0 when none is in that range. Paperless filters the
+// list and orders it by the number descending, so the first document holds
+// the highest.
+func (c *Client) HighestASN(ctx context.Context, from, to int) (int, error) {
+	var p struct {
+		Results []struct {
+			ArchiveSerialNumber *int `json:"archive_serial_number"`
+		} `json:"results"`
+	}
+	q := url.Values{
+		"archive_serial_number__gte": {strconv.Itoa(from)},
+		"archive_serial_number__lte": {strconv.Itoa(to)},
+		"ordering":                   {"-archive_serial_number"},
+		"fields":                     {"archive_serial_number"},
+		"page_size":                  {"1"},
+	}
+	if err := c.getJSON(ctx, "/api/documents/", q, &p); err != nil {
+		return 0, err
+	}
+	if len(p.Results) == 0 || p.Results[0].ArchiveSerialNumber == nil {
+		return 0, nil
+	}
+	return max(0, *p.Results[0].ArchiveSerialNumber), nil
+}
+
 // FindByFileName is every filed document whose original file name is name,
 // ignoring case, lowest id first. Paperless gives each part of a split stack
 // the upload's file name, so a send of one file can be several documents. A

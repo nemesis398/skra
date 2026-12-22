@@ -148,68 +148,77 @@ func (t Tree) Make(parent, name string) (string, error) {
 }
 
 // locate finds the folder at path inside a root. It cleans the path, refuses
-// hidden or control-character names as written, follows every link, and
-// checks that the target is a folder inside a root's resolved path.
+// one that is not written as a path below a root, or that has a hidden or
+// control-character name, follows every link, and checks that the target is a
+// folder inside a root's resolved path.
 func (t Tree) locate(path string) (location, error) {
 	if path == "" || !filepath.IsAbs(path) {
 		return location{}, ErrOutside
 	}
 	clean := filepath.Clean(path)
 
-	// Check the path as written against the most specific root whose path
-	// prefixes it, so a hidden folder is refused even when it is a link to a
-	// visible folder.
-	bestLex, bestLexLen := "", -1
-	for _, r := range t.Roots {
+	// Check the path as written against the most specific root it lies under,
+	// by the root's own path or the one its links resolve to. A hidden folder
+	// is so refused even when it is a link to a visible one, and another way
+	// to a root, such as /proc/self/root, is no way in.
+	resolved := make([]string, len(t.Roots)) // empty for a root that cannot be used
+	lex, lexLen := "", -1
+	for i, r := range t.Roots {
 		if r.Path == "" || !filepath.IsAbs(r.Path) {
 			continue
 		}
-		rp := filepath.Clean(r.Path)
-		if _, ok := relInside(rp, clean); ok && len(rp) > bestLexLen {
-			bestLex, bestLexLen = rp, len(rp)
+		written := filepath.Clean(r.Path)
+		if rr, err := filepath.EvalSymlinks(written); err == nil {
+			resolved[i] = rr
+		}
+		for _, rp := range []string{written, resolved[i]} {
+			if rp == "" || len(rp) <= lexLen {
+				continue
+			}
+			if rel, ok := relInside(rp, clean); ok {
+				lex, lexLen = rel, len(rp)
+			}
 		}
 	}
-	if bestLexLen >= 0 {
-		rel, _ := relInside(bestLex, clean)
-		if err := checkRel(rel); err != nil {
-			return location{}, err
-		}
+	if lexLen < 0 {
+		return location{}, ErrOutside
+	}
+	if err := checkRel(lex); err != nil {
+		return location{}, err
 	}
 
-	real, err := filepath.EvalSymlinks(clean)
-	if err != nil {
-		// A path that does not resolve and was never under a root is outside.
-		if bestLexLen >= 0 {
-			return location{}, err
+	// A path that does not resolve is judged by the deepest part of it that
+	// does, so that a link out of a root is outside whether or not there is
+	// something behind it.
+	real, missing := filepath.EvalSymlinks(clean)
+	if missing != nil {
+		var ok bool
+		if real, ok = deepest(clean); !ok {
+			return location{}, ErrOutside
 		}
-		return location{}, ErrOutside
 	}
 	// Find the most specific root whose resolved path holds the target, so a
 	// root that is itself a link matches either its path or its target.
 	var best location
 	bestLen := -1
-	for _, r := range t.Roots {
-		if r.Path == "" || !filepath.IsAbs(r.Path) {
+	for i, rr := range resolved {
+		if rr == "" || len(rr) <= bestLen {
 			continue
 		}
-		rr, err := filepath.EvalSymlinks(filepath.Clean(r.Path))
-		if err != nil {
-			continue
+		if rel, ok := relInside(rr, real); ok {
+			best = location{root: t.Roots[i], rel: rel, clean: clean}
+			bestLen = len(rr)
 		}
-		rel, ok := relInside(rr, real)
-		if !ok || len(rr) <= bestLen {
-			continue
-		}
-		best = location{root: r, rel: rel, clean: clean}
-		bestLen = len(rr)
 	}
-	if bestLen < 0 {
+	// A hidden folder that a visible link leads to is not named: the person
+	// did not type it.
+	if bestLen < 0 || checkRel(best.rel) != nil {
 		return location{}, ErrOutside
 	}
-	if err := checkRel(best.rel); err != nil {
-		return location{}, err
-	}
 	// Only now, as the answer for a path outside must not tell what is there.
+	if missing != nil {
+		return location{}, missing
+	}
 	info, err := os.Stat(real)
 	if err != nil {
 		return location{}, err
@@ -218,6 +227,19 @@ func (t Tree) locate(path string) (location, error) {
 		return location{}, errors.New("The path is not a folder.")
 	}
 	return best, nil
+}
+
+// deepest resolves the deepest part of the absolute path that exists. It
+// returns false when that part is a link that leads to nothing.
+func deepest(path string) (string, bool) {
+	for p := path; ; p = filepath.Dir(p) {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return real, true
+		}
+		if _, err := os.Lstat(p); err == nil || p == filepath.Dir(p) {
+			return "", false
+		}
+	}
 }
 
 // relInside returns path relative to root when path is root or lies under

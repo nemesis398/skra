@@ -95,6 +95,14 @@ func Suggest(lines []string, now time.Time) string {
 	return clip(strings.Join(parts, " "), maxTitle)
 }
 
+// Clean prepares a title that came from elsewhere, such as a model's answer:
+// line breaks and runs of white space become single spaces, slashes and
+// control characters go, stray signs go from the ends, and it is cut to 100
+// characters on one line.
+func Clean(s string) string {
+	return clip(clean(s), maxTitle)
+}
+
 // dateHit is one valid date on a line and where it starts in that line.
 type dateHit struct {
 	line    int

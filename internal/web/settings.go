@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nemesis398/skra/internal/presets"
+	"github.com/nemesis398/skra/internal/scan"
 )
 
 // The Settings tab. Its preset part reads presets.json on every request, as
@@ -48,6 +49,7 @@ func (s *Server) settingsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /settings/presets/delete", s.settingsDelete)
 	mux.HandleFunc("GET /settings/presets/export", s.settingsExport)
 	mux.HandleFunc("POST /settings/presets/import", s.settingsImport)
+	s.asnRoutes(mux)
 }
 
 // treeOf reads the tree a request is about.
@@ -120,6 +122,8 @@ func factWords(key string, raw json.RawMessage) string {
 			return "Paperless"
 		case key == "size" && text == "Auto":
 			return "automatic"
+		case key == "turn":
+			return turnLabel(text)
 		}
 		return words(key, text)
 	}
@@ -479,6 +483,11 @@ func fieldValue(fd presets.Field, v string) (json.RawMessage, string) {
 	}
 	if v = strings.TrimSpace(v); v == "" {
 		return json.RawMessage("null"), ""
+	}
+	if fd.Key == "split_name" {
+		if err := scan.CheckSplitName(v); err != nil {
+			return nil, err.Error()
+		}
 	}
 	return jsonText(v), ""
 }

@@ -97,11 +97,14 @@ type Page struct {
 	Skip             bool    `json:",omitempty"` // left out of what is saved, sent or copied
 	Blank            bool    `json:",omitempty"` // looked at and found blank, which may have left it out
 	BlankLook        bool    `json:",omitempty"` // still to be looked at for being blank
+	Turn             string  `json:",omitempty"` // how the scan asked to turn the page: upright, or a3-90, a3-180 or a3-270
+	Turned           bool    `json:",omitempty"` // the turn was looked at, whether it turned the page or not
 
-	ASN        int  `json:",omitempty"` // archive serial number of a code on the page
-	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
-	Separator  bool `json:",omitempty"` // the page is a separator sheet
-	CodesRead  bool `json:",omitempty"` // the codes have been read
+	ASN        int    `json:",omitempty"`     // archive serial number of a code on the page
+	CodeBroken bool   `json:",omitempty"`     // a code was seen but could not be read
+	Separator  bool   `json:",omitempty"`     // the page is a separator sheet
+	CodesRead  bool   `json:",omitempty"`     // the codes have been read
+	Mark       string `json:"mark,omitempty"` // what a person set: "" or "start" or "join"
 
 	// Sheet is the state of finding the edge of an automatic-size scan:
 	// "" nothing to do, "want" to look, "found" cropped, "unsure" left whole.
@@ -453,6 +456,55 @@ func (s *Session) OutPages() []Page {
 	return out
 }
 
+// Documents returns the pages that go out, in the documents they make. A
+// skipped page and a separator sheet are in no document. A document begins
+// at a page marked start, at a page holding an ASN, or right after a
+// separator sheet, which a skipped blank page in between does not swallow.
+// The first page always begins one, and join changes nothing there.
+func (s *Session) Documents() [][]Page {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var docs [][]Page
+	var cur []Page
+	afterSep := false
+	for _, p := range s.Pages {
+		if p.Separator {
+			if len(cur) > 0 {
+				docs = append(docs, cur)
+				cur = nil
+			}
+			afterSep = true
+			continue
+		}
+		if p.Skip {
+			continue
+		}
+		first := len(docs) == 0 && len(cur) == 0
+		start := false
+		switch p.Mark {
+		case "start":
+			start = true
+		case "join":
+			start = false
+		default:
+			start = p.ASN > 0 || afterSep
+		}
+		if first {
+			start = true
+		}
+		afterSep = false
+		if start && len(cur) > 0 {
+			docs = append(docs, cur)
+			cur = nil
+		}
+		cur = append(cur, p)
+	}
+	if len(cur) > 0 {
+		docs = append(docs, cur)
+	}
+	return docs
+}
+
 // clonePage copies a page and its edits, so a failed change can be rolled
 // back whole.
 func clonePage(p Page) Page {
@@ -789,8 +841,12 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 
 // Wants says what a page still waits for once it has arrived, as its scan
 // asked: Edge to be cropped to the edge of its sheet, Blank to be left out
-// when it is blank.
-type Wants struct{ Edge, Blank bool }
+// when it is blank, and Turn to be turned as the scan asked, upright or a3-90,
+// a3-180, a3-270.
+type Wants struct {
+	Edge, Blank bool
+	Turn        string
+}
 
 // AddPageFor is AddPage for a page that still waits for what want names.
 func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
@@ -823,6 +879,7 @@ func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
 	if want.Edge {
 		page.Sheet = "want"
 	}
+	page.Turn = want.Turn
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1043,6 +1100,7 @@ func splitPages(p Page, firstFile, secondFile string) (Page, Page, error) {
 		q.ASN, q.CodeBroken, q.Separator, q.CodesRead = 0, false, false, false
 		q.Sheet = ""
 	}
+	second.Mark = "" // only the first half starts what the page started
 	if err := checkPage(first); err != nil {
 		return Page{}, Page{}, err
 	}

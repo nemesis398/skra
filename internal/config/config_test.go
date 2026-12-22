@@ -433,6 +433,49 @@ func TestFolderByName(t *testing.T) {
 	}
 }
 
+func TestASNRangeConfig(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `{"asn_range":{"from":1,"to":9999,"printed":189}}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ASNRange == nil || *cfg.ASNRange != (ASNRange{From: 1, To: 9999, Printed: 189}) {
+		t.Errorf("ASNRange = %+v", cfg.ASNRange)
+	}
+	if cfg.ASNElsewhere {
+		t.Error("ASNElsewhere = true without the key")
+	}
+	for _, body := range []string{
+		`{"asn_range":{"from":1,"to":2,"printed":0}}`,
+		`{"asn_range":{"from":1,"to":2,"printed":2}}`,
+		`{"asn_range":{"from":5000,"to":9999}}`,
+		`{"asn_range":{"from":1,"to":99999,"printed":99999}}`,
+	} {
+		if _, err := Load(writeConfig(t, body)); err != nil {
+			t.Errorf("valid %s: %v", body, err)
+		}
+	}
+	for _, body := range []string{
+		`{"asn_range":{"from":0,"to":9999,"printed":0}}`,
+		`{"asn_range":{"from":1,"to":100000,"printed":0}}`,
+		`{"asn_range":{"from":10,"to":10,"printed":9}}`,
+		`{"asn_range":{"from":10,"to":5,"printed":9}}`,
+		`{"asn_range":{"from":10,"to":99,"printed":8}}`,
+		`{"asn_range":{"from":10,"to":99,"printed":100}}`,
+	} {
+		_, err := Load(writeConfig(t, body))
+		if err == nil || !strings.Contains(err.Error(), "asn_range") {
+			t.Errorf("%s: err = %v, want one naming asn_range", body, err)
+		}
+	}
+	cfg, err = Load(writeConfig(t, `{"asn_elsewhere":true}`))
+	if err != nil {
+		t.Fatalf("Load asn_elsewhere: %v", err)
+	}
+	if cfg.ASNRange != nil || !cfg.ASNElsewhere {
+		t.Errorf("ASNRange = %+v, ASNElsewhere = %v", cfg.ASNRange, cfg.ASNElsewhere)
+	}
+}
+
 func TestFolderRootsDefault(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -444,6 +487,22 @@ func TestFolderRootsDefault(t *testing.T) {
 		want := []Folder{{Name: "Home", Path: home}}
 		if len(cfg.FolderRoots) != 1 || cfg.FolderRoots[0] != want[0] {
 			t.Errorf("Load(%s): FolderRoots = %+v, want %+v", path, cfg.FolderRoots, want)
+		}
+	}
+}
+
+// Without a home folder of its own, as in a service, there is no default root:
+// it would be the whole disk, or wherever skrá was started.
+func TestFolderRootsNeedAHome(t *testing.T) {
+	path := writeConfig(t, `{"scan_folder":"/srv/scans"}`)
+	for _, home := range []string{"", "home/x", ".", "/", "//"} {
+		t.Setenv("HOME", home)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("HOME=%q: %v", home, err)
+		}
+		if len(cfg.FolderRoots) != 0 {
+			t.Errorf("HOME=%q: FolderRoots = %+v, want none", home, cfg.FolderRoots)
 		}
 	}
 }
@@ -482,5 +541,81 @@ func TestFolderRootsRefused(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "folder_roots") {
 			t.Errorf("%s: error %v, want one that names folder_roots", c.name, err)
 		}
+	}
+}
+
+// The title model may be reached over https, or over plain http only on this
+// machine. It never carries a user name or password in its address, and needs
+// a model and an address. The token file is optional and expands ~/.
+func TestAIRefusesPlainHTTP(t *testing.T) {
+	for _, raw := range []string{
+		"http://example.com/v1",
+		"http://192.0.2.1/v1",
+		"http://10.0.0.1:11434/v1",
+		"ftp://example.com/v1",
+		"https://",
+		"https://user:pass@example.com/v1",
+		"https://user@example.com/v1",
+	} {
+		cfg, err := Load(writeConfig(t, `{"title_ai": {"url": "`+raw+`", "model": "m"}}`))
+		if err == nil {
+			t.Errorf("title_ai.url %q accepted: %+v", raw, cfg.TitleAI)
+			continue
+		}
+		if !strings.Contains(err.Error(), "title_ai.url") {
+			t.Errorf("title_ai.url %q: error %q does not name title_ai.url", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"https://api.example.com/v1",
+		"http://localhost:11434/v1",
+		"http://127.0.0.1:11434/v1",
+		"http://127.0.0.2:11434/v1",
+		"http://[::1]:11434/v1",
+	} {
+		cfg, err := Load(writeConfig(t, `{"title_ai": {"url": "`+raw+`", "model": "m"}}`))
+		if err != nil {
+			t.Errorf("title_ai.url %q rejected: %v", raw, err)
+			continue
+		}
+		if cfg.TitleAI == nil || cfg.TitleAI.URL != raw || cfg.TitleAI.Model != "m" {
+			t.Errorf("title_ai.url %q: TitleAI = %+v", raw, cfg.TitleAI)
+		}
+	}
+}
+
+func TestTitleAIChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, param string
+	}{
+		{"no url", `{"title_ai": {"model": "m"}}`, "title_ai.url"},
+		{"no model", `{"title_ai": {"url": "https://h/v1"}}`, "title_ai.model"},
+		{"relative token file", `{"title_ai": {"url": "https://h/v1", "model": "m", "token_file": "t"}}`, "title_ai.token_file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.param) {
+				t.Errorf("err = %v, want one naming %s", err, tc.param)
+			}
+		})
+	}
+	// Without token_file the key stays absent and nothing is needed.
+	cfg, err := Load(writeConfig(t, `{"title_ai": {"url": "https://h/v1", "model": "m"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TitleAI == nil || cfg.TitleAI.TokenFile != "" {
+		t.Errorf("TitleAI = %+v, want no token file", cfg.TitleAI)
+	}
+	// A token file expands ~/ like the Paperless one.
+	cfg, err = Load(writeConfig(t, `{"title_ai": {"url": "https://h/v1", "model": "m", "token_file": "~/t"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(os.Getenv("HOME"), "t"); cfg.TitleAI.TokenFile != want {
+		t.Errorf("TokenFile = %q, want %q", cfg.TitleAI.TokenFile, want)
+	}
+	if _, err := Load(writeConfig(t, `{"title_ai": {"url": "https://h/v1", "model": "m", "x": 1}}`)); err == nil {
+		t.Error("Load accepted an unknown key inside title_ai")
 	}
 }

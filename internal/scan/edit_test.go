@@ -152,7 +152,7 @@ func TestRenderBoxIsBlack(t *testing.T) {
 	})
 
 	folder := t.TempDir()
-	paths, err := Save(s, folder, "Box", "png", saveNow)
+	paths, err := Save(s, folder, "Box", "png", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestRenderBoxIsBlack(t *testing.T) {
 		}
 	})
 
-	paths, err = Save(s, folder, "Box", "jpeg", saveNow)
+	paths, err = Save(s, folder, "Box", "jpeg", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestUneditedPageIsUntouched(t *testing.T) {
 	}
 
 	folder := t.TempDir()
-	paths, err := Save(s, folder, "Raw", "jpeg", saveNow)
+	paths, err := Save(s, folder, "Raw", "jpeg", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +644,7 @@ func TestSkippedPagesStayOut(t *testing.T) {
 	}
 
 	folder := t.TempDir()
-	paths, err := Save(s, folder, "Skip", "jpeg", saveNow)
+	paths, err := Save(s, folder, "Skip", "jpeg", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestSkippedPagesStayOut(t *testing.T) {
 		}
 	}
 
-	paths, err = Save(s, folder, "Skip", "pdf", saveNow)
+	paths, err = Save(s, folder, "Skip", "pdf", [][]Page{s.OutPages()}, nil, saveNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,7 +709,7 @@ func TestSkippedPagesStayOut(t *testing.T) {
 	if len(s.OutPages()) != 0 {
 		t.Error("OutPages holds pages that are all skipped")
 	}
-	if _, err := Save(s, t.TempDir(), "None", "pdf", saveNow); err == nil {
+	if _, err := Save(s, t.TempDir(), "None", "pdf", [][]Page{s.OutPages()}, nil, saveNow); err == nil {
 		t.Error("a scan of only skipped pages was saved")
 	}
 	if err := WritePDFOf(s, io.Discard); err == nil {
