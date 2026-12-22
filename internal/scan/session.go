@@ -95,6 +95,8 @@ type Page struct {
 	Skip             bool    `json:",omitempty"` // left out of what is saved, sent or copied
 	Blank            bool    `json:",omitempty"` // looked at and found blank, which may have left it out
 	BlankLook        bool    `json:",omitempty"` // still to be looked at for being blank
+	Turn             string  `json:",omitempty"` // how the scan asked to turn the page: upright, or a3-90, a3-180 or a3-270
+	Turned           bool    `json:",omitempty"` // the turn was looked at, whether it turned the page or not
 
 	ASN        int    `json:",omitempty"`     // archive serial number of a code on the page
 	CodeBroken bool   `json:",omitempty"`     // a code was seen but could not be read
@@ -809,8 +811,12 @@ func (s *Session) AddPage(r io.Reader) (Page, error) {
 
 // Wants says what a page still waits for once it has arrived, as its scan
 // asked: Edge to be cropped to the edge of its sheet, Blank to be left out
-// when it is blank.
-type Wants struct{ Edge, Blank bool }
+// when it is blank, and Turn to be turned as the scan asked, upright or a3-90,
+// a3-180, a3-270.
+type Wants struct {
+	Edge, Blank bool
+	Turn        string
+}
 
 // AddPageFor is AddPage for a page that still waits for what want names.
 func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
@@ -843,6 +849,7 @@ func (s *Session) AddPageFor(r io.Reader, want Wants) (Page, error) {
 	if want.Edge {
 		page.Sheet = "want"
 	}
+	page.Turn = want.Turn
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -102,8 +102,7 @@ main { flex:1; }
 .opts { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
 .opts details { flex-basis:100%; }
 .opts details summary { cursor:pointer; color:var(--sub0); }
-.opts details[open] { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
-.opts details[open] summary { flex-basis:100%; }
+.opts details .row { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; justify-content:flex-start; margin-top:8px; }
 .opts .chk { color:var(--sub0); }
 #drop .opts { padding:2px 14px 14px; }
 #drop .presetrow { padding-bottom:8px; }
@@ -167,6 +166,7 @@ td.ja .btn + .btn { margin-left:6px; }
 .dialog .btn { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
 .folderpick .crumbs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; color:var(--o1); }
 .folderpick .crumbs a { color:var(--accent); }
+.folderpick .frow { grid-template-columns:auto minmax(0, 1fr) auto; }
 .folderpick .dirs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; max-height:12rem; overflow:auto; }
 [type=checkbox] { appearance:none; width:14px; height:14px; border:1px solid var(--s2); background:var(--base); vertical-align:-2px; margin-right:6px; cursor:pointer; }
 [type=checkbox]:checked { background:var(--accent); border-color:var(--accent); }

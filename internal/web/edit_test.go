@@ -492,7 +492,7 @@ func TestSendWithBlackAsks(t *testing.T) {
 		t.Fatalf("black: status %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = rig.send(sess.ID, url.Values{"title": {"Brief"}})
-	want := "Page 2 has blacked out areas. Paperless keeps the full text of its papers. Send it anyway?"
+	want := "Page 2 has blacked out areas. What is under them will be missing in Paperless. Send it anyway?"
 	if rec.Code != http.StatusConflict || rec.Body.String() != want || rec.Header().Get("X-Skra-Class") != "need" {
 		t.Errorf("send without sure: status %d, %q, class %q; want 409, %q, need",
 			rec.Code, rec.Body.String(), rec.Header().Get("X-Skra-Class"), want)
@@ -509,7 +509,7 @@ func TestSendWithBlackAsks(t *testing.T) {
 		t.Fatalf("black: status %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = rig.send(sess.ID, url.Values{"title": {"Brief"}})
-	if want := "Pages 1 and 2 have blacked out areas. Paperless keeps the full text of its papers. Send it anyway?"; rec.Body.String() != want {
+	if want := "Pages 1 and 2 have blacked out areas. What is under them will be missing in Paperless. Send it anyway?"; rec.Body.String() != want {
 		t.Errorf("send with two such pages: %q, want %q", rec.Body.String(), want)
 	}
 	rec = rig.send(sess.ID, url.Values{"title": {"Brief"}, "sure": {"yes"}})

@@ -401,7 +401,7 @@ func Save(sess *Session, folder, title, format string, docs [][]Page, names []st
 	}
 
 	folder = filepath.Clean(folder)
-	created, err := makeFolder(folder)
+	created, err := MakeFolder(folder)
 	var temps, linked []string
 	defer func() {
 		for _, p := range temps {
@@ -503,10 +503,10 @@ func writePDF(sess *Session, pages []Page, w io.Writer) error {
 	})
 }
 
-// makeFolder creates folder and the levels above it that are missing, with
+// MakeFolder creates folder and the levels above it that are missing, with
 // mode 0700, and returns what it created, outermost first. Levels that exist
 // keep their mode.
-func makeFolder(folder string) (created []string, err error) {
+func MakeFolder(folder string) (created []string, err error) {
 	var missing []string
 	for d := folder; ; d = filepath.Dir(d) {
 		_, err := os.Stat(d)

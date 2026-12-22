@@ -21,7 +21,7 @@ func TestExportFillsAndNulls(t *testing.T) {
 	want := map[string]string{
 		"source": `"feeder-duplex"`, "blank": `null`, "resolution": `300`, "destination": `"paperless"`, "document_type": `"Letter"`,
 		"correspondent": `"Nordlicht Kasse"`, "title": `null`, "scanner": `null`, "color": `null`, "size": `null`,
-		"format": `null`, "folder": `null`, "split_name": `null`, "future": `{"a":[1,2]}`,
+		"format": `null`, "folder": `null`, "future": `{"a":[1,2]}`, "turn": `null`, "split_name": `null`,
 	}
 	if len(got) != len(want) {
 		t.Errorf("%d keys, want %d: %s", len(got), len(want), data)

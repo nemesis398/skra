@@ -31,6 +31,7 @@ let scanHeld = false; // a save or discard of the shown scan is on its way
 let lastScanFolder = ""; // the folder the save row held before another folder was opened
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
 let scanWaiting = null; // the scan whose send this tab last said was waiting for Paperless
+let copyPrint = null; // {id, preset} of a copy this page started and still owes a print
 const scanEmpty = $("scan-job")?.innerHTML ?? "";
 
 const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
@@ -96,11 +97,19 @@ async function loadScanFormNow() {
 function showScanButtons() {
   const start = scanButton("start");
   if (!start) return;
-  start.disabled = scanRunning || scanHeld || presetBusy || !document.querySelector("#scan-form [data-group]");
+  start.disabled = scanRunning || scanHeld || scanBusy() || presetBusy || !document.querySelector("#scan-form [data-group]");
+  const copy = scanButton("copy");
+  if (copy) {
+    // A copy is a scan of its own, so it waits until the shown one is saved or
+    // discarded; otherwise that would go out of sight.
+    const open = Boolean($("scan-job").querySelector(".pg"));
+    copy.disabled = start.disabled || open;
+    copy.title = open ? "Save or discard the scan first" : "Scan and print it at once";
+  }
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
-  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="mark"]')) b.disabled = scanHeld;
+  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="mark"], #scan-job button[data-scan="more"], #scan-job button[data-scan="upright"]')) b.disabled = scanHeld || scanBusy();
   tieScanForm();
   showSaveRow();
   drawViewer();
@@ -111,6 +120,9 @@ function shownJob() {
   const job = $("scan-job").querySelector(".scanjob");
   return job && job.dataset.session === scanSession && job.querySelector(".pg") ? job : null;
 }
+
+// scanBusy says the shown scan is held by turn all upright, as by a save.
+const scanBusy = () => shownJob()?.dataset.busy === "true";
 
 // tieScanForm holds the scanner and the resolution to those of the shown
 // scan's pages, which the server keeps for the whole scan, and frees them
@@ -171,10 +183,15 @@ function scanFields() {
   return form;
 }
 
-async function startScan(b) {
+async function startScan(b, copy = false) {
   b.disabled = true;
   try {
-    const res = await post("/scan/start", scanFields());
+    const fields = scanFields();
+    if (copy) {
+      fields.delete("session");
+      fields.set("copy", "true");
+    }
+    const res = await post("/scan/start", fields);
     const text = (await res.text()).trim();
     if (res.status !== 202) {
       scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
@@ -183,6 +200,7 @@ async function startScan(b) {
     scanNote("");
     scanSession = text;
     scanRunning = true;
+    if (copy) copyPrint = { id: text, preset: $("copy-preset")?.value ?? "" };
     showScans(); // the first news may have come before the answer
   } catch (err) {
     say("Could not reach skrá. Is it still running?", true);
@@ -219,14 +237,99 @@ function showScans(fresh = false) {
     // page was hidden and gone with the process. A scan just started may
     // not be in the list yet, and it runs, so it stays; on a stream that
     // just connected it goes, and the next fragment brings it back.
+    if (copyPrint && copyPrint.id === scanSession) copyPrint = null;
     if (scanSession && (fresh || !scanRunning) && $("scan-job").querySelector(".scanjob")) forgetScan();
     return;
   }
   $("scan-job").replaceChildren(mine);
   scanRunning = mine.dataset.running === "true";
   if (mine.dataset.gone === "true") scanSession = "";
+  if (copyPrint && copyPrint.id === mine.dataset.session && !scanRunning) {
+    const pending = copyPrint;
+    copyPrint = null;
+    if (mine.dataset.complete === "true") printCopy(pending);
+  }
   showScanButtons();
 }
+
+// printCopy prints a copy whose scan ended well, with the print preset chosen
+// beside the button or the queue's own settings. The server discards the copy
+// once CUPS has the job; a refusal keeps it as any other scan.
+async function printCopy(pending) {
+  const form = new URLSearchParams({ copy: "true" });
+  if (pending.preset) form.set("preset", pending.preset);
+  else if (opts.printer) form.set("printer", opts.printer);
+  try {
+    const res = await post(`/scan/${encodeURIComponent(pending.id)}/print`, form);
+    const text = (await res.text()).trim();
+    if (!res.ok) {
+      scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+      return;
+    }
+    if (scanSession === pending.id) forgetScan();
+    scanNote(text, res.headers.get("X-Skra-Class") ?? "", "save-note");
+  } catch (err) {
+    scanNote("Could not reach skrá. Is it still running?", "bad", "save-note");
+  }
+}
+
+// --- printing the shown scan ---
+// print this scan opens the Overview's print options, the same opts fragment
+// and print.js, in a dialog for the shown scan.
+let printScanBack = null;
+const printScanOpen = () => Boolean($("scan-print")) && !$("scan-print").hidden;
+
+function showPrintScan(on) {
+  const panel = $("scan-print");
+  if (!panel) return;
+  if (on) printScanBack = document.activeElement;
+  panel.hidden = !on;
+  for (const el of panel.parentElement.children) if (el !== panel) el.inert = on;
+}
+
+function openPrintScan() {
+  if (!$("scan-print")) return;
+  renderOpts();
+  setNote($("scan-print-note"), "");
+  showPrintScan(true);
+}
+
+function closePrintScan() {
+  showPrintScan(false);
+  const back = printScanBack?.isConnected ? printScanBack : scanButton("print");
+  back?.focus?.();
+  printScanBack = null;
+}
+
+async function printScanNow(b) {
+  const id = shownJob()?.dataset.session || scanSession;
+  if (!id) return;
+  const form = new URLSearchParams(printFields());
+  const pages = opts.pages;
+  b.disabled = true;
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/print`, form);
+    const text = (await res.text()).trim();
+    if (!res.ok) {
+      setNote($("scan-print-note"), text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return;
+    }
+    clearPages(pages);
+    closePrintScan();
+    scanNote(text, res.headers.get("X-Skra-Class") ?? "", "save-note");
+  } catch (err) {
+    setNote($("scan-print-note"), "Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    if (b.isConnected) b.disabled = false;
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (printScanOpen() && e.key === "Escape") {
+    e.preventDefault();
+    closePrintScan();
+  }
+});
 
 // showFiled draws the fragment's lines of the sends Paperless filed, and of
 // the kept scans whose send ended partial or overdue, into their slot, which
@@ -253,6 +356,7 @@ function showFiled(frag) {
 
 // forgetScan clears the strip once the shown scan is saved or discarded.
 function forgetScan() {
+  if (copyPrint && copyPrint.id === scanSession) copyPrint = null;
   scanSession = "";
   scanRunning = false;
   $("scan-job").innerHTML = scanEmpty;
@@ -267,7 +371,7 @@ function showSaveRow() {
   if (!row) return;
   const job = shownJob();
   row.hidden = !job;
-  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || (presetBusy && b.dataset.scan !== "discard");
+  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || scanBusy() || (presetBusy && b.dataset.scan !== "discard");
   showSaveLabel();
   showSplitRows();
   showSplitNote();
@@ -361,21 +465,49 @@ function addRecentFolder(value) {
   rememberRecentFolders([value, ...recentFolders().filter((v) => v !== value)]);
   addRecentOption($("scan-folder"), value);
 }
-function dropRecentFolder(value) {
-  rememberRecentFolders(recentFolders().filter((v) => v !== value));
-  const sel = $("scan-folder");
-  if (!sel || !value) return;
-  const opt = [...sel.options].find((o) => o.value === value && o.dataset.recent === "1");
-  if (!opt) return;
-  opt.remove();
-  if (sel.value === value) {
-    const first = [...sel.options].find((o) => !o.dataset.more);
-    if (first) {
-      sel.value = first.value;
-      lastScanFolder = first.value;
-      remember("skra.scan.folder", first.value);
-    }
+
+// The server marks a refusal that is about the folder with this header. No
+// other refusal, such as a scan with every page left out, touches the folder.
+const folderGone = (res) => res.headers.get("X-Skra-Folder") === "gone";
+
+// markFolder says in the list whether skrá refused the folder at value. A
+// refused folder stays picked and remembered, so nothing is saved to another
+// one without a word; it goes from the list once a person picks another.
+function markFolder(value, gone) {
+  const opt = [...($("scan-folder")?.options ?? [])].find((o) => !o.dataset.more && o.value === value);
+  if (!opt || gone === Boolean(opt.dataset.gone)) return;
+  if (gone) {
+    opt.dataset.gone = opt.textContent;
+    opt.textContent += " (gone)";
+  } else {
+    opt.textContent = opt.dataset.gone;
+    delete opt.dataset.gone;
+    scanNote("", "", "save-note"); // it said the folder is gone
   }
+}
+
+// takeFolder keeps the folder a person picked in the select, and drops the
+// refused ones.
+function takeFolder(path) {
+  lastScanFolder = path;
+  remember("skra.scan.folder", path);
+  markFolder(path, false);
+  for (const o of [...$("scan-folder").options]) {
+    if (!o.dataset.gone) continue;
+    rememberRecentFolders(recentFolders().filter((v) => v !== o.value));
+    o.remove();
+  }
+  scanNote("", "", "save-note");
+  showScanPath();
+}
+
+// folderHold says why a save to the folder has to wait for a person, or
+// nothing when it can go.
+function folderHold() {
+  const sel = $("scan-folder");
+  if (!sel) return "";
+  if (sel.selectedOptions[0]?.dataset.gone) return `skrá cannot save to ${sel.value}. Pick another folder, then save again.`;
+  return sel.value ? "" : "No folder is picked. Pick one, then save again.";
 }
 
 // saveFolder is the folder picked, as a field of the name and save requests;
@@ -527,7 +659,7 @@ async function openFolderPanel(start) {
   $("folder-view").replaceChildren(wait);
   if (start) {
     const res = await loadFolder(start);
-    if (!res || res.ok) return;
+    if (!res || !folderGone(res)) return;
   }
   if (folderPanelOpen()) await loadFolder("");
 }
@@ -570,12 +702,9 @@ function useFolder(path) {
   if (sel) {
     if (![...sel.options].some((o) => o.value === path)) addRecentOption(sel, path);
     sel.value = path;
-    lastScanFolder = path;
-    remember("skra.scan.folder", path);
+    takeFolder(path);
   }
   closeFolderPanel();
-  scanNote("", "", "save-note");
-  showScanPath();
 }
 
 // showScanPath asks the server for the path a save would write now.
@@ -585,6 +714,7 @@ async function showScanPath() {
   const mine = ++scanPathAsked;
   const q = new URLSearchParams({ title: $("scan-title").value, format: saveFormat() });
   const folder = saveFolder();
+  if (folder === "") return; // no folder is picked, and the default is not the answer
   if (folder) q.set("path", folder);
   const split = $("scan-split-name")?.value ?? "";
   if (split.trim()) q.set("split_name", split);
@@ -593,9 +723,11 @@ async function showScanPath() {
     const res = await fetch(`/scan/${encodeURIComponent(job.dataset.session)}/name?${q}`, { cache: "no-store" });
     const text = await res.text();
     if (mine !== scanPathAsked) return;
-    if (res.ok) $("scan-path").textContent = text;
-    else {
-      if (res.status === 400 || res.status === 404) dropRecentFolder(folder);
+    if (res.ok) {
+      $("scan-path").textContent = text;
+      markFolder(folder, false); // it is back
+    } else {
+      if (folderGone(res)) markFolder(folder, true);
       scanNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
     }
   } catch (err) {
@@ -611,6 +743,11 @@ async function saveScan(b) {
   const id = scanSession;
   if (!id) return;
   const paperless = scanDest === "paperless";
+  const hold = paperless ? "" : folderHold();
+  if (hold) {
+    scanNote(hold, "need", "save-note");
+    return;
+  }
   const form = new URLSearchParams({ title: $("scan-title").value });
   if (paperless) {
     form.set("document_type", $("paperless-type")?.value ?? "");
@@ -638,7 +775,7 @@ async function saveScan(b) {
       cls = res.headers.get("X-Skra-Class") ?? "bad";
     }
     if (!res.ok) {
-      if (!paperless && (res.status === 400 || res.status === 404)) dropRecentFolder(form.get("path") ?? "");
+      if (!paperless && folderGone(res)) markFolder(form.get("path"), true);
       scanNote(text || `skrá answered ${res.status}.`, cls, "save-note");
       // A type or correspondent Paperless no longer has: the server dropped
       // its lists, so fetch the part again, which also empties both fields.
@@ -727,6 +864,26 @@ function continueScan(b) {
   dropOffer(scanSession);
   scanNote("");
   showScans();
+}
+
+// uprightScan asks the server to turn all pages upright. It runs outside the
+// request; the strip says how it goes and disables what it holds.
+async function uprightScan(b) {
+  const id = shownJob()?.dataset.session;
+  if (!id) return;
+  scanHeld = true;
+  showScanButtons();
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/upright`);
+    const text = (await res.text()).trim();
+    if (!res.ok) scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+  } finally {
+    scanHeld = false;
+    if (b.isConnected) b.disabled = false;
+    showScanButtons();
+  }
 }
 
 // editPage turns or drops a page, from the strip or from the viewer; both
