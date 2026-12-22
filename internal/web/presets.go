@@ -523,11 +523,10 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			}
 			ans.Fields["turn"] = field(rf, t)
 		case "resolution":
-			if set && locked {
-				note(sessionLockedTxt)
-				continue
-			}
 			if locked {
+				if set {
+					note(sessionLockedTxt)
+				}
 				continue
 			}
 			if set && haveForm && !offers(form.Resolution, t) {
@@ -1049,11 +1048,9 @@ func (s *Server) printPresetAt(ctx context.Context, d *desk, path []string, fall
 		note("%s asks for %s, which %s does not list. The default stays.", name, what, labels[target.Name])
 	}
 	var qo cups.QueueOptions
-	if haveTarget {
-		qo = s.queueOptions(ctx, target.Name)
-	}
 	paper := ""
 	if haveTarget {
+		qo = s.queueOptions(ctx, target.Name)
 		paper = target.MediaDefault
 	}
 	sidesVal := ""

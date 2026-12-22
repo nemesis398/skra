@@ -3,7 +3,6 @@
 package web
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -350,27 +349,8 @@ func (s *Server) storeHeld(w http.ResponseWriter, r *http.Request, part *multipa
 	if name == "" {
 		name = "document"
 	}
-	counted := &capReader{r: part, max: maxUpload}
-	br := bufio.NewReaderSize(counted, sniffLen)
-	head, err := br.Peek(sniffLen)
-	switch {
-	case isTooLarge(err):
-		drain(r)
-		reply(w, http.StatusRequestEntityTooLarge, tooLargeText)
-		return
-	case err != nil && err != io.EOF:
-		drain(r)
-		reply(w, http.StatusBadRequest, "The file could not be read. Try again.")
-		return
-	case len(head) == 0:
-		drain(r)
-		reply(w, http.StatusBadRequest, emptyFileText)
-		return
-	}
-	format := sniffFormat(head)
-	if format == "" {
-		drain(r)
-		reply(w, http.StatusUnsupportedMediaType, badFormatText)
+	counted, br, format, ok := sniffUpload(w, r, part)
+	if !ok {
 		return
 	}
 	dir := s.printsDir()

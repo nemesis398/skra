@@ -1003,15 +1003,16 @@ type unsavedView struct {
 // saved and offers each to continue, which it can because each is then in
 // the event stream's scan fragment.
 func (s *Server) scanPage(d *desk) *scanPageView {
+	upright := s.uprightAvailable()
 	v := &scanPageView{
 		Format:      segFirst("format", slices.Clone(saveFormats), "pdf"),
 		Presets:     d.presets != "",
 		Picker:      len(d.roots) > 0,
-		FindNumbers: s.uprightAvailable(),
-		Searchable:  s.uprightAvailable(),
+		FindNumbers: upright,
+		Searchable:  upright,
 		PDF:         s.pdfAvailable(),
 	}
-	if s.uprightAvailable() {
+	if upright {
 		v.Suggest = "suggest"
 		if host := titleAIHost(s.cfg.TitleAI); host != "" {
 			v.Suggest = "suggest with " + host
@@ -1749,11 +1750,9 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 		if have {
 			p = target
 		} else if fallback != "" {
-			pp, a, ok := s.resolveName(ctx, w, fallback)
-			if !ok {
+			if p, all, ok = s.resolveName(ctx, w, fallback); !ok {
 				return
 			}
-			p, all = pp, a
 		} else {
 			scanReply(w, http.StatusBadRequest, noPrinterText, "bad")
 			return
@@ -1772,11 +1771,9 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 			scanReply(w, http.StatusBadRequest, noPrinterText, "bad")
 			return
 		}
-		pp, a, ok := s.resolveName(ctx, w, name)
-		if !ok {
+		if p, all, ok = s.resolveName(ctx, w, name); !ok {
 			return
 		}
-		p, all = pp, a
 	}
 	qo := s.queueOptions(ctx, p.Name)
 	opts, problem := printJobOptions(form, p, qo)
@@ -1800,18 +1797,16 @@ func (s *Server) printScan(w http.ResponseWriter, r *http.Request) {
 	}
 	s.record(r, "scan.print", p.Name, fmt.Sprintf("scan %s as job %d", sess.ID, id), err)
 	s.hub.Refresh()
+	// The preset's notes follow the answer.
+	tail := ""
+	if len(notes) > 0 {
+		tail = " " + strings.Join(notes, " ")
+	}
 	if err != nil {
-		msg := err.Error()
-		if len(notes) > 0 {
-			msg += " " + strings.Join(notes, " ")
-		}
-		scanReply(w, http.StatusBadGateway, msg, "bad")
+		scanReply(w, http.StatusBadGateway, err.Error()+tail, "bad")
 		return
 	}
-	msg := sentJobText(name, shortOf(all, p.Name), id)
-	if len(notes) > 0 {
-		msg += " " + strings.Join(notes, " ")
-	}
+	msg := sentJobText(name, shortOf(all, p.Name), id) + tail
 	if isCopy && id > 0 {
 		if derr := d.scans.Discard(sess.ID); derr != nil && !errors.Is(derr, os.ErrNotExist) {
 			log.Printf("skra: discarding the printed copy %s: %v", sess.ID, derr)

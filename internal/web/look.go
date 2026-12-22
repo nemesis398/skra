@@ -174,19 +174,7 @@ func lookTurn(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) err
 		if !pageIsA3(p) {
 			return markTurned(sess, p)
 		}
-		deg := a3Turn(p.Turn)
-		return setPageFields(sess, p.File, func(q *scan.Page) {
-			if q.Turn != p.Turn || q.Turned || q.Skip || q.Blank {
-				return
-			}
-			if q.EditKey() != p.EditKey() {
-				return // changed while it was looked at: look again
-			}
-			if q.Rotate == p.Rotate {
-				q.Rotate = deg
-			}
-			q.Turned = true
-		})
+		return turnPage(sess, p, a3Turn(p.Turn))
 	case turnUpright:
 		turn, sure, err := d.uprightTurn(ctx, sess, p)
 		if err != nil {
@@ -202,21 +190,27 @@ func lookTurn(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) err
 		if !sure || !validTurn(turn) {
 			return markTurned(sess, p)
 		}
-		return setPageFields(sess, p.File, func(q *scan.Page) {
-			if q.Turn != turnUpright || q.Turned || q.Skip || q.Blank {
-				return
-			}
-			if q.EditKey() != p.EditKey() {
-				return // changed while it was looked at: look again
-			}
-			if q.Rotate == p.Rotate { // else turned by hand while Tesseract looked
-				q.Rotate = turn
-			}
-			q.Turned = true
-		})
+		return turnPage(sess, p, turn)
 	default:
 		return markTurned(sess, p)
 	}
+}
+
+// turnPage turns the page by deg as its wish asked and marks the wish done. A
+// page that was changed while it was looked at is left for another look.
+func turnPage(sess *scan.Session, p scan.Page, deg int) error {
+	return setPageFields(sess, p.File, func(q *scan.Page) {
+		if q.Turn != p.Turn || q.Turned || q.Skip || q.Blank {
+			return
+		}
+		if q.EditKey() != p.EditKey() {
+			return // changed while it was looked at: look again
+		}
+		if q.Rotate == p.Rotate { // else turned by hand in the meantime
+			q.Rotate = deg
+		}
+		q.Turned = true
+	})
 }
 
 // markTurned records that the page's turn wish was looked at, whether the
@@ -409,13 +403,7 @@ func (d *desk) finishLook(sess *scan.Session, passed map[string]bool) bool {
 			return false
 		}
 	}
-	if j.looking {
-		j.looking = false
-		if j.lookDone != nil {
-			close(j.lookDone)
-			j.lookDone = nil
-		}
-	}
+	j.endLook()
 	return true
 }
 
@@ -424,13 +412,21 @@ func (d *desk) finishLook(sess *scan.Session, passed map[string]bool) bool {
 func (d *desk) stopLook(sess *scan.Session) {
 	d.scanMu.Lock()
 	defer d.scanMu.Unlock()
-	j := d.scanJobs[sess.ID]
-	if j != nil && j.looking {
-		j.looking = false
-		if j.lookDone != nil {
-			close(j.lookDone)
-			j.lookDone = nil
-		}
+	if j := d.scanJobs[sess.ID]; j != nil {
+		j.endLook()
+	}
+}
+
+// endLook marks the reader of j as ended and wakes who waits for it. The
+// caller holds scanMu.
+func (j *scanJob) endLook() {
+	if !j.looking {
+		return
+	}
+	j.looking = false
+	if j.lookDone != nil {
+		close(j.lookDone)
+		j.lookDone = nil
 	}
 }
 
@@ -707,10 +703,10 @@ func setPageFields(sess *scan.Session, file string, set func(*scan.Page)) error 
 			set(p)
 			return nil
 		})
-		if err == nil || errors.Is(err, scan.ErrMoved) {
-			if err == nil {
-				return nil
-			}
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, scan.ErrMoved) {
 			continue
 		}
 		if errors.Is(err, scan.ErrGone) || errors.Is(err, scan.ErrSending) {
