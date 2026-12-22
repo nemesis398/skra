@@ -43,7 +43,7 @@ var ScanFields = []Field{
 	// The bounds are minDPI and maxDPI of internal/web, which refuses a scan
 	// outside them.
 	{Key: "resolution", Kind: Int, Min: 100, Max: 600, Fills: "start"},
-	{Key: "size", Kind: Enum, Allowed: []string{"A4", "Letter", "A3"}, Fills: "start"},
+	{Key: "size", Kind: Enum, Allowed: []string{"Auto", "A4", "Letter", "A3"}, Fills: "start"},
 	{Key: "format", Kind: Enum, Allowed: []string{"pdf", "png", "jpeg"}, Fills: "save"},
 	{Key: "destination", Kind: Enum, Allowed: []string{"folder", "paperless"}, Fills: "save"},
 	{Key: "folder", Kind: Text, Fills: "save"},

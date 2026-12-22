@@ -201,7 +201,7 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .strip .pgbar button { color:var(--o1); padding:2px 8px; }
 .strip .pgbar button:hover { background:var(--s0); color:var(--text); }
 .strip .pgbar button:disabled { color:var(--o0); cursor:default; background:none; }
-.strip .pg .pgasn { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
+.strip .pg .pgasn, .strip .pg .pgsize { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
 .scanmsg a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
 .scanmsg a:hover { text-decoration-color:var(--accent); }
 .strip .more { aspect-ratio:210 / 297; background:var(--s0); color:var(--sub0); }

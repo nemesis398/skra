@@ -71,14 +71,17 @@ const minDPI, maxDPI = 100, 600
 
 // paperSize is a size the form offers, in three-hundredths of an inch rounded
 // down, as eSCL counts. A large size shows only for a scanner that takes it
-// whole; the others are cut to the scanner's largest when it is smaller.
+// whole; the others are cut to the scanner's largest when it is smaller. Auto
+// asks the scanner for the largest area of the chosen source.
 type paperSize struct {
 	Name  string
+	Label string
 	W, H  int
 	Large bool
 }
 
 var scanSizes = []paperSize{
+	{Name: "Auto", Label: "automatic"},
 	{Name: "A4", W: 2480, H: 3507},
 	{Name: "Letter", W: 2550, H: 3300},
 	{Name: "A3", W: 3507, H: 4960, Large: true},
@@ -313,7 +316,11 @@ func formFor(caps escl.Caps) scanFormView {
 	}
 	for _, p := range scanSizes {
 		if p.offered(caps) {
-			sizes = append(sizes, choice{Value: p.Name, Label: p.Name})
+			label := p.Label
+			if label == "" {
+				label = p.Name
+			}
+			sizes = append(sizes, choice{Value: p.Name, Label: label})
 		}
 	}
 	return scanFormView{
@@ -380,6 +387,7 @@ type pageView struct {
 	File      string
 	Key       string
 	ASN       int
+	Sheet     string
 }
 
 // scanViews lists the scans the service knows of this desk, oldest first.
@@ -402,9 +410,9 @@ func (d *desk) scanViews() []scanJobView {
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), ASN: p.ASN})
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), ASN: p.ASN, Sheet: p.Sheet})
 		}
-		r.v.Needs = d.codeNeeds(r.sess)
+		r.v.Needs = d.scanNeeds(r.sess)
 		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {
 			r.v.Kept = &keptView{ID: r.v.ID, Title: send.Title, Text: unfiledText(send, r.lead), Pages: plural(len(r.v.Pages), "page", "pages")}
 		}
@@ -488,7 +496,7 @@ func parseScanForm(f url.Values) (scanRequest, string) {
 	req.resolution = dpi
 	i := slices.IndexFunc(scanSizes, func(p paperSize) bool { return p.Name == f.Get("size") })
 	if i < 0 {
-		return req, "Pick A4, Letter or A3."
+		return req, "Pick automatic, A4, Letter or A3."
 	}
 	req.size = scanSizes[i]
 	return req, ""
@@ -512,8 +520,18 @@ func scanSettingsFor(req scanRequest, caps escl.Caps) (escl.Settings, string) {
 	case !req.size.offered(caps):
 		return escl.Settings{}, req.size.Name + " is larger than this scanner takes."
 	}
-	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution,
-		Width: req.size.W, Height: req.size.H}
+	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution}
+	if req.size.Name == "Auto" {
+		set.Width, set.Height = caps.MaxArea(req.source)
+		if set.Width <= 0 {
+			set.Width = 2480
+		}
+		if set.Height <= 0 {
+			set.Height = 3507
+		}
+		return set, ""
+	}
+	set.Width, set.Height = req.size.W, req.size.H
 	if caps.MaxWidth > 0 {
 		set.Width = min(set.Width, caps.MaxWidth)
 	}
@@ -658,7 +676,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
-	go s.runScan(jctx, d, j, c, set, s.holdIdle())
+	go s.runScan(jctx, d, j, c, set, req.size.Name == "Auto", s.holdIdle())
 	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
@@ -683,7 +701,7 @@ func (s *Server) setScan(d *desk, j *scanJob, msg, class string, running bool) {
 // the session one by one, until the scanner has no more, something goes
 // wrong, or ctx ends. The pages that came stay in the session whatever ends
 // it. release lets go of the idle clock once the job has ended.
-func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClient, set escl.Settings, release func()) {
+func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClient, set escl.Settings, auto bool, release func()) {
 	defer release()
 	defer j.cancel()
 	n := 0
@@ -700,7 +718,11 @@ func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClie
 		} else if err != nil {
 			break
 		}
-		_, err = j.session.AddPage(page)
+		if auto {
+			_, err = j.session.AddAutoPage(page)
+		} else {
+			_, err = j.session.AddPage(page)
+		}
 		page.Close()
 		if err == nil {
 			n++

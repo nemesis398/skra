@@ -49,7 +49,14 @@ type scanRig struct {
 
 func newScanRig(t *testing.T, pages int, wrap func(next http.Handler) http.Handler) *scanRig {
 	t.Helper()
-	rig := &scanRig{fake: fakescanner.New(fakescanner.Options{AdfPages: pages})}
+	return newScanRigWith(t, fakescanner.Options{AdfPages: pages}, wrap)
+}
+
+// newScanRigWith is newScanRig with the fake scanner's own options, such as
+// the drawn sheet.
+func newScanRigWith(t *testing.T, opts fakescanner.Options, wrap func(next http.Handler) http.Handler) *scanRig {
+	t.Helper()
+	rig := &scanRig{fake: fakescanner.New(opts)}
 	var inner http.Handler = rig.fake
 	if wrap != nil {
 		inner = wrap(rig.fake)

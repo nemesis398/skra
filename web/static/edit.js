@@ -71,6 +71,9 @@ function showToolButtons() {
     b.setAttribute("aria-pressed", String(on));
     b.disabled = scanRunning || scanHeld;
   }
+  for (const b of tools.querySelectorAll('[data-edit="edge"]')) {
+    b.disabled = scanRunning || scanHeld || active;
+  }
   const cropOpen = viewerTool === "crop";
   for (const b of tools.querySelectorAll('[data-edit="apply"], [data-edit="cancel"], [data-edit="whole"]')) {
     b.hidden = !cropOpen;
@@ -520,6 +523,33 @@ async function applyCrop(whole = false) {
   drawViewer();
 }
 
+// findEdge asks the server to find the edge of the sheet on the shown page
+// and refreshes the page's edits when it answers.
+async function findEdge() {
+  const page = editPageNow();
+  if (!page) return;
+  if (viewerTool) endEditTool();
+  const fields = new URLSearchParams({ file: page.file });
+  try {
+    const res = await post(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/edge`, fields);
+    const text = (await res.text()).trim();
+    const cls = res.headers.get("X-Skra-Class") ?? (res.ok ? "" : "bad");
+    if (!res.ok) {
+      showEditNote(text || `skrá answered ${res.status}.`, cls);
+      return;
+    }
+    if (cls) showEditNote(text, cls);
+    else {
+      showEditNote("");
+      if (text) say(text, false);
+    }
+    await refreshEdits(true);
+    drawViewer();
+  } catch (err) {
+    showEditNote("Could not reach skrá. Is it still running?", "bad");
+  }
+}
+
 async function addBlackBox(r) {
   const page = editPageNow();
   if (!page) return;
@@ -620,7 +650,8 @@ if ($("viewer-tools")) {
         endEditTool();
         drawViewer();
       } else startBlack();
-    } else if (act === "apply") applyCrop();
+    } else if (act === "edge") findEdge();
+    else if (act === "apply") applyCrop();
     else if (act === "whole") applyCrop(true);
     else if (act === "cancel") {
       endEditTool();

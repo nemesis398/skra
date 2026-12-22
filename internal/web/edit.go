@@ -169,6 +169,7 @@ func (s *Server) editRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/crop", s.cropPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/straighten", s.straightenPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/black", s.blackPage)
+	mux.HandleFunc("POST /scan/{id}/page/{n}/edge", s.edgePage)
 }
 
 // pageUpdate applies fn to page n through Session.Update, with the file the
@@ -242,6 +243,49 @@ func (s *Server) pageEdits(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// edgePage finds the edge of the sheet on a page of any scan and stores the
+// crop and angle, or leaves the page whole when it is not sure.
+func (s *Server) edgePage(w http.ResponseWriter, r *http.Request) {
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	defer release()
+	n, ok := pageNumber(w, r, sess)
+	if !ok {
+		return
+	}
+	what := fmt.Sprintf("page %d", n)
+	detail := fmt.Sprintf("page %d · scan %s", n, sess.ID)
+	file := r.PostFormValue("file")
+	p := sess.PageList()[n-1]
+	img, err := rawPageImage(sess, p)
+	if err == nil {
+		var straighten float64
+		var crop scan.Rect
+		var sure bool
+		straighten, crop, sure = scan.FindSheet(img)
+		err = sess.Update(n, file, func(q *scan.Page) error {
+			applyEdge(q, straighten, crop, sure)
+			return nil
+		})
+		if err == nil {
+			s.record(r, "scan.edge", sess.Scanner.Name, detail, nil)
+			d.lookAt(sess)
+			d.refresh()
+			if sure {
+				scanReply(w, http.StatusOK, fmt.Sprintf("Cropped page %d to its edge.", n), "")
+			} else {
+				scanReply(w, http.StatusOK, edgeUnsureText(n), "need")
+			}
+			return
+		}
+	}
+	s.record(r, "scan.edge", sess.Scanner.Name, detail, err)
+	s.editFailed(w, d, sess, what, err, "Could not find the edge of the page. Try again.")
+}
+
 // cropPage crops a page to a rectangle drawn on the straightened, uncropped
 // page as shown, or brings the whole page back with whole=true.
 func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
@@ -253,7 +297,7 @@ func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
 	if whole == "true" {
 		s.pageUpdate(w, r, "scan.crop", "Removed the crop and straightening from page %d.", "Could not crop the page. Try again.",
 			func(p *scan.Page) error {
-				p.Crop, p.Straighten = nil, 0
+				p.Crop, p.Straighten, p.Sheet = nil, 0, ""
 				return nil
 			})
 		return
@@ -273,7 +317,7 @@ func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
 			if c.W < 0.01 || c.H < 0.01 || c.X < 0 || c.Y < 0 || c.X+c.W > 1+rectEps || c.Y+c.H > 1+rectEps {
 				return editRefusal("The crop must lie inside the page and keep at least one percent in each direction.")
 			}
-			p.Crop = &c
+			p.Crop, p.Sheet = &c, "" // a person decided, so no word about the edge
 			return nil
 		})
 }

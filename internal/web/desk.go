@@ -53,6 +53,10 @@ type desk struct {
 	scanMu   sync.Mutex
 	scanJobs map[string]*scanJob
 
+	// codesOff is set once a helper program is missing, so code work does
+	// not hold up the finding of the edges of later pages.
+	codesOff atomic.Bool
+
 	// plMu guards what the server keeps of Paperless: the lists for the
 	// save row, the scans a wait runs for, the last sends it filed and the
 	// archive serial numbers looked up once per scan.
