@@ -6,6 +6,7 @@ package ipp
 const (
 	OpPrintJob             = 0x0002
 	OpCancelJob            = 0x0008
+	OpGetJobAttributes     = 0x0009
 	OpGetJobs              = 0x000A
 	OpGetPrinterAttributes = 0x000B
 	OpHoldJob              = 0x000C

@@ -691,6 +691,15 @@ func pixels(wPt, hPt float64, dpi int) float64 {
 // returned reader. A page whose picture would pass MaxPixels is not drawn and
 // is a *PageTooLarge.
 func (s Set) DrawPDF(ctx context.Context, pdf string, page, dpi int) (io.ReadCloser, error) {
+	return s.draw(ctx, pdf, page, dpi, "-jpeg", ".jpg")
+}
+
+// DrawPDFExact draws one page as DrawPDF does, but as PNG, which loses nothing.
+func (s Set) DrawPDFExact(ctx context.Context, pdf string, page, dpi int) (io.ReadCloser, error) {
+	return s.draw(ctx, pdf, page, dpi, "-png", ".png")
+}
+
+func (s Set) draw(ctx context.Context, pdf string, page, dpi int, format, ext string) (io.ReadCloser, error) {
 	if s.Draw == "" {
 		return nil, &Missing{Program: "pdftoppm"}
 	}
@@ -722,13 +731,13 @@ func (s Set) DrawPDF(ctx context.Context, pdf string, page, dpi int) (io.ReadClo
 		"-r", strconv.Itoa(dpi),
 		// The crop box is the page as a viewer shows it, and the size that
 		// pdfinfo gives. The media box around it can be far larger.
-		"-cropbox", "-jpeg", "-singlefile",
+		"-cropbox", format, "-singlefile",
 		pdf, out,
 	}
 	if _, _, err := run(ctx, "pdftoppm", s.Draw, nil, args...); err != nil {
 		return nil, err
 	}
-	path := out + ".jpg"
+	path := out + ext
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("pdftoppm: %w", err)

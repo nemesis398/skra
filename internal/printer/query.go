@@ -101,8 +101,8 @@ type Resolver interface {
 // Each client has its own transport: no proxy from the environment, and no
 // kept-alive connections, because a laptop that changes network would
 // otherwise hold dead ones. Printers carry self-signed certificates, so ipps
-// skips verification. That is acceptable only because this client reads
-// status and sends no document and no credentials.
+// skips verification, as CUPS does by default. No credentials are ever sent,
+// and a document only by Direct, on the word of the person who prints it.
 //
 // Neither follows a redirect: a printer on the LAN could otherwise bounce the
 // POST to any host, 127.0.0.1:631 included. A redirect is an answer that is
@@ -112,7 +112,7 @@ var (
 	tlsClient   = &http.Client{CheckRedirect: noRedirect, Transport: newTransport(refuseOwnCUPS, true)}
 )
 
-// newTransport builds the transport of a status client. control runs for every
+// newTransport builds the transport of a client. control runs for every
 // connection, after the name is resolved and before connect(); production
 // passes refuseOwnCUPS, a test passes a wrapper that never lets a connect
 // through.
@@ -249,37 +249,19 @@ func Query(ctx context.Context, deviceURI string, r Resolver) Live {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	target := deviceURI
-	isDNSSD := strings.HasPrefix(deviceURI, "dnssd:")
-	if isDNSSD {
-		if v, ok := resolved.Load(deviceURI); ok {
-			target = v.(string)
-		} else {
-			if r == nil {
-				return live
-			}
-			uri, err := r.Resolve(ctx, deviceURI)
-			if err != nil {
-				live.Own = errors.Is(err, ErrOwnHost)
-				return live
-			}
-			target = uri
-		}
-	}
-	if IsLocalCUPS(target) { // never cached, never asked
-		live.Own = true
+	target, err := address(ctx, deviceURI, r)
+	if err != nil {
+		live.Own = errors.Is(err, ErrOwnQueue)
 		return live
 	}
-	if isDNSSD {
-		resolved.Store(deviceURI, target)
-	}
-	res, err := fetch(ctx, target)
+	res, err := post(ctx, target, func(printerURI string) *ipp.Request {
+		return ipp.NewRequest(ipp.OpGetPrinterAttributes).
+			Op(ipp.URI("printer-uri", printerURI), ipp.Keyword("requested-attributes", statusAttrs...))
+	}, nil)
 	if err != nil {
-		if isDNSSD {
-			resolved.Delete(deviceURI)
-		}
+		resolved.Delete(deviceURI) // a dnssd name may have moved
 		// The name led to this machine's CUPS and the dialer did not connect.
-		live.Own = errors.Is(err, errOwnCUPS)
+		live.Own = errors.Is(err, ErrOwnQueue)
 		return live
 	}
 	live.Reachable = true
@@ -394,26 +376,61 @@ func unescapeTray(s string) string {
 	return b.String()
 }
 
-// fetch sends Get-Printer-Attributes to an ipp:// or ipps:// URI and returns
-// the decoded answer when its IPP status is a success.
-func fetch(ctx context.Context, uri string) (*ipp.Response, error) {
+// ErrOwnQueue is returned for an address that leads to this machine's own CUPS:
+// there is no printer behind it to ask or to send anything to.
+var ErrOwnQueue = errors.New("the address is this machine's own CUPS")
+
+// address returns the ipp or ipps address behind a device URI. What r found for a
+// dnssd name is kept until a request to it fails.
+func address(ctx context.Context, deviceURI string, r Resolver) (string, error) {
+	uri := deviceURI
+	isDNSSD := strings.HasPrefix(deviceURI, "dnssd:")
+	if isDNSSD {
+		if v, ok := resolved.Load(deviceURI); ok {
+			return v.(string), nil
+		}
+		if r == nil {
+			return "", errors.New("nothing resolves " + deviceURI)
+		}
+		var err error
+		if uri, err = r.Resolve(ctx, deviceURI); errors.Is(err, ErrOwnHost) {
+			return "", ErrOwnQueue
+		} else if err != nil {
+			return "", err
+		}
+	}
+	if IsLocalCUPS(uri) { // never cached, never asked
+		return "", ErrOwnQueue
+	}
+	if isDNSSD {
+		resolved.Store(deviceURI, uri)
+	}
+	return uri, nil
+}
+
+// post sends a request, and doc behind it, to an ipp:// or ipps:// URI and returns
+// the decoded answer when its IPP status is a success. build gets the printer-uri
+// to put into the request.
+func post(ctx context.Context, uri string, build func(printerURI string) *ipp.Request, doc []byte) (*ipp.Response, error) {
 	target, printerURI, err := httpURL(uri)
 	if err != nil {
 		return nil, err
 	}
-	body := ipp.NewRequest(ipp.OpGetPrinterAttributes).
-		Op(ipp.URI("printer-uri", printerURI), ipp.Keyword("requested-attributes", statusAttrs...)).Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	head := build(printerURI).Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, io.MultiReader(bytes.NewReader(head), bytes.NewReader(doc)))
 	if err != nil {
 		return nil, err
 	}
+	req.ContentLength = int64(len(head) + len(doc))
 	req.Header.Set("Content-Type", "application/ipp")
 	c := plainClient
 	if strings.HasPrefix(target, "https:") {
 		c = tlsClient
 	}
 	resp, err := c.Do(req)
-	if err != nil {
+	if errors.Is(err, errOwnCUPS) {
+		return nil, ErrOwnQueue
+	} else if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()

@@ -495,6 +495,15 @@ func TestDrawPDF(t *testing.T) {
 	if bytes.Equal(shown[0], shown[1]) {
 		t.Errorf("page 1 and page 2 draw the same way")
 	}
+
+	rc, err := set.DrawPDFExact(context.Background(), pdf, 2, 100)
+	if err != nil {
+		t.Fatalf("DrawPDFExact: %v", err)
+	}
+	defer rc.Close()
+	if _, format, err := image.Decode(rc); err != nil || format != "png" {
+		t.Errorf("DrawPDFExact gives %q, %v, want png", format, err)
+	}
 }
 
 func TestMissingProgramSaysSo(t *testing.T) {

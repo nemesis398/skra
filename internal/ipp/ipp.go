@@ -36,6 +36,7 @@ const (
 const (
 	tagBegCollection Tag = 0x34
 	tagEndCollection Tag = 0x37
+	tagMemberName    Tag = 0x4a
 )
 
 // Group is a delimiter tag that opens an attribute group.
@@ -103,6 +104,12 @@ func RangeOfInteger(name string, v ...Range) Attr {
 
 func Bool(name string, v bool) Attr {
 	return Attr{Tag: TagBoolean, Name: name, Values: []any{v}}
+}
+
+// Collection is an attribute whose value is made of others, such as media-col.
+// It can be sent; an answer's collections are skipped.
+func Collection(name string, members ...Attr) Attr {
+	return Attr{Tag: tagBegCollection, Name: name, Values: []any{members}}
 }
 
 // AttrGroup is the attributes under one group delimiter.
@@ -262,18 +269,34 @@ func (r *Request) Encode() []byte {
 		}
 		b = append(b, byte(g.tag))
 		for _, a := range g.attrs {
-			for i, v := range a.Values {
-				name := a.Name
-				if i > 0 {
-					name = "" // an additional value carries no name
-				}
-				b = append(b, byte(a.Tag))
-				b = appendField(b, []byte(name))
-				b = appendField(b, valueBytes(v))
-			}
+			b = appendAttr(b, a, a.Name)
 		}
 	}
 	return append(b, byte(GroupEnd))
+}
+
+// appendAttr writes an attribute under name. A member of a collection has its name
+// in a field of its own before it, and none here.
+func appendAttr(b []byte, a Attr, name string) []byte {
+	for _, v := range a.Values {
+		b = append(b, byte(a.Tag))
+		b = appendField(b, []byte(name))
+		name = "" // an additional value carries no name
+		members, ok := v.([]Attr)
+		if !ok {
+			b = appendField(b, valueBytes(v))
+			continue
+		}
+		b = appendField(b, nil)
+		for _, m := range members {
+			b = append(b, byte(tagMemberName))
+			b = appendField(b, nil)
+			b = appendField(b, []byte(m.Name))
+			b = appendAttr(b, m, "")
+		}
+		b = append(b, byte(tagEndCollection), 0, 0, 0, 0)
+	}
+	return b
 }
 
 func appendField(b, f []byte) []byte {
