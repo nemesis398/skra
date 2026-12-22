@@ -86,8 +86,9 @@
 </div>{{end}}
 {{- if and .Pages (not .Running)}}<button type="button" class="more" data-scan="more">scan more</button>{{end -}}
 </div>
-</div>{{end}}{{range .Filed}}<div class="filed">In Paperless: {{.Title}} · <a href="{{.URL}}">open</a></div>
-{{end}}{{range .Jobs}}{{with .Kept}}<div class="unsaved kept" data-kept="{{.ID}}"><span>{{.Title}}: {{.Text}}</span>{{template "keptbtns" .}}</div>
+</div>{{end}}{{range .Filed}}{{if eq (len .Docs) 1}}{{$d := index .Docs 0}}<div class="filed">In Paperless: {{.Title}} · {{$d.ASNText}}{{if $d.Pages}} · {{$d.PagesText}}{{end}} · <a href="{{$d.URL}}">open</a>{{range .Missing}}<div class="need">{{.}}</div>{{end}}</div>
+{{else}}<details class="filed"><summary>In Paperless: {{.Title}}</summary>{{range .Docs}}<div class="fdoc"><a href="{{.URL}}">{{.Title}}</a> · {{.ASNText}}{{if .Pages}} · {{.PagesText}}{{end}}</div>{{end}}</details>{{range .Missing}}<div class="filed need">{{.}}</div>{{end}}
+{{end}}{{end}}{{range .Jobs}}{{with .Kept}}<div class="unsaved kept" data-kept="{{.ID}}"><span>{{.Title}}: {{.Text}}</span>{{template "keptbtns" .}}</div>
 {{end}}{{end}}</div>{{end}}
 
 {{/* The preset select of the Scan tab or the print row (.Kind), or why there

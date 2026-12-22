@@ -235,6 +235,14 @@ func TestFindByFileName(t *testing.T) {
 	if docs := find("skra-abc-1.pdf"); len(docs) != 1 || docs[0].ID != f.Documents()[0].ID || docs[0].Title != "T" || docs[0].Pages != 0 {
 		t.Fatalf("after filing: %+v", docs)
 	}
+	// The archive serial number comes along, 0 when the document has none.
+	if docs := find("skra-abc-1.pdf"); docs[0].ASN != 0 {
+		t.Fatalf("a document without a number: %+v", docs)
+	}
+	f.SetDocumentASN(f.Documents()[0].ID, 123)
+	if docs := find("skra-abc-1.pdf"); len(docs) != 1 || docs[0].ASN != 123 {
+		t.Fatalf("after setting an ASN: %+v", docs)
+	}
 	if docs := find("skra-abc-2.pdf"); len(docs) != 0 {
 		t.Fatalf("found another name: %+v", docs)
 	}
@@ -743,7 +751,7 @@ func TestByASN(t *testing.T) {
 	f.AddDocument("Andere", 456)
 	c := newClient(t, f)
 	doc, ok, err := c.ByASN(t.Context(), 123)
-	if err != nil || !ok || doc.ID != id || doc.Title != "Beitrag" || doc.Pages != 1 {
+	if err != nil || !ok || doc.ID != id || doc.Title != "Beitrag" || doc.Pages != 1 || doc.ASN != 123 {
 		t.Fatalf("ByASN(123) = %+v, %v, %v; want id %d", doc, ok, err, id)
 	}
 	if doc, ok, err := c.ByASN(t.Context(), 999); err != nil || ok || doc != (Document{}) {

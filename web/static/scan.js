@@ -29,6 +29,7 @@ let scanPathAsked = 0;
 let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
 let scanFresh = false; // the stream connected and has sent no scan fragment yet
+let scanWaiting = null; // the scan whose send this tab last said was waiting for Paperless
 const scanEmpty = $("scan-job")?.innerHTML ?? "";
 
 const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
@@ -202,6 +203,12 @@ function scanEvent(html) {
 function showScans(fresh = false) {
   const t = document.createElement("template");
   t.innerHTML = lastScans;
+  // A send that ended partly no longer waits: its waiting line goes.
+  if (scanWaiting && (t.content.querySelector(`.kept[data-kept="${scanWaiting.id}"]`) ||
+      !t.content.querySelector(`.scanjob[data-session="${scanWaiting.id}"]`))) {
+    if ($("scan-note")?.textContent === scanWaiting.text) scanNote("");
+    scanWaiting = null;
+  }
   showFiled(t.content);
   const jobs = [...t.content.querySelectorAll(".scanjob")];
   if (!scanSession) scanSession = jobs.findLast((j) => j.dataset.running === "true")?.dataset.session ?? "";
@@ -225,14 +232,20 @@ function showScans(fresh = false) {
 // the Scan tab has only with Paperless. A filed scan is gone from the
 // fragment, so its line must not wait for the shown scan. The fragment is the
 // same for every tab, so a line of a kept scan is left out here when this tab
-// shows the scan or has its unsaved row above the form.
+// shows the scan or has its unsaved row above the form. A list of documents
+// that was open stays open over the redraw.
 function showFiled(frag) {
   const slot = $("scan-filed");
   if (!slot) return;
+  const open = new Set([...slot.querySelectorAll("details[open] > summary")].map((s) => s.textContent));
   const lines = [...frag.querySelectorAll(".filed, .kept")].filter((l) => {
     const id = l.dataset.kept;
     return !id || (id !== scanSession && !document.querySelector(`[data-unsaved="${id}"]`));
   });
+  for (const l of lines) {
+    const summary = l.matches("details.filed") ? l.querySelector("summary") : null;
+    if (summary && open.has(summary.textContent)) l.open = true;
+  }
   slot.replaceChildren(...lines);
   slot.hidden = !lines.length;
 }
@@ -442,6 +455,7 @@ async function saveScan(b) {
     }
     refillPreset();
     if (scanSession === id) forgetScan();
+    if (paperless) scanWaiting = { id, text };
     scanNote(text, paperless ? res.headers.get("X-Skra-Class") ?? "" : ""); // the save row went with the scan
   } catch (err) {
     say("Could not reach skrá. Is it still running?", true);

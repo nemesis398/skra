@@ -229,6 +229,9 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .unsaved { display:flex; justify-content:space-between; align-items:center; gap:14px; }
 .filed a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
 .filed a:hover { text-decoration-color:var(--accent); }
+details.filed summary { cursor:pointer; }
+.filed .fdoc { margin-top:4px; }
+.filed .need { color:var(--peach); }
 
 /* the settings tab: the presets, their rows and the panels under them */
 .phead .btns { align-self:center; }
