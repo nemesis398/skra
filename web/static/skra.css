@@ -102,8 +102,7 @@ main { flex:1; }
 .opts { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
 .opts details { flex-basis:100%; }
 .opts details summary { cursor:pointer; color:var(--sub0); }
-.opts details[open] { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
-.opts details[open] summary { flex-basis:100%; }
+.opts details .row { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; justify-content:flex-start; margin-top:8px; }
 .opts .chk { color:var(--sub0); }
 #drop .opts { padding:2px 14px 14px; }
 #drop .presetrow { padding-bottom:8px; }

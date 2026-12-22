@@ -1288,11 +1288,12 @@ func TestOptsCarryQualityAndMedia(t *testing.T) {
 	if !slices.Equal(rich.Quality, []int{3, 4, 5}) || rich.QualityDefault != 4 {
 		t.Errorf("quality = %v, default %d", rich.Quality, rich.QualityDefault)
 	}
-	// The printer's default is first, the rest keep the order the printer sent.
-	if want := []string{"iso_a4_210x297mm", "na_letter_8.5x11in", "iso_a5_148x210mm", "custom_min_75x127mm"}; !slices.Equal(rich.Media, want) || rich.MediaDefault != "iso_a4_210x297mm" {
+	// The printer's default is first, the rest keep the order the printer sent,
+	// and the smallest size of a printer that takes any is no paper.
+	if want := []string{"iso_a4_210x297mm", "na_letter_8.5x11in", "iso_a5_148x210mm"}; !slices.Equal(rich.Media, want) || rich.MediaDefault != "iso_a4_210x297mm" {
 		t.Errorf("media = %v, default %q", rich.Media, rich.MediaDefault)
 	}
-	for k, want := range map[string]string{"3": "draft", "4": "normal", "5": "high", "iso_a4_210x297mm": "A4", "na_letter_8.5x11in": "Letter", "custom_min_75x127mm": "custom_min_75x127mm"} {
+	for k, want := range map[string]string{"3": "draft", "4": "normal", "5": "high", "iso_a4_210x297mm": "A4", "na_letter_8.5x11in": "Letter"} {
 		if rich.Words[k] != want {
 			t.Errorf("words[%q] = %q, want %q", k, rich.Words[k], want)
 		}

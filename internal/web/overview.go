@@ -283,7 +283,7 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	if o.Words == nil {
 		o.Words = make(map[string]string)
 	}
-	o.Media = slices.Clone(p.MediaSupported)
+	o.Media = slices.DeleteFunc(slices.Clone(p.MediaSupported), sizeLimit)
 	for _, m := range o.Media {
 		o.Words[m] = words("paper", m)
 	}
@@ -294,6 +294,13 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	}
 	o.Media = slices.Insert(o.Media, 0, "")
 	o.Words[""] = "printer's default"
+}
+
+// sizeLimit says that a paper of media-supported is no paper: a queue that
+// takes any size lists its smallest and its largest as custom_min_ and
+// custom_max_.
+func sizeLimit(media string) bool {
+	return strings.HasPrefix(media, "custom_min_") || strings.HasPrefix(media, "custom_max_")
 }
 
 // printQueueOptions fills the PPD choices of an optPrinter.

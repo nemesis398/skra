@@ -149,9 +149,14 @@ function moreOptions(trays, types) {
   const summary = document.createElement("summary");
   summary.textContent = moreText(trays, types);
   d.append(summary);
-  if (offer.tray) d.append(choiceSelect("tray", "Tray", trays));
-  if (offer.type) d.append(choiceSelect("type", "Paper type", types));
-  d.append(pagesField(), perSheetSelect(), seg("scaling", [["fit", "fit to page"], ["actual", "actual size"]]));
+  // A row of its own: a browser that keeps the content of details in a box of
+  // its own does not lay it out by the style of details.
+  const row = document.createElement("div");
+  row.className = "row";
+  if (offer.tray) row.append(choiceSelect("tray", "Tray", trays));
+  if (offer.type) row.append(choiceSelect("type", "Paper type", types));
+  row.append(pagesField(), perSheetSelect(), seg("scaling", [["fit", "fit to page"], ["actual", "actual size"]]));
+  d.append(row);
   return d;
 }
 
