@@ -168,13 +168,12 @@ func split(p *pic) (left, right *pic) {
 		parallel(p.h, func(y int) {
 			for x := range p.w {
 				i := y*p.w + x
-				if x < end {
-					put(left, i, p.pix[3*i:3*i+3])
-				}
-				switch {
-				case x >= end:
+				if x >= end {
 					put(right, i, p.pix[3*i:3*i+3])
-				case x >= under:
+					continue
+				}
+				put(left, i, p.pix[3*i:3*i+3])
+				if x >= under {
 					put(right, i, c[:])
 				}
 			}
@@ -243,19 +242,16 @@ func owners(off []float32, w, h int) []own {
 	}
 	of := make([]own, cw*ch)
 	seen := make([]bool, cw*ch)
-	var stack []int
+	var part []int // the cells of one connected piece of print
 	for start := range wide {
 		if !wide[start] || seen[start] {
 			continue
 		}
 		from, to := cw, 0
-		stack = append(stack[:0], start)
-		part := []int{}
+		part = append(part[:0], start)
 		seen[start] = true
-		for len(stack) > 0 {
-			i := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			part = append(part, i)
+		for next := 0; next < len(part); next++ {
+			i := part[next]
 			x, y := i%cw, i/cw
 			from, to = min(from, x), max(to, x)
 			for _, n := range [4]struct{ x, y int }{{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}} {
@@ -264,7 +260,7 @@ func owners(off []float32, w, h int) []own {
 				}
 				if j := n.y*cw + n.x; wide[j] && !seen[j] {
 					seen[j] = true
-					stack = append(stack, j)
+					part = append(part, j)
 				}
 			}
 		}
@@ -329,12 +325,13 @@ func shares(w, h int) []bool {
 // blur is a Gaussian blur of a picture of one channel.
 func blur(in []float32, w, h int, sigma float64) []float32 {
 	r := max(1, int(math.Ceil(3*sigma)))
+	gauss := func(i int) float64 { return math.Exp(-float64((i-r)*(i-r)) / (2 * sigma * sigma)) }
 	k, sum := make([]float32, 2*r+1), 0.0
 	for i := range k {
-		sum += math.Exp(-float64((i-r)*(i-r)) / (2 * sigma * sigma))
+		sum += gauss(i)
 	}
 	for i := range k {
-		k[i] = float32(math.Exp(-float64((i-r)*(i-r))/(2*sigma*sigma)) / sum)
+		k[i] = float32(gauss(i) / sum)
 	}
 	mid, out := make([]float32, len(in)), make([]float32, len(in))
 	parallel(h, func(y int) {

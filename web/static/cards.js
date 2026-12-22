@@ -165,10 +165,11 @@ function renderCardStep(e) {
   const step = steps[cardAt];
   const before = steps[cardAt - 1];
   const lever = "push it all the way in with the lever";
+  const turned = before && before.back !== step.back;
   e.pics.replaceChildren();
   if (!before) {
     e.todo.textContent = `Put a fresh card into the bypass tray and ${lever}.`;
-  } else if (before.back === step.back) {
+  } else if (!turned) {
     e.todo.textContent = `Put the card back in with the same side up, but turned around, the printed end towards you, and ${lever}.`;
   } else {
     // Turned like a page, the ends stay where they are and left and right change
@@ -181,7 +182,6 @@ function renderCardStep(e) {
     turn.textContent = "turn it over →";
     e.pics.append(turn);
   }
-  const turned = before && before.back !== step.back;
   e.pics.append(cardPicture(step.page, step.right, cardParts(cardAt), `${turned ? "2. " : ""}↑ into the printer`, "towards you"));
 }
 
