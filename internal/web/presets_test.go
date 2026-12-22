@@ -58,14 +58,15 @@ func presetRig(t *testing.T, tree string) (rig *scanRig, path string) {
 			t.Fatal(err)
 		}
 	}
-	rig.s.deps.Presets = path
+	own(rig.s).presets = path
 	rig.s.cfg.ScanFolders = []config.Folder{{Name: "Scans", Path: t.TempDir()}, {Name: "Haushalt", Path: t.TempDir()}}
+	own(rig.s).folders = configFolders(rig.s.cfg)
 	return rig, path
 }
 
 // withPaperless gives the rig a Paperless that no test calls: the presets
 // routes only ask whether there is one.
-func withPaperless(rig *scanRig) { rig.s.deps.Paperless = struct{ Paperless }{} }
+func withPaperless(rig *scanRig) { own(rig.s).paperless = struct{ Paperless }{} }
 
 func fileStamp(t *testing.T, path string) string {
 	t.Helper()
@@ -553,6 +554,7 @@ func TestSaveAsPresetFromTheSaveRow(t *testing.T) {
 	t.Run("one folder and no folder posted", func(t *testing.T) {
 		rig, path := presetRig(t, presetTree)
 		rig.s.cfg.ScanFolders = rig.s.cfg.ScanFolders[:1]
+		own(rig.s).folders = configFolders(rig.s.cfg)
 		form := saveRow(rig, path, url.Values{"stamp": {fileStamp(t, path)}, "destination": {"folder"}})
 		form.Del("folder")
 		if rec := postTo(rig.s, rig.h, "/presets/scan/save", form); rec.Code != 200 {
@@ -806,7 +808,7 @@ func printRig(t *testing.T, tree string) (s *Server, h http.Handler, path string
 			t.Fatal(err)
 		}
 	}
-	s.deps.Presets = path
+	own(s).presets = path
 	return s, h, path
 }
 
@@ -851,7 +853,7 @@ func TestPrintPresetRow(t *testing.T) {
 	}
 
 	// Without presets there is no row, and the route is off.
-	s.deps.Presets = ""
+	own(s).presets = ""
 	if page := get(h, "/").Body.String(); strings.Contains(page, `id="print-presets"`) || strings.Contains(page, `id="preset-panel"`) {
 		t.Error("the overview has a preset row without presets")
 	}

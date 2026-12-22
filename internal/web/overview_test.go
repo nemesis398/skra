@@ -702,7 +702,7 @@ func TestFragmentThatFailsIsLogged(t *testing.T) {
 	s.tpl = tpl
 
 	var names []string
-	for _, f := range s.fragmentsFor("", s.poll(t.Context(), true)) {
+	for _, f := range s.fragmentsFor(own(s), "", s.poll(t.Context(), true)) {
 		names = append(names, f.event)
 	}
 	if got := strings.Join(names, ","); got != "printers,opts,queue,queues,recent,need" {

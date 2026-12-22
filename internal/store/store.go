@@ -3,7 +3,7 @@
 // Package store keeps skra's local event store: every action the service
 // takes is one row in a SQLite file, with the user who did it. The file lives
 // in the state directory, so a later household server can read the same
-// history without a rewrite.
+// history without a rewrite. It also keeps which person sent which print job.
 //
 // Action names are dotted: job.cancel, job.hold, job.release, job.restart,
 // job.move, print.file, print.testpage, printer.add, printer.modify,
@@ -15,6 +15,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ import (
 // Event is one recorded action.
 type Event struct {
 	At     time.Time
-	Actor  string // the configured user who did it
+	Actor  string // the name of the person who did it
 	Action string // dotted name, for example job.cancel
 	Target string // queue or job the action touched
 	Detail string
@@ -49,6 +50,11 @@ var migrations = []string{
 		target TEXT    NOT NULL,
 		detail TEXT    NOT NULL,
 		ok     INTEGER NOT NULL
+	)`,
+	// The person who sent each print job, by the number CUPS gave it.
+	`CREATE TABLE jobs (
+		id     INTEGER PRIMARY KEY,
+		person TEXT    NOT NULL
 	)`,
 }
 
@@ -178,6 +184,29 @@ func (s *Store) Recent(ctx context.Context, n int) ([]Event, error) {
 		return nil, fmt.Errorf("store: recent: %w", err)
 	}
 	return out, nil
+}
+
+// OwnJob notes that person sent the print job id. A number that is noted
+// already goes to the new person: CUPS counts from 1 again when its spool was
+// emptied.
+func (s *Store) OwnJob(ctx context.Context, id int, person string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO jobs (id, person) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET person = excluded.person`, id, person)
+	if err != nil {
+		return fmt.Errorf("store: own job %d: %w", id, err)
+	}
+	return nil
+}
+
+// JobOwner is the name of the person who sent the print job id. A job that
+// skrá did not send belongs to nobody: its owner is empty, with no error.
+func (s *Store) JobOwner(ctx context.Context, id int) (string, error) {
+	var person string
+	err := s.db.QueryRowContext(ctx, `SELECT person FROM jobs WHERE id = ?`, id).Scan(&person)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: owner of job %d: %w", id, err)
+	}
+	return person, nil
 }
 
 // Close closes the database.

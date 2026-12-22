@@ -103,16 +103,16 @@ func (s *Server) paperlessHost() string {
 
 // lists is the account and the lists, from the cache while they are fresh.
 // A failure is not kept, so the next request asks again.
-func (s *Server) lists(ctx context.Context) (*paperlessLists, error) {
-	s.plMu.Lock()
-	l := s.plLists
-	s.plMu.Unlock()
+func (s *Server) lists(ctx context.Context, d *desk) (*paperlessLists, error) {
+	d.plMu.Lock()
+	l := d.plLists
+	d.plMu.Unlock()
 	if l != nil && s.now().Sub(l.at) < paperlessListTTL {
 		return l, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, paperlessTimeout)
 	defer cancel()
-	p := s.deps.Paperless
+	p := d.paperless
 	l = &paperlessLists{at: s.now()}
 	var err error
 	if l.account, err = p.Account(ctx); err != nil {
@@ -124,28 +124,29 @@ func (s *Server) lists(ctx context.Context) (*paperlessLists, error) {
 	if l.correspondents, err = p.Correspondents(ctx); err != nil {
 		return nil, err
 	}
-	s.plMu.Lock()
-	s.plLists = l
-	s.plMu.Unlock()
+	d.plMu.Lock()
+	d.plLists = l
+	d.plMu.Unlock()
 	return l, nil
 }
 
 // dropLists forgets the lists, so the next request fetches them again.
-func (s *Server) dropLists() {
-	s.plMu.Lock()
-	s.plLists = nil
-	s.plMu.Unlock()
+func (d *desk) dropLists() {
+	d.plMu.Lock()
+	d.plLists = nil
+	d.plMu.Unlock()
 }
 
 // paperlessForm answers the save row's Paperless part. It is a request of
 // its own, so a Paperless that is slow or away does not hold the Scan tab.
 func (s *Server) paperlessForm(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Paperless == nil {
+	d := s.desk(r)
+	if d.paperless == nil {
 		http.NotFound(w, r)
 		return
 	}
 	v := paperlessView{Host: s.paperlessHost()}
-	if l, err := s.lists(r.Context()); err != nil {
+	if l, err := s.lists(r.Context(), d); err != nil {
 		v.Err = sendErrText(err)
 	} else {
 		v.Account, v.Types, v.Correspondents = l.account, l.types, l.correspondents
@@ -203,11 +204,12 @@ func sendDetail(title string, n int, id string) string {
 // the session locks it after that. A send refused before anything could
 // reach Paperless unlocks the scan again.
 func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Paperless == nil {
+	d := s.desk(r)
+	if d.paperless == nil {
 		http.NotFound(w, r)
 		return
 	}
-	sess, unclaim, ok := s.claimSend(w, r.PathValue("id"))
+	sess, unclaim, ok := d.claimSend(w, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -230,7 +232,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	}
 	if name := cutRunes(strings.TrimSpace(r.PostFormValue("correspondent_new")), paperlessMaxRunes); name != "" && corr == 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), paperlessTimeout)
-		item, err := s.deps.Paperless.CreateCorrespondent(ctx, name)
+		item, err := d.paperless.CreateCorrespondent(ctx, name)
 		cancel()
 		var pe *paperless.Error
 		switch {
@@ -244,7 +246,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		corr = item.ID
-		s.dropLists()
+		d.dropLists()
 	}
 	send, err := sess.BeginSend(title, docType, corr, s.now())
 	switch {
@@ -252,7 +254,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusConflict, err.Error(), "need")
 		return
 	case errors.Is(err, scan.ErrGone):
-		s.forget(sess.ID)
+		d.forget(sess.ID)
 		scanReply(w, http.StatusNotFound, scanGoneText, "need")
 		return
 	case err != nil:
@@ -260,20 +262,20 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusInternalServerError, sendBrokenText, "bad")
 		return
 	}
-	s.sendBegun(sess.ID)
-	task, err := s.upload(sess, send)
+	d.sendBegun(sess.ID)
+	task, err := s.upload(d, sess, send)
 	var pe *paperless.Error
 	switch {
 	case err == nil:
 		if err := sess.Accept(task); err != nil {
 			log.Printf("skra: recording the task of scan %s: %v", sess.ID, err)
 		}
-		s.startWait(sess, send)
+		s.startWait(d, sess, send)
 		release()
 		s.hub.Refresh()
 		scanReply(w, http.StatusOK, sentText, "")
 	case errors.As(err, &pe) && pe.Kind == paperless.InDoubt:
-		s.startWait(sess, send)
+		s.startWait(d, sess, send)
 		release()
 		s.hub.Refresh()
 		scanReply(w, http.StatusAccepted, pe.Error(), "away")
@@ -289,7 +291,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 // has no name, so the upload has a length and the PDF is never all in
 // memory. It does not end with the request: a tab that closes during the
 // upload leaves the send to the wait.
-func (s *Server) upload(sess *scan.Session, send scan.Send) (string, error) {
+func (s *Server) upload(d *desk, sess *scan.Session, send scan.Send) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), uploadTimeout)
 	defer cancel()
 	f, size, err := sess.SendPDF()
@@ -297,7 +299,7 @@ func (s *Server) upload(sess *scan.Session, send scan.Send) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	return s.deps.Paperless.Upload(ctx, paperless.Upload{FileName: send.FileName, Title: send.Title,
+	return d.paperless.Upload(ctx, paperless.Upload{FileName: send.FileName, Title: send.Title,
 		DocumentType: send.DocumentType, Correspondent: send.Correspondent}, f, size)
 }
 
@@ -313,7 +315,7 @@ func (s *Server) sendRefused(w http.ResponseWriter, r *http.Request, err error, 
 		case paperless.Unreachable, paperless.InDoubt:
 			class = "away"
 		case paperless.BadField:
-			s.dropLists()
+			s.desk(r).dropLists()
 			class = "need"
 		}
 	} else {
@@ -401,14 +403,14 @@ func pagesOf(docs []paperless.Document) int {
 
 // startWait waits in the background for Paperless to file the send, and
 // holds the idle clock until the wait ends. A scan has one wait at a time.
-func (s *Server) startWait(sess *scan.Session, send scan.Send) {
-	s.plMu.Lock()
-	if s.waiting[sess.ID] {
-		s.plMu.Unlock()
+func (s *Server) startWait(d *desk, sess *scan.Session, send scan.Send) {
+	d.plMu.Lock()
+	if d.waiting[sess.ID] {
+		d.plMu.Unlock()
 		return
 	}
-	s.waiting[sess.ID] = true
-	s.plMu.Unlock()
+	d.waiting[sess.ID] = true
+	d.plMu.Unlock()
 	release := s.holdIdle()
 	// The pages are locked while the send waits, so these are the pages sent.
 	pages := len(sess.PageList())
@@ -417,26 +419,26 @@ func (s *Server) startWait(sess *scan.Session, send scan.Send) {
 		defer s.waits.Done()
 		defer release()
 		sw := sendWait{at: send.At, now: s.now, pages: pages, find: func(ctx context.Context) ([]paperless.Document, error) {
-			return s.deps.Paperless.FindByFileName(ctx, send.FileName)
+			return d.paperless.FindByFileName(ctx, send.FileName)
 		}}
 		docs, err := sw.run(s.waitCtx)
 		// The scan is let go before the send is marked overdue, which frees
 		// it, so a send pressed from then on starts a wait of its own.
-		s.plMu.Lock()
-		delete(s.waiting, sess.ID)
-		s.plMu.Unlock()
+		d.plMu.Lock()
+		delete(d.waiting, sess.ID)
+		d.plMu.Unlock()
 		switch {
 		case err == nil:
-			s.sendFiled(sess, send, docs)
+			s.sendFiled(d, sess, send, docs)
 		case s.waitCtx.Err() != nil: // the server stops
 		case errors.Is(err, errPartial):
-			s.sendPartial(sess, send, docs, "")
+			s.sendPartial(d, sess, send, docs, "")
 		case len(docs) > 0:
 			// The token was refused after some documents came: they are in
 			// Paperless, so the send is partial, with the refusal first.
-			s.sendPartial(sess, send, docs, sendErrText(err))
+			s.sendPartial(d, sess, send, docs, sendErrText(err))
 		default:
-			s.sendOverdue(sess, send, err)
+			s.sendOverdue(d, sess, send, err)
 			if waitEnding != nil {
 				waitEnding()
 			}
@@ -447,27 +449,27 @@ func (s *Server) startWait(sess *scan.Session, send scan.Send) {
 // sendFiled deletes the scan whose documents Paperless filed. One document
 // gives the line it always gave; several give one line that counts them and
 // links to the first.
-func (s *Server) sendFiled(sess *scan.Session, send scan.Send, docs []paperless.Document) {
+func (s *Server) sendFiled(d *desk, sess *scan.Session, send scan.Send, docs []paperless.Document) {
 	detail := sendDetail(send.Title, len(sess.PageList()), sess.ID)
 	ids := make([]string, len(docs))
-	for i, d := range docs {
-		ids[i] = "#" + strconv.Itoa(d.ID)
+	for i, doc := range docs {
+		ids[i] = "#" + strconv.Itoa(doc.ID)
 	}
-	s.recordWait("Paperless "+strings.Join(ids, ", "), detail, nil)
-	if err := s.deps.Scans.Discard(sess.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
+	s.recordWait(d, "Paperless "+strings.Join(ids, ", "), detail, nil)
+	if err := d.scans.Discard(sess.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("skra: deleting the filed scan %s: %v", sess.ID, err)
 	}
-	s.forget(sess.ID)
+	d.forget(sess.ID)
 	title := send.Title
 	if len(docs) > 1 {
 		title += ", " + plural(len(docs), "document", "documents")
 	}
-	s.plMu.Lock()
-	s.filed = append([]filedSend{{Title: title, URL: s.deps.Paperless.DocumentURL(docs[0].ID)}}, s.filed...)
-	if len(s.filed) > filedKept {
-		s.filed = s.filed[:filedKept]
+	d.plMu.Lock()
+	d.filed = append([]filedSend{{Title: title, URL: d.paperless.DocumentURL(docs[0].ID)}}, d.filed...)
+	if len(d.filed) > filedKept {
+		d.filed = d.filed[:filedKept]
 	}
-	s.plMu.Unlock()
+	d.plMu.Unlock()
 	s.hub.Refresh()
 }
 
@@ -475,13 +477,13 @@ func (s *Server) sendFiled(sess *scan.Session, send scan.Send, docs []paperless.
 // than were sent, and says what arrived, after lead if there is one. The scan
 // is kept, because a part may have failed in Paperless and then is only on
 // paper; whoever looks decides.
-func (s *Server) sendPartial(sess *scan.Session, send scan.Send, docs []paperless.Document, lead string) {
+func (s *Server) sendPartial(d *desk, sess *scan.Session, send scan.Send, docs []paperless.Document, lead string) {
 	// The pages were locked during the wait, so these are the pages sent.
 	now := scan.Send{State: scan.Partial, Docs: len(docs), Filed: pagesOf(docs), Sent: len(sess.PageList())}
 	if err := sess.Partial(now.Docs, now.Filed); err != nil {
 		log.Printf("skra: marking the send of scan %s partial: %v", sess.ID, err)
 	}
-	s.sendUnfiled(sess, lead, unfiledText(now, lead), sendDetail(send.Title, now.Sent, sess.ID))
+	s.sendUnfiled(d, sess, lead, unfiledText(now, lead), sendDetail(send.Title, now.Sent, sess.ID))
 }
 
 // partialText says what a partial send made: the documents, the pages that
@@ -517,30 +519,30 @@ func unfiledText(send scan.Send, lead string) string {
 // sendChanged says under the scan that a page dropped from a partial send
 // changed it, as the text under it told what to do with the pages that were
 // there.
-func (s *Server) sendChanged(sess *scan.Session) {
+func (d *desk) sendChanged(sess *scan.Session) {
 	send, ok := sess.Send()
 	if !ok || send.State != scan.Partial || !send.Changed {
 		return
 	}
-	s.scanMu.Lock()
-	if j := s.scanJobs[sess.ID]; j != nil {
+	d.scanMu.Lock()
+	if j := d.scanJobs[sess.ID]; j != nil {
 		j.msg, j.class = unfiledText(send, ""), "need"
 	}
-	s.scanMu.Unlock()
+	d.scanMu.Unlock()
 }
 
 // sendBegun drops what the scan said of the send before.
-func (s *Server) sendBegun(id string) {
-	s.scanMu.Lock()
-	if j := s.scanJobs[id]; j != nil {
+func (d *desk) sendBegun(id string) {
+	d.scanMu.Lock()
+	if j := d.scanJobs[id]; j != nil {
 		j.msg, j.class, j.lead = "", "", ""
 	}
-	s.scanMu.Unlock()
+	d.scanMu.Unlock()
 }
 
 // sendOverdue frees the scan of a send that Paperless did not file in time,
 // or that it stopped taking the token for.
-func (s *Server) sendOverdue(sess *scan.Session, send scan.Send, why error) {
+func (s *Server) sendOverdue(d *desk, sess *scan.Session, send scan.Send, why error) {
 	if err := sess.Overdue(); err != nil {
 		log.Printf("skra: marking the send of scan %s overdue: %v", sess.ID, err)
 	}
@@ -549,18 +551,18 @@ func (s *Server) sendOverdue(sess *scan.Session, send scan.Send, why error) {
 		lead = sendErrText(why)
 	}
 	send.State = scan.Overdue
-	s.sendUnfiled(sess, lead, unfiledText(send, lead), sendDetail(send.Title, len(sess.PageList()), sess.ID))
+	s.sendUnfiled(d, sess, lead, unfiledText(send, lead), sendDetail(send.Title, len(sess.PageList()), sess.ID))
 }
 
 // sendUnfiled shows msg under a scan whose wait ended without all its pages
 // filed, and records it. lead is kept for the line the other tabs get.
-func (s *Server) sendUnfiled(sess *scan.Session, lead, msg, detail string) {
-	s.scanMu.Lock()
-	if j := s.scanJobs[sess.ID]; j != nil {
+func (s *Server) sendUnfiled(d *desk, sess *scan.Session, lead, msg, detail string) {
+	d.scanMu.Lock()
+	if j := d.scanJobs[sess.ID]; j != nil {
 		j.msg, j.class, j.lead = msg, "need", lead
 	}
-	s.scanMu.Unlock()
-	s.recordWait("Paperless", detail, errors.New(msg))
+	d.scanMu.Unlock()
+	s.recordWait(d, "Paperless", detail, errors.New(msg))
 	s.hub.Refresh()
 }
 
@@ -568,42 +570,52 @@ func overdueText(send scan.Send) string {
 	return fmt.Sprintf(overdueFormat, send.At.Local().Format("15:04"))
 }
 
-// recordWait records an event of a wait, which has no request of its own;
-// a request without a context records with a background one.
-func (s *Server) recordWait(target, detail string, err error) {
-	s.record(&http.Request{}, "scan.send", target, detail, err)
+// recordWait records an event of a wait, which has no request of its own, under
+// the name of the person whose scan it waits for.
+func (s *Server) recordWait(d *desk, target, detail string, err error) {
+	s.recordAs(context.Background(), d.person, "scan.send", target, detail, err)
 }
 
-// resumeSends starts the wait of every kept scan whose send is on its way
-// or accepted, as one that an earlier process left. Without Paperless in the
-// config no wait can run, so such a send is marked overdue instead, which
-// frees the scan to be saved or discarded.
+// resumeSends resumes the sends of the desks that are there when the server
+// starts to serve. A desk made later resumes its own.
 func (s *Server) resumeSends() {
-	if s.deps.Scans == nil {
+	s.deskMu.Lock()
+	defer s.deskMu.Unlock()
+	for _, d := range s.desks {
+		s.resumeDesk(d)
+	}
+}
+
+// resumeDesk starts the wait of every kept scan of d whose send is on its way
+// or accepted, as one that an earlier process left. A desk without Paperless
+// can run no wait, so such a send is marked overdue instead, which frees the
+// scan to be saved or discarded.
+func (s *Server) resumeDesk(d *desk) {
+	if d.scans == nil {
 		return
 	}
-	list, err := s.deps.Scans.List()
+	list, err := d.scans.List()
 	if err != nil {
 		log.Printf("skra: listing the scans: %v", err)
 		return
 	}
 	for _, sess := range list {
 		if send, ok := sess.Send(); ok && (send.State == scan.Sending || send.State == scan.Accepted) {
-			if s.deps.Paperless == nil {
+			if d.paperless == nil {
 				if err := sess.Overdue(); err != nil {
 					log.Printf("skra: marking the send of scan %s overdue: %v", sess.ID, err)
 				}
 				continue
 			}
-			s.adopt(sess)
-			s.startWait(sess, send)
+			d.adopt(sess)
+			s.startWait(d, sess, send)
 		}
 	}
 }
 
 // filedSends are the last sends Paperless filed, newest first.
-func (s *Server) filedSends() []filedSend {
-	s.plMu.Lock()
-	defer s.plMu.Unlock()
-	return append([]filedSend(nil), s.filed...)
+func (d *desk) filedSends() []filedSend {
+	d.plMu.Lock()
+	defer d.plMu.Unlock()
+	return append([]filedSend(nil), d.filed...)
 }

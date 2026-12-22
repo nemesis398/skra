@@ -80,7 +80,7 @@ func TestSettingsTabInTheBar(t *testing.T) {
 
 func TestSettingsWithoutPresets(t *testing.T) {
 	rig, _ := settingsRig(t)
-	rig.s.deps.Presets = ""
+	own(rig.s).presets = ""
 	body := get(rig.h, "/settings").Body.String()
 	if !strings.Contains(body, "Presets are not set up.") || strings.Contains(body, "data-src") {
 		t.Errorf("page without presets:\n%s", body)

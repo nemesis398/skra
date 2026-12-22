@@ -84,9 +84,14 @@ func reply(w http.ResponseWriter, status int, msg string) {
 	io.WriteString(w, msg)
 }
 
-// record logs an action under the configured user. A failure to log is
-// reported on stderr and never turned into a failed action.
+// record logs an action under the name of the person who asked for it.
 func (s *Server) record(r *http.Request, action, target, detail string, err error) {
+	s.recordAs(r.Context(), s.person(r), action, target, detail, err)
+}
+
+// recordAs logs an action of p. A failure to log is reported on stderr and
+// never turned into a failed action.
+func (s *Server) recordAs(ctx context.Context, p Person, action, target, detail string, err error) {
 	if s.deps.Store == nil {
 		return
 	}
@@ -98,11 +103,24 @@ func (s *Server) record(r *http.Request, action, target, detail string, err erro
 			detail += ": " + err.Error()
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	e := store.Event{Actor: s.cfg.User, Action: action, Target: target, Detail: detail, OK: err == nil}
+	e := store.Event{Actor: p.Name, Action: action, Target: target, Detail: detail, OK: err == nil}
 	if lerr := s.deps.Store.Log(ctx, e); lerr != nil {
 		log.Printf("skra: %v", lerr)
+	}
+}
+
+// ownJob notes that the person of the request sent job id. A failure to note it
+// is reported on stderr: the job is printed either way and then is nobody's.
+func (s *Server) ownJob(r *http.Request, id int) {
+	if s.deps.Store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := s.deps.Store.OwnJob(ctx, id, s.person(r).Name); err != nil {
+		log.Printf("skra: %v", err)
 	}
 }
 
@@ -210,6 +228,9 @@ func (s *Server) testPage(w http.ResponseWriter, r *http.Request) {
 	printer := p.Name
 	hold, _ := strconv.ParseBool(r.PostFormValue("hold"))
 	id, err := s.deps.CUPS.PrintTestPage(ctx, printer, hold)
+	if err == nil {
+		s.ownJob(r, id)
+	}
 	s.record(r, "print.testpage", printer, fmt.Sprintf("job %d", id), err)
 	s.hub.Refresh()
 	if err != nil {
@@ -440,6 +461,9 @@ func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipa
 		return
 	}
 	id, err := s.deps.CUPS.Print(ctx, printer, name, format, opts, br)
+	if err == nil {
+		s.ownJob(r, id)
+	}
 	tooLarge := counted.over || isTooLarge(err)
 	if tooLarge {
 		err = errors.New(tooLargeText)

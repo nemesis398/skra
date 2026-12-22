@@ -172,7 +172,7 @@ func TestReopenKeepsEvents(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	var v int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 1 {
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 2 {
 		t.Errorf("user_version = %d, %v", v, err)
 	}
 }
@@ -303,5 +303,98 @@ func TestOpenTwiceAtOnceOnAFreshDB(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// ownerOf is the owner of a job, which must be readable.
+func ownerOf(t *testing.T, s *Store, id int) string {
+	t.Helper()
+	who, err := s.JobOwner(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return who
+}
+
+func TestJobOwnerIsKept(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, who := range map[int]string{12: "anna", 13: "ben", 14: "anna"} {
+		if err := s.OwnJob(ctx, id, who); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// CUPS starts its numbers over when its spool is emptied: the last one
+	// who sent a job of that number has it.
+	if err := s.OwnJob(ctx, 14, "ben"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		for id, want := range map[int]string{12: "anna", 13: "ben", 14: "ben", 15: ""} {
+			if got := ownerOf(t, s, id); got != want {
+				t.Errorf("%s: owner of job %d = %q, want %q", when, id, got, want)
+			}
+		}
+	}
+	check("at once")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check("after a reopen")
+}
+
+// A database of version 1, which has only the events, keeps them and takes the
+// owners of jobs from then on.
+func TestJobOwnerInADatabaseOfVersion1(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "skra.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE events (
+			at     INTEGER NOT NULL,
+			actor  TEXT    NOT NULL,
+			action TEXT    NOT NULL,
+			target TEXT    NOT NULL,
+			detail TEXT    NOT NULL,
+			ok     INTEGER NOT NULL
+		)`,
+		`INSERT INTO events VALUES (1700000000000, 'mika', 'print.file', 'Office', 'job 7', 1)`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.Recent(ctx, 10); err != nil || len(got) != 1 || got[0].Actor != "mika" || got[0].Detail != "job 7" {
+		t.Errorf("events after the migration = %+v, %v", got, err)
+	}
+	if got := ownerOf(t, s, 7); got != "" {
+		t.Errorf("a job from before has the owner %q", got)
+	}
+	if err := s.OwnJob(ctx, 8, "mika"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ownerOf(t, s, 8); got != "mika" {
+		t.Errorf("owner of job 8 = %q", got)
 	}
 }

@@ -123,6 +123,7 @@ func (s *Server) tickPoll(ctx context.Context) Snapshot { return s.poll(ctx, fal
 // render draws a full page, the overview, the printers tab or the history,
 // with the shared tab bar around it.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
+	d := s.desk(r)
 	snap := s.poll(r.Context(), true)
 	if r.Context().Err() != nil {
 		return // the request ended while it waited: nobody reads the page
@@ -133,9 +134,9 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 		V           view
 	}{s.token, which, s.view(snap)}
 	if which == "scan" {
-		data.V.Scan = s.scanPage()
+		data.V.Scan = s.scanPage(d)
 	}
-	data.V.PresetsOn = s.deps.Presets != ""
+	data.V.PresetsOn = d.presets != ""
 	if err := s.tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "Could not render the page.", http.StatusInternalServerError)
 		return
@@ -157,10 +158,10 @@ var (
 	settingsSlots = []string{"need", "foot"}
 )
 
-// fragmentsFor renders the pieces the event stream of the page swaps; page is
-// "history" for the history tab, "scan" for the scan tab and anything else
-// for the rest. Only the scan tab gets the scan fragment.
-func (s *Server) fragmentsFor(page string, snap Snapshot) []fragment {
+// fragmentsFor renders the pieces the event stream of the page swaps for the
+// person of d; page is "history" for the history tab, "scan" for the scan tab
+// and anything else for the rest. Only the scan tab gets the scan fragment.
+func (s *Server) fragmentsFor(d *desk, page string, snap Snapshot) []fragment {
 	v := s.view(snap)
 	var out []fragment
 	slots := overviewSlots
@@ -176,7 +177,7 @@ func (s *Server) fragmentsFor(page string, snap Snapshot) []fragment {
 		var html string
 		var err error
 		if name == "scan" {
-			html, err = s.scanFragment()
+			html, err = s.scanFragment(d)
 		} else {
 			var buf bytes.Buffer
 			err = s.tpl.ExecuteTemplate(&buf, name, v)
