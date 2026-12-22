@@ -16,12 +16,20 @@ import (
 )
 
 // JobOptions are the print options skra offers. A zero field is not sent, so
-// the queue's own default applies. Hold asks CUPS to keep the job held until
-// somebody releases it.
+// the queue's own default applies. Tray, Type and PageSize are PPD option
+// values sent under the option keywords CUPS reads as lp -o does; PageSize
+// replaces Media, so no media keyword is sent with it. Ranges are inclusive
+// page ranges, NumberUp is the pages per sheet, and Scaling is the IPP
+// print-scaling keyword. Hold asks CUPS to keep the job held until somebody
+// releases it.
 type JobOptions struct {
-	Sides, Color, Media string
-	Copies, Quality     int
-	Hold                bool
+	Sides, Color, Media  string
+	Tray, Type, PageSize string
+	Ranges               [][2]int
+	Copies, Quality      int
+	NumberUp             int
+	Scaling              string
+	Hold                 bool
 }
 
 // testPageFormat and testPageBanner are CUPS's own test page: a banner file
@@ -96,8 +104,30 @@ func (c *Client) Print(ctx context.Context, printer, name, format string, o JobO
 	if o.Color != "" {
 		req.Job(ipp.Keyword("print-color-mode", o.Color))
 	}
-	if o.Media != "" {
+	if o.Media != "" && o.PageSize == "" {
 		req.Job(ipp.Keyword("media", o.Media))
+	}
+	if o.Tray != "" {
+		req.Job(ipp.Name("InputSlot", o.Tray))
+	}
+	if o.Type != "" {
+		req.Job(ipp.Name("MediaType", o.Type))
+	}
+	if o.PageSize != "" {
+		req.Job(ipp.Name("PageSize", o.PageSize))
+	}
+	if len(o.Ranges) > 0 {
+		rs := make([]ipp.Range, len(o.Ranges))
+		for i, r := range o.Ranges {
+			rs[i] = ipp.Range{Lower: r[0], Upper: r[1]}
+		}
+		req.Job(ipp.RangeOfInteger("page-ranges", rs...))
+	}
+	if o.NumberUp != 0 {
+		req.Job(ipp.Int("number-up", o.NumberUp))
+	}
+	if o.Scaling != "" {
+		req.Job(ipp.Keyword("print-scaling", o.Scaling))
 	}
 	if o.Quality != 0 {
 		req.Job(ipp.Enum("print-quality", o.Quality))
