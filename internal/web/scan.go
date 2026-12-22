@@ -350,9 +350,9 @@ func formFor(caps escl.Caps, upright bool) scanFormView {
 	}
 	if a3Offered(caps) {
 		turns = append(turns,
-			choice{Value: turnA390, Label: "A3 by 90°"},
-			choice{Value: turnA3180, Label: "A3 by 180°"},
-			choice{Value: turnA3270, Label: "A3 by 270°"})
+			choice{Value: turnA390, Label: turnLabel(turnA390)},
+			choice{Value: turnA3180, Label: turnLabel(turnA3180)},
+			choice{Value: turnA3270, Label: turnLabel(turnA3270)})
 	}
 	source := segFirst("source", sources, "Feeder")
 	blankOn := "keep"

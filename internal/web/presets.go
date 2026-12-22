@@ -346,11 +346,11 @@ func turnLabel(turn string) string {
 	case "none":
 		return "as scanned"
 	case "a3-90":
-		return "A3 by 90°"
+		return "A3 90°"
 	case "a3-180":
-		return "A3 by 180°"
+		return "A3 180°"
 	case "a3-270":
-		return "A3 by 270°"
+		return "A3 270°"
 	}
 	return turn
 }

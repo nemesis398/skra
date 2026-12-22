@@ -168,7 +168,7 @@ func TestPaperlessSplitLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`data-docs="3"`, `data-split="true"`, `data-marks="true"`, "starts a document", `data-starts="true"`} {
+	for _, want := range []string{`data-docs="3"`, `data-split="true"`, `data-marks="true"`, ">new document<", `data-starts="true"`} {
 		if !strings.Contains(frag, want) {
 			t.Errorf("the scan fragment lacks %q:\n%s", want, frag)
 		}
