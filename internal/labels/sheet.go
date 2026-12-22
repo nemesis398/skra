@@ -43,6 +43,12 @@ func Sheet(w io.Writer, start int) error {
 	return err
 }
 
+// dotScale is the diameter of a dot in modules. On an inkjet print the ink
+// runs and the dots grow: on paper, dots of this size kept the most of the
+// designs that were tried. Drawn on a screen they stand too far apart for a
+// reader, which is no reason to make them larger.
+const dotScale = 0.8
+
 // page geometry in millimetres, from the Avery L4731REV definition on A4.
 const (
 	pageWidthMM   = 210.0
@@ -55,7 +61,6 @@ const (
 	labelHeightMM = 566 * 25.4 / 1440
 	codeInsetMM   = 1.3
 	codeModuleMM  = 0.50
-	dotScale      = 1.4
 	textGapMM     = 1.3
 	asnBaselineMM = 4.5
 	numBaselineMM = 7.8
