@@ -9,6 +9,7 @@ import (
 
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/helper"
 	"github.com/nemesis398/skra/internal/paperless"
 	"github.com/nemesis398/skra/internal/printer"
 	"github.com/nemesis398/skra/internal/scan"
@@ -65,6 +66,7 @@ var _ ScannerClient = (*escl.Client)(nil)
 // Paperless lists the *paperless.Client methods the Scan tab calls, so tests
 // can stand in the fake Paperless or a client of their own.
 type Paperless interface {
+	ByASN(ctx context.Context, asn int) (paperless.Document, bool, error)
 	Account(ctx context.Context) (string, error)
 	DocumentTypes(ctx context.Context) ([]paperless.Item, error)
 	Correspondents(ctx context.Context) ([]paperless.Item, error)
@@ -75,6 +77,14 @@ type Paperless interface {
 }
 
 var _ Paperless = (*paperless.Client)(nil)
+
+// Helpers lists the outside programs the Scan tab reads pages with, so a
+// test can stand in a fake. Later tasks add the methods their pages need.
+type Helpers interface {
+	Codes(ctx context.Context, picture string) ([]helper.Code, error)
+}
+
+var _ Helpers = helper.Set{}
 
 // Deps are the collaborators the handlers use. Query asks one printer for its
 // live status; it may be nil, and then no printer is ever queried. ReadLog
@@ -105,6 +115,10 @@ type Deps struct {
 	Scans    *scan.Store
 
 	Paperless Paperless
+
+	// Helpers are the outside programs that read pages; nil means no page is
+	// read for codes.
+	Helpers Helpers
 
 	// Presets is the path of presets.json. Empty means there are no presets: the
 	// Scan tab shows no preset row and the presets routes answer 404.

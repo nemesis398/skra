@@ -122,6 +122,7 @@ func TestPageLoadsItsScripts(t *testing.T) {
 		"/static/print.js",
 		"/static/scan.js",
 		"/static/viewer.js",
+		"/static/edit.js",
 		"/static/pages.js",
 		"/static/presets.js",
 		"/static/settings.js",

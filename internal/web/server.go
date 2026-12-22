@@ -115,7 +115,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 	self := Person{Name: cfg.User, Admin: true}
 	s.who = func(*http.Request) Person { return self }
 	if deps.Desk == nil {
-		s.desks[self.Name] = newDesk(self, DeskDeps{Scans: deps.Scans, Presets: deps.Presets,
+		s.desks[self.Name] = newDesk(s, self, DeskDeps{Scans: deps.Scans, Presets: deps.Presets,
 			Paperless: deps.Paperless, Folders: configFolders(cfg)})
 	}
 	return s

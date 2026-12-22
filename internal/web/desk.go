@@ -47,17 +47,20 @@ type desk struct {
 	presets   string // path of presets.json
 	paperless Paperless
 	folders   []config.Folder
+	s         *Server
 
 	// scanMu guards the last job of each session.
 	scanMu   sync.Mutex
 	scanJobs map[string]*scanJob
 
 	// plMu guards what the server keeps of Paperless: the lists for the
-	// save row, the scans a wait runs for, and the last sends it filed.
+	// save row, the scans a wait runs for, the last sends it filed and the
+	// archive serial numbers looked up once per scan.
 	plMu    sync.Mutex
 	plLists *paperlessLists
 	waiting map[string]bool
 	filed   []filedSend
+	asn     map[string]map[int]asnLookup
 
 	// unresumed is set when the scans could not be listed as the server
 	// started. keptScans resumes their sends once it can list them.
@@ -69,15 +72,17 @@ type desk struct {
 	news   map[chan struct{}]struct{}
 }
 
-func newDesk(p Person, dd DeskDeps) *desk {
+func newDesk(s *Server, p Person, dd DeskDeps) *desk {
 	return &desk{
 		person:    p,
 		scans:     dd.Scans,
 		presets:   dd.Presets,
 		paperless: dd.Paperless,
 		folders:   dd.Folders,
+		s:         s,
 		scanJobs:  map[string]*scanJob{},
 		waiting:   map[string]bool{},
+		asn:       map[string]map[int]asnLookup{},
 		news:      map[chan struct{}]struct{}{},
 	}
 }
@@ -155,7 +160,7 @@ func (s *Server) makeDesk(p Person) (*desk, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := newDesk(p, dd)
+	d := newDesk(s, p, dd)
 	if err := s.resumeDesk(d); err != nil {
 		return nil, err
 	}

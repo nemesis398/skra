@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package web
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
+	"log"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/nemesis398/skra/internal/helper"
+	"github.com/nemesis398/skra/internal/paperless"
+	"github.com/nemesis398/skra/internal/scan"
+)
+
+const (
+	// asnPrefix starts the text of an ASN code.
+	asnPrefix = "ASN"
+	// separatorCode is the text of a separator sheet's code.
+	separatorCode = "PATCHT"
+	// codesDPI is the resolution a page is read for codes at. A scan with
+	// more is read from a smaller copy.
+	codesDPI = 250
+)
+
+// asnLookup is the answer of Paperless for one archive serial number, kept
+// so a number is looked up once per scan. failed is a number Paperless could
+// not be asked for: nothing is known of it, and the next send asks again.
+type asnLookup struct {
+	doc    paperless.Document
+	found  bool
+	failed bool
+}
+
+// needView is one line a scan shows about its codes and a send asks before
+// it goes out. URL links the line to a document in Paperless when there is
+// one.
+type needView struct{ Text, URL string }
+
+// pageLook is one piece of work a page gets after it arrived. needs says
+// whether the page still waits for it; do does the work and leaves the page
+// changed in the session.
+type pageLook struct {
+	needs func(d *desk, id string, p scan.Page) bool
+	do    func(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) error
+}
+
+// pageLooks is the list of work every page gets, one page of a scan at a
+// time. Later steps hang their own work here.
+var pageLooks = []pageLook{
+	{needsCodes, lookCodes},
+	{needsASNLookup, lookASN},
+}
+
+func needsCodes(_ *desk, _ string, p scan.Page) bool { return !p.CodesRead }
+
+func needsASNLookup(d *desk, id string, p scan.Page) bool {
+	return p.CodesRead && p.ASN > 0 && d.paperless != nil && !d.asnAsked(id, p.ASN)
+}
+
+// pageNeedsLook reports whether any work in pageLooks waits for p.
+func (d *desk) pageNeedsLook(id string, p scan.Page) bool {
+	for _, look := range pageLooks {
+		if look.needs(d, id, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// lookAt starts the background reader of sess unless one runs already, and
+// returns at once. It holds the desk it was started with, never a global.
+func (d *desk) lookAt(sess *scan.Session) {
+	if d.s == nil || d.s.deps.Helpers == nil {
+		return
+	}
+	d.scanMu.Lock()
+	j := d.jobOf(sess)
+	if j.looking {
+		d.scanMu.Unlock()
+		return
+	}
+	j.looking = true
+	j.lookDone = make(chan struct{})
+	d.scanMu.Unlock()
+	d.s.waits.Add(1)
+	release := d.s.holdIdle()
+	go func() {
+		defer d.s.waits.Done()
+		defer release()
+		d.lookLoop(sess)
+	}()
+}
+
+// lookLoop runs the looks on one page of sess at a time, outside the scan
+// job's loop, until no page waits for one.
+func (d *desk) lookLoop(sess *scan.Session) {
+	ctx := d.s.waitCtx
+	for {
+		if ctx.Err() != nil {
+			d.stopLook(sess)
+			return
+		}
+		pages := sess.PageList()
+		idx := -1
+		for i, p := range pages {
+			if d.pageNeedsLook(sess.ID, p) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			if d.finishLook(sess) {
+				return
+			}
+			continue
+		}
+		if err := d.lookPage(ctx, sess, pages[idx]); err != nil {
+			var missing *helper.Missing
+			if errors.As(err, &missing) || errors.Is(err, scan.ErrGone) || errors.Is(err, scan.ErrSending) || ctx.Err() != nil {
+				d.stopLook(sess)
+				return
+			}
+			log.Printf("skra: looking at scan %s page %d: %v", sess.ID, idx+1, err)
+			d.stopLook(sess)
+			return
+		}
+		d.refresh()
+	}
+}
+
+// lookPage runs the first look that still waits for p.
+func (d *desk) lookPage(ctx context.Context, sess *scan.Session, p scan.Page) error {
+	for _, look := range pageLooks {
+		if look.needs(d, sess.ID, p) {
+			return look.do(ctx, d, sess, p)
+		}
+	}
+	return nil
+}
+
+// finishLook ends the reader when no page of sess waits for it, and says
+// whether it ended. It checks under the lock, so a page that arrives as it
+// decides starts the reader again.
+func (d *desk) finishLook(sess *scan.Session) bool {
+	d.scanMu.Lock()
+	defer d.scanMu.Unlock()
+	j := d.scanJobs[sess.ID]
+	if j == nil {
+		return true
+	}
+	for _, p := range sess.PageList() {
+		if d.pageNeedsLook(sess.ID, p) {
+			return false
+		}
+	}
+	if j.looking {
+		j.looking = false
+		if j.lookDone != nil {
+			close(j.lookDone)
+			j.lookDone = nil
+		}
+	}
+	return true
+}
+
+// stopLook ends the reader even though pages may still wait, as when the
+// helper program is missing or the session went away.
+func (d *desk) stopLook(sess *scan.Session) {
+	d.scanMu.Lock()
+	defer d.scanMu.Unlock()
+	j := d.scanJobs[sess.ID]
+	if j != nil && j.looking {
+		j.looking = false
+		if j.lookDone != nil {
+			close(j.lookDone)
+			j.lookDone = nil
+		}
+	}
+}
+
+// waitLook waits until the look work of sess ends, which is needed before
+// a send knows what it must ask. It starts the work when a scan kept from
+// before has not been looked at yet. It reports false when ctx ends first.
+func (d *desk) waitLook(ctx context.Context, sess *scan.Session) bool {
+	if d.s == nil || d.s.deps.Helpers == nil {
+		return true
+	}
+	d.forgetFailedASNs(sess.ID)
+	d.lookAt(sess)
+	d.scanMu.Lock()
+	j := d.jobOf(sess)
+	looking, done := j.looking, j.lookDone
+	d.scanMu.Unlock()
+	if !looking || done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// lookCodes reads every code of a page at codesDPI and keeps what it found
+// on the page. A page with edits is read as it goes out, as OpenPage renders
+// it.
+func lookCodes(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) error {
+	path, cleanup, err := codePicture(sess, p)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	codes, err := d.s.deps.Helpers.Codes(ctx, path)
+	if err != nil {
+		return err
+	}
+	var asn int
+	var broken, separator bool
+	for _, c := range codes {
+		if c.Broken {
+			broken = true
+			continue
+		}
+		if c.Text == separatorCode {
+			separator = true
+		}
+		if asn == 0 {
+			if n, ok := parseASN(c.Text); ok {
+				asn = n
+			}
+		}
+	}
+	return setPageFields(sess, p.File, func(q *scan.Page) {
+		if q.EditKey() != p.EditKey() {
+			return // changed while it was read: the next round reads it again
+		}
+		q.ASN = asn
+		q.CodeBroken = broken
+		q.Separator = separator
+		q.CodesRead = true
+	})
+}
+
+// parseASN reads an archive serial number from the text of a code, which is
+// asnPrefix followed by digits.
+func parseASN(text string) (int, bool) {
+	digits, ok := strings.CutPrefix(text, asnPrefix)
+	if !ok || digits == "" {
+		return 0, false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// lookASN looks an archive serial number up in Paperless once for its scan.
+func lookASN(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) error {
+	cctx, cancel := context.WithTimeout(ctx, paperlessTimeout)
+	doc, found, err := d.paperless.ByASN(cctx, p.ASN)
+	cancel()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		log.Printf("skra: looking up ASN %d in Paperless: %v", p.ASN, err)
+		d.setASNAnswer(sess.ID, p.ASN, asnLookup{failed: true})
+		return nil
+	}
+	d.setASNAnswer(sess.ID, p.ASN, asnLookup{doc: doc, found: found})
+	return nil
+}
+
+// codePicture returns the picture of p to read codes from, scaled to codesDPI
+// when the scan has more, and what removes the copy. A page with edits comes
+// through OpenPage.
+func codePicture(sess *scan.Session, p scan.Page) (string, func(), error) {
+	rc, np, err := sess.OpenPage(p)
+	if err != nil {
+		return "", func() {}, err
+	}
+	if !p.Edited() && p.DPI <= codesDPI {
+		if f, ok := rc.(*os.File); ok {
+			path := f.Name()
+			rc.Close()
+			return path, func() {}, nil
+		}
+	}
+	defer rc.Close()
+	dir, err := os.MkdirTemp("", "skra-look-")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	out := filepath.Join(dir, "page.jpg")
+	if p.DPI > codesDPI {
+		img, err := jpeg.Decode(bufio.NewReader(rc))
+		if err != nil {
+			cleanup()
+			return "", func() {}, fmt.Errorf("scan: %s: %w", p.File, err)
+		}
+		w, h := np.Width, np.Height
+		if w <= 0 || h <= 0 {
+			w, h = img.Bounds().Dx(), img.Bounds().Dy()
+		}
+		scale := float64(codesDPI) / float64(p.DPI)
+		nw := max(1, int(math.Round(float64(w)*scale)))
+		nh := max(1, int(math.Round(float64(h)*scale)))
+		if err := writeJPEG(out, resize(img, nw, nh)); err != nil {
+			cleanup()
+			return "", func() {}, err
+		}
+		return out, cleanup, nil
+	}
+	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	_, cerr := io.Copy(f, rc)
+	if closeErr := f.Close(); cerr == nil {
+		cerr = closeErr
+	}
+	if cerr != nil {
+		cleanup()
+		return "", func() {}, fmt.Errorf("scan: %s: %w", p.File, cerr)
+	}
+	return out, cleanup, nil
+}
+
+func writeJPEG(path string, img image.Image) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	bw := bufio.NewWriterSize(f, 64<<10)
+	werr := jpeg.Encode(bw, img, &jpeg.Options{Quality: 90})
+	if werr == nil {
+		werr = bw.Flush()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	return werr
+}
+
+// resize scales src to w by h pixels, sampling bilinearly.
+func resize(src image.Image, w, h int) image.Image {
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		fy := (float64(y)+0.5)*float64(sh)/float64(h) - 0.5
+		y0 := int(math.Floor(fy))
+		ty := fy - float64(y0)
+		y1 := y0 + 1
+		y0 = clampInt(y0, 0, sh-1)
+		y1 = clampInt(y1, 0, sh-1)
+		for x := 0; x < w; x++ {
+			fx := (float64(x)+0.5)*float64(sw)/float64(w) - 0.5
+			x0 := int(math.Floor(fx))
+			tx := fx - float64(x0)
+			x1 := x0 + 1
+			x0 = clampInt(x0, 0, sw-1)
+			x1 = clampInt(x1, 0, sw-1)
+			r00, g00, b00, _ := src.At(b.Min.X+x0, b.Min.Y+y0).RGBA()
+			r10, g10, b10, _ := src.At(b.Min.X+x1, b.Min.Y+y0).RGBA()
+			r01, g01, b01, _ := src.At(b.Min.X+x0, b.Min.Y+y1).RGBA()
+			r11, g11, b11, _ := src.At(b.Min.X+x1, b.Min.Y+y1).RGBA()
+			dst.SetRGBA(x, y, color.RGBA{
+				R: blendPixel(r00, r10, r01, r11, tx, ty),
+				G: blendPixel(g00, g10, g01, g11, tx, ty),
+				B: blendPixel(b00, b10, b01, b11, tx, ty),
+				A: 255,
+			})
+		}
+	}
+	return dst
+}
+
+func blendPixel(p00, p10, p01, p11 uint32, tx, ty float64) uint8 {
+	top := float64(p00)*(1-tx) + float64(p10)*tx
+	bot := float64(p01)*(1-tx) + float64(p11)*tx
+	return uint8(math.Round((top*(1-ty) + bot*ty) / 257))
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// setPageFields changes the page with file name, finding its place afresh,
+// so a page dropped while the helper ran is not mistaken for its neighbor.
+func setPageFields(sess *scan.Session, file string, set func(*scan.Page)) error {
+	for {
+		n := 0
+		for i, p := range sess.PageList() {
+			if p.File == file {
+				n = i + 1
+				break
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		err := sess.Update(n, file, func(p *scan.Page) error {
+			set(p)
+			return nil
+		})
+		if err == nil || errors.Is(err, scan.ErrMoved) {
+			if err == nil {
+				return nil
+			}
+			continue
+		}
+		if errors.Is(err, scan.ErrGone) || errors.Is(err, scan.ErrSending) {
+			return err
+		}
+		still := false
+		for _, p := range sess.PageList() {
+			if p.File == file {
+				still = true
+				break
+			}
+		}
+		if !still {
+			return nil
+		}
+		return err
+	}
+}
+
+// asnAsked reports whether Paperless was already asked for asn in scan id.
+func (d *desk) asnAsked(id string, asn int) bool {
+	d.plMu.Lock()
+	defer d.plMu.Unlock()
+	_, ok := d.asn[id][asn]
+	return ok
+}
+
+// asnAnswer returns what Paperless said for asn in scan id, if it was asked.
+func (d *desk) asnAnswer(id string, asn int) (asnLookup, bool) {
+	d.plMu.Lock()
+	defer d.plMu.Unlock()
+	a, ok := d.asn[id][asn]
+	return a, ok
+}
+
+// forgetFailedASNs lets the numbers Paperless could not be asked for be looked
+// up again.
+func (d *desk) forgetFailedASNs(id string) {
+	d.plMu.Lock()
+	defer d.plMu.Unlock()
+	maps.DeleteFunc(d.asn[id], func(_ int, a asnLookup) bool { return a.failed })
+}
+
+func (d *desk) setASNAnswer(id string, asn int, a asnLookup) {
+	d.plMu.Lock()
+	defer d.plMu.Unlock()
+	m := d.asn[id]
+	if m == nil {
+		m = map[int]asnLookup{}
+		d.asn[id] = m
+	}
+	m[asn] = a
+}
+
+// codeNeeds lists what the codes of sess say about a send: an ASN Paperless
+// already uses, a code skrá cannot read, and an ASN found more than once. A
+// page that is left out says nothing.
+func (d *desk) codeNeeds(sess *scan.Session) []needView {
+	pages := sess.PageList()
+	var out []needView
+	var order []int
+	seen := map[int][]int{}
+	told := map[int]bool{}
+	for i, p := range pages {
+		if p.Skip {
+			continue
+		}
+		n := i + 1
+		if p.ASN > 0 {
+			if _, ok := seen[p.ASN]; !ok {
+				order = append(order, p.ASN)
+			}
+			seen[p.ASN] = append(seen[p.ASN], n)
+			if d.paperless != nil && !told[p.ASN] {
+				if a, ok := d.asnAnswer(sess.ID, p.ASN); ok && a.found {
+					told[p.ASN] = true
+					out = append(out, needView{
+						Text: fmt.Sprintf("%s %d is taken by %q in Paperless. It would refuse this document.",
+							asnPrefix, p.ASN, a.doc.Title),
+						URL: d.paperless.DocumentURL(a.doc.ID),
+					})
+				}
+			}
+		}
+		if p.CodeBroken {
+			out = append(out, needView{Text: fmt.Sprintf("Page %d has a code that skrá cannot read.", n)})
+		}
+	}
+	for _, asn := range order {
+		ns := seen[asn]
+		if len(ns) > 1 {
+			out = append(out, needView{Text: fmt.Sprintf("%s %d is on %s.", asnPrefix, asn, pageList(ns))})
+		}
+	}
+	return out
+}
+
+// pageList names page numbers as words, as "page 1 and page 2" or "pages 1,
+// 2 and 3".
+func pageList(ns []int) string {
+	parts := make([]string, len(ns))
+	for i, n := range ns {
+		parts[i] = strconv.Itoa(n)
+	}
+	switch len(parts) {
+	case 1:
+		return "page " + parts[0]
+	case 2:
+		return "pages " + parts[0] + " and " + parts[1]
+	}
+	return "pages " + strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+}

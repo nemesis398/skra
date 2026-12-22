@@ -147,6 +147,10 @@ type scanJob struct {
 	busy       bool
 	sendHeld   bool
 	msg, class string
+	// looking says a background look worker runs for the session, and
+	// lookDone is closed when it ends.
+	looking  bool
+	lookDone chan struct{}
 	// lead is the sentence before the text of a send that ended partial or
 	// overdue because Paperless refused the token; the line of the kept
 	// scans repeats it.
@@ -162,6 +166,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/rotate", s.rotatePage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/drop", s.dropPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/mirror", s.mirrorPage)
+	s.editRoutes(mux)
 	mux.HandleFunc("POST /scan/{id}/order", s.orderPages)
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
@@ -355,6 +360,7 @@ type scanJobView struct {
 	DPI                     int
 	Running, Gone           bool
 	Pages                   []pageView
+	Needs                   []needView
 	// Kept is set for a scan whose send ended partial or overdue and that no
 	// scan or save holds: the line every tab gets, which scan.js leaves out
 	// for a tab that shows the scan or has its row.
@@ -373,6 +379,7 @@ type pageView struct {
 	N, Rotate int
 	File      string
 	Key       string
+	ASN       int
 }
 
 // scanViews lists the scans the service knows of this desk, oldest first.
@@ -395,8 +402,9 @@ func (d *desk) scanViews() []scanJobView {
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey()})
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), ASN: p.ASN})
 		}
+		r.v.Needs = d.codeNeeds(r.sess)
 		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {
 			r.v.Kept = &keptView{ID: r.v.ID, Title: send.Title, Text: unfiledText(send, r.lead), Pages: plural(len(r.v.Pages), "page", "pages")}
 		}
@@ -696,6 +704,7 @@ func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClie
 		page.Close()
 		if err == nil {
 			n++
+			d.lookAt(j.session)
 		}
 	}
 	// A job that ended early is ended on the scanner too, unless the
@@ -909,8 +918,9 @@ func homeShort(p string) string {
 // as one kept from before, among its scans, so the scan fragment draws it.
 func (d *desk) adopt(sess *scan.Session) {
 	d.scanMu.Lock()
-	defer d.scanMu.Unlock()
 	d.jobOf(sess)
+	d.scanMu.Unlock()
+	d.lookAt(sess)
 }
 
 // jobOf is the session's job, made as an idle one that has ended when the
@@ -938,6 +948,9 @@ func (d *desk) forget(id string) {
 	d.scanMu.Lock()
 	delete(d.scanJobs, id)
 	d.scanMu.Unlock()
+	d.plMu.Lock()
+	delete(d.asn, id)
+	d.plMu.Unlock()
 }
 
 // claim finds the session a request names and holds it for one save,
@@ -1034,9 +1047,10 @@ func pageNumber(w http.ResponseWriter, r *http.Request, sess *scan.Session) (int
 }
 
 // pageImage answers the JPEG of a page, for its thumbnail, as OpenPage gives
-// it with the page's edits. With raw=1 it gives the scanner's own picture. A
-// cross-site read is refused by the guard, as this is no page another site
-// may open.
+// it with the page's edits. With raw=1 it gives the scanner's own picture;
+// with raw=1&straighten=1, the straightened, uncropped picture with its
+// boxes, as the crop tool draws on it. A cross-site read is refused by the
+// guard, as this is no page another site may open.
 func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.desk(r).findScan(w, r.PathValue("id"))
 	if !ok {
@@ -1047,7 +1061,8 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rc io.ReadCloser
-	if r.URL.Query().Get("raw") == "1" {
+	raw := r.URL.Query().Get("raw") == "1"
+	if raw && r.URL.Query().Get("straighten") != "1" {
 		path, err := sess.PagePath(n)
 		if err == nil {
 			var f *os.File
@@ -1066,7 +1081,12 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 			scanReply(w, http.StatusNotFound, noPageText, "need")
 			return
 		}
-		rc, _, err = sess.OpenPage(pages[n-1])
+		p := pages[n-1]
+		if raw {
+			// Straightened and uncropped, with the boxes still painted in.
+			p.Crop = nil
+		}
+		rc, _, err = sess.OpenPage(p)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				scanReply(w, http.StatusNotFound, noPageText, "need")
@@ -1190,6 +1210,7 @@ func (s *Server) mirrorPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r, "scan.mirror", sess.Scanner.Name, detail, nil)
+	d.lookAt(sess)
 	d.refresh()
 	scanReply(w, http.StatusOK, fmt.Sprintf("Mirrored page %d.", n), "")
 }

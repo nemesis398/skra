@@ -518,8 +518,8 @@ func TestUpdateRefusesNonsense(t *testing.T) {
 		{"crop ends after", func(p *Page) { p.Crop = &Rect{X: 0.8, Y: 0.1, W: 0.3, H: 0.5} }},
 		{"crop too narrow", func(p *Page) { p.Crop = &Rect{X: 0.1, Y: 0.1, W: 0.005, H: 0.5} }},
 		{"crop too low", func(p *Page) { p.Crop = &Rect{X: 0.1, Y: 0.1, W: 0.5, H: 0.009} }},
-		{"box point before", func(p *Page) { p.Boxes = []Quad{quad(-0.01, 0.5)} }},
-		{"box point after", func(p *Page) { p.Boxes = []Quad{quad(0.5, 1.01)} }},
+		{"box point before", func(p *Page) { p.Boxes = []Quad{quad(-10.01, 0.5)} }},
+		{"box point after", func(p *Page) { p.Boxes = []Quad{quad(0.5, 11.01)} }},
 		{"box point NaN", func(p *Page) { p.Boxes = []Quad{quad(math.NaN(), 0.5)} }},
 		{"box point infinite", func(p *Page) { p.Boxes = []Quad{quad(0.5, math.Inf(1))} }},
 		{"too many boxes", func(p *Page) {

@@ -396,7 +396,8 @@ async function showScanPath() {
 
 // saveScan saves the shown scan into the folder, or sends it to Paperless.
 // A 200 or a 202 forgets it: a send answered 202 is in Paperless's hands and
-// the server waits for it.
+// the server waits for it. A send that has questions answers 409; after a
+// yes it goes out again with sure=yes.
 async function saveScan(b) {
   const id = scanSession;
   if (!id) return;
@@ -412,9 +413,18 @@ async function saveScan(b) {
   scanHeld = true;
   showScanButtons();
   try {
-    const res = await post(`/scan/${encodeURIComponent(id)}/${paperless ? "send" : "save"}`, form);
-    const text = (await res.text()).trim();
-    const cls = res.headers.get("X-Skra-Class") ?? "bad";
+    const url = `/scan/${encodeURIComponent(id)}/${paperless ? "send" : "save"}`;
+    let res = await post(url, form);
+    let text = (await res.text()).trim();
+    let cls = res.headers.get("X-Skra-Class") ?? "bad";
+    if (paperless && res.status === 409 && res.headers.get("X-Skra-Question") === "1") {
+      const ok = await confirmBox("Send this scan?", text, "send anyway", "keep it", '#scan-save [data-scan="save"]');
+      if (!ok) return;
+      form.set("sure", "yes");
+      res = await post(url, form);
+      text = (await res.text()).trim();
+      cls = res.headers.get("X-Skra-Class") ?? "bad";
+    }
     if (!res.ok) {
       scanNote(text || `skrá answered ${res.status}.`, cls, "save-note");
       // A type or correspondent Paperless no longer has: the server dropped
