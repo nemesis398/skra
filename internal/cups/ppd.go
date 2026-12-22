@@ -3,25 +3,33 @@
 package cups
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Choice is one value an option of the queue offers, with the label from the
 // PPD.
 type Choice struct{ Value, Label string }
 
-// Size is a page size of the PPD by its name, in millimeters.
+// Size is a page size, in millimeters. Name is the label a person sees. For a
+// size a person added, a Margin of zero prints to the edge of the sheet
+// (borderless); a positive Margin keeps that much white on every side.
 type Size struct {
 	Name          string
 	Width, Height float64
+	Margin        float64
 }
 
 // QueueOptions are the choices the queue's PPD offers. Trays and Types are the
@@ -76,29 +84,39 @@ func mediaSize(media string) (w, h float64, ok bool) {
 // kilobytes, even with every page size a printer knows.
 const maxPPD = 4 << 20
 
+// PPD reads the queue's PPD from CUPS. A queue without a PPD gives nil and no
+// error. A PPD over 4 MiB is an error.
+func (c *Client) PPD(ctx context.Context, printer string) ([]byte, error) {
+	resp, err := c.raw(ctx, http.MethodGet, "/printers/"+url.PathEscape(printer)+".ppd", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrain))
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, httpFailure(resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPPD+1))
+	if err != nil {
+		return nil, notAnswered(err)
+	}
+	if len(data) > maxPPD {
+		return nil, errors.New("CUPS sent a PPD over 4 MiB; skrá does not read it")
+	}
+	return data, nil
+}
+
 // Options reads the queue's PPD from CUPS and returns the trays, paper types
 // and borderless page sizes it offers. A queue without a PPD gives empty
 // options and no error. A PPD over 4 MiB is an error. Lines the parser does
 // not understand are skipped, so a broken PPD never panics.
 func (c *Client) Options(ctx context.Context, printer string) (QueueOptions, error) {
-	resp, err := c.raw(ctx, http.MethodGet, "/printers/"+url.PathEscape(printer)+".ppd", nil, "")
+	data, err := c.PPD(ctx, printer)
 	if err != nil {
 		return QueueOptions{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrain))
-		return QueueOptions{}, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return QueueOptions{}, httpFailure(resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPPD+1))
-	if err != nil {
-		return QueueOptions{}, notAnswered(err)
-	}
-	if len(data) > maxPPD {
-		return QueueOptions{}, errors.New("CUPS sent a PPD over 4 MiB; skrá does not read it")
 	}
 	return queueOptionsFromPPD(string(data)), nil
 }
@@ -171,7 +189,7 @@ func queueOptionsFromPPD(ppd string) QueueOptions {
 	out.Types = defaultFirst(out.Types, typeDefault)
 	for _, name := range borderless {
 		if d, ok := dims[name]; ok {
-			out.Borderless = append(out.Borderless, Size{name, d[0] * 25.4 / 72, d[1] * 25.4 / 72})
+			out.Borderless = append(out.Borderless, Size{Name: name, Width: d[0] * 25.4 / 72, Height: d[1] * 25.4 / 72})
 		}
 	}
 	return out
@@ -288,4 +306,498 @@ func parseDimension(s string) (w, h float64, ok bool) {
 
 func validLength(v float64) bool {
 	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// ownPrefix marks page sizes a person added to a queue's PPD. The rest of the
+// name is the size in millimeters, with ".Borderless" when the paper has no
+// margins.
+const ownPrefix = "skra-"
+
+// AddSize returns the PPD with one entry for s in PageSize, PageRegion,
+// ImageableArea and PaperDimension. Everything else stays as it was. The
+// size is refused when it is outside the ParamCustomPageSize limits, when a
+// margin is smaller than the printer's own HWMargins, or when the PPD lacks
+// one of the four groups. Adding a size that is already there changes nothing.
+func AddSize(ppd []byte, s Size) ([]byte, error) {
+	if !validLength(s.Width) || !validLength(s.Height) {
+		return nil, errors.New("the paper size needs a width and height above zero")
+	}
+	if math.IsNaN(s.Margin) || math.IsInf(s.Margin, 0) || s.Margin < 0 {
+		return nil, errors.New("the margin cannot be below zero")
+	}
+	if err := checkPPDLabel(s.Name); err != nil {
+		return nil, err
+	}
+	s.Width, s.Height = roundTenth(s.Width), roundTenth(s.Height)
+
+	ls := parsePPDLines(ppd)
+	pageSize, okPS := findOpenGroup(ls, "PageSize")
+	pageRegion, okPR := findOpenGroup(ls, "PageRegion")
+	imageable, okIA := findFlatGroup(ls, "ImageableArea")
+	paperDim, okPD := findFlatGroup(ls, "PaperDimension")
+	for _, g := range []struct {
+		name string
+		ok   bool
+	}{{"PageSize", okPS}, {"PageRegion", okPR}, {"ImageableArea", okIA}, {"PaperDimension", okPD}} {
+		if !g.ok {
+			return nil, fmt.Errorf("the PPD has no %s group; skrá will not guess", g.name)
+		}
+	}
+
+	var wlim, hlim ppdLimit
+	ownMarginPt, hasOwnMargin := 0.0, false
+	for _, p := range ls {
+		if !p.ok {
+			continue
+		}
+		switch p.key {
+		case "ParamCustomPageSize":
+			mn, mx, ok := parseLimit(p.value)
+			if !ok {
+				continue
+			}
+			switch p.opt {
+			case "Width":
+				wlim = ppdLimit{mn, mx, true}
+			case "Height":
+				hlim = ppdLimit{mn, mx, true}
+			}
+		case "HWMargins":
+			if pt, ok := parseHWMargins(p.value); ok {
+				ownMarginPt, hasOwnMargin = pt, true
+			}
+		}
+	}
+	if !wlim.ok || !hlim.ok {
+		return nil, errors.New("the PPD gives no ParamCustomPageSize limits for width and height; skrá will not guess")
+	}
+
+	const ptSlack = 1e-6
+	wpt, hpt := mmToPt(s.Width), mmToPt(s.Height)
+	if wpt < wlim.min-ptSlack || wpt > wlim.max+ptSlack {
+		return nil, fmt.Errorf("the width %.2f mm is outside what the PPD allows (%.2f to %.2f mm)",
+			s.Width, wlim.min*25.4/72, wlim.max*25.4/72)
+	}
+	if hpt < hlim.min-ptSlack || hpt > hlim.max+ptSlack {
+		return nil, fmt.Errorf("the height %.2f mm is outside what the PPD allows (%.2f to %.2f mm)",
+			s.Height, hlim.min*25.4/72, hlim.max*25.4/72)
+	}
+	if s.Margin > 0 {
+		if ownMM := ownMarginPt * 25.4 / 72; hasOwnMargin && s.Margin+1e-6 < ownMM {
+			return nil, fmt.Errorf("the margin %.2f mm is smaller than the printer's own %.2f mm; use 0 for borderless or at least %.2f mm",
+				s.Margin, ownMM, ownMM)
+		}
+		if 2*s.Margin >= s.Width || 2*s.Margin >= s.Height {
+			return nil, fmt.Errorf("the margin %.2f mm leaves no room on a %.2f x %.2f mm sheet", s.Margin, s.Width, s.Height)
+		}
+	}
+
+	key := ownKey(s)
+	have := 0
+	for _, entries := range [][]int{pageSize.entries, pageRegion.entries, imageable.entries, paperDim.entries} {
+		if hasPPDEntry(ls, entries, key) {
+			have++
+		}
+	}
+	if have == 4 {
+		return append([]byte(nil), ppd...), nil
+	}
+	if have > 0 {
+		return nil, fmt.Errorf("the PPD has only part of the paper size %s; skrá will not change it", key)
+	}
+
+	dims := fmtPt(wpt) + " " + fmtPt(hpt)
+	page := fmt.Sprintf(`*PageSize %s: "<</PageSize[%s]>>setpagedevice"`, key, dims)
+	region := fmt.Sprintf(`*PageRegion %s: "<</PageSize[%s]>>setpagedevice"`, key, dims)
+	var area string
+	if s.Margin == 0 {
+		area = "0 0 " + fmtPt(wpt) + " " + fmtPt(hpt)
+	} else {
+		mpt := mmToPt(s.Margin)
+		area = fmt.Sprintf("%s %s %s %s", fmtPt(mpt), fmtPt(mpt),
+			fmtPt(mmToPt(s.Width-s.Margin)), fmtPt(mmToPt(s.Height-s.Margin)))
+	}
+	image := fmt.Sprintf(`*ImageableArea %s: "%s"`, key, area)
+	paper := fmt.Sprintf(`*PaperDimension %s: "%s"`, key, dims)
+
+	defaultEOL := "\n"
+	for _, p := range ls {
+		if p.eol != "" {
+			defaultEOL = p.eol
+			break
+		}
+	}
+	insert := func(before int, text string) ppdEdit {
+		if before < len(ls) {
+			e := defaultEOL
+			if before > 0 && ls[before-1].eol != "" {
+				e = ls[before-1].eol
+			} else if ls[before].eol != "" {
+				e = ls[before].eol
+			}
+			return ppdEdit{ls[before].start, []byte(text + e)}
+		}
+		if len(ls) > 0 && ls[len(ls)-1].eol != "" {
+			return ppdEdit{len(ppd), []byte(text + ls[len(ls)-1].eol)}
+		}
+		return ppdEdit{len(ppd), []byte(defaultEOL + text)}
+	}
+	if s.Name != "" {
+		// The label has a line of its own, as in the PPD CUPS makes for a
+		// driverless printer: the one behind the name may hold only ASCII.
+		page += cmp.Or(ls[pageSize.close].eol, defaultEOL) +
+			fmt.Sprintf(`*en_US.PageSize %s/%s: ""`, key, encodePPDLabel(s.Name))
+	}
+	edits := []ppdEdit{
+		insert(pageSize.close, page),
+		insert(pageRegion.close, region),
+		insert(imageable.entries[len(imageable.entries)-1]+1, image),
+		insert(paperDim.entries[len(paperDim.entries)-1]+1, paper),
+	}
+	sort.SliceStable(edits, func(i, j int) bool { return edits[i].offset < edits[j].offset })
+	var b bytes.Buffer
+	b.Grow(len(ppd) + 512)
+	pos := 0
+	for _, e := range edits {
+		b.Write(ppd[pos:e.offset])
+		b.Write(e.data)
+		pos = e.offset
+	}
+	b.Write(ppd[pos:])
+	return b.Bytes(), nil
+}
+
+// RemoveSize returns the PPD without the entries of s. A size that is the
+// queue's default cannot be removed.
+func RemoveSize(ppd []byte, s Size) ([]byte, error) {
+	key := ownKey(s)
+	ls := parsePPDLines(ppd)
+	for _, p := range ls {
+		if p.ok && p.key == "DefaultPageSize" && optionName(p.value) == key {
+			return nil, errors.New("the paper size is the default of the queue; choose another default first")
+		}
+	}
+	remove := make([]bool, len(ls))
+	for i, p := range ls {
+		if !p.ok {
+			continue
+		}
+		switch p.key {
+		case "PageSize", "en_US.PageSize", "PageRegion", "ImageableArea", "PaperDimension":
+			if p.opt == key {
+				remove[i] = true
+			}
+		}
+	}
+	last := len(ls) - 1
+	dropPrevEOL := last > 0 && remove[last] && ls[last].eol == "" && ls[last-1].eol != "" && !remove[last-1]
+	var b bytes.Buffer
+	b.Grow(len(ppd))
+	for i, p := range ls {
+		if remove[i] {
+			continue
+		}
+		if i == last-1 && dropPrevEOL {
+			b.Write(ppd[p.start : p.end-len(p.eol)])
+			continue
+		}
+		b.Write(ppd[p.start:p.end])
+	}
+	return b.Bytes(), nil
+}
+
+// OwnSizes returns the page sizes a person added to the PPD, in the order the
+// PPD lists them. The name is the label as the person wrote it.
+func OwnSizes(ppd []byte) []Size {
+	type own struct {
+		name       string
+		w, h       float64
+		borderless bool
+	}
+	var (
+		order   []string
+		info    = map[string]own{}
+		labels  = map[string]string{}
+		margins = map[string]float64{}
+	)
+	for _, p := range parsePPDLines(ppd) {
+		if !p.ok {
+			continue
+		}
+		switch p.key {
+		case "PageSize":
+			if _, seen := info[p.opt]; seen {
+				continue
+			}
+			w, h, borderless, ok := parseOwnKey(p.opt)
+			if !ok {
+				continue
+			}
+			order = append(order, p.opt)
+			info[p.opt] = own{decodePPDLabel(p.label), w, h, borderless}
+		case "en_US.PageSize":
+			labels[p.opt] = decodePPDLabel(p.label)
+		case "ImageableArea":
+			if _, _, _, ok := parseOwnKey(p.opt); !ok {
+				continue
+			}
+			f := strings.Fields(p.value)
+			if len(f) < 4 {
+				continue
+			}
+			llx, err := strconv.ParseFloat(f[0], 64)
+			if err != nil || math.IsNaN(llx) || math.IsInf(llx, 0) || llx < 0 {
+				continue
+			}
+			margins[p.opt] = roundMM(llx * 25.4 / 72)
+		}
+	}
+	out := make([]Size, 0, len(order))
+	for _, key := range order {
+		o := info[key]
+		margin := 0.0
+		if !o.borderless {
+			margin = margins[key]
+		}
+		out = append(out, Size{Name: cmp.Or(labels[key], o.name), Width: o.w, Height: o.h, Margin: margin})
+	}
+	return out
+}
+
+func ownKey(s Size) string {
+	suffix := ""
+	if s.Margin == 0 {
+		suffix = ".Borderless"
+	}
+	return ownPrefix + formatMM(roundTenth(s.Width)) + "x" + formatMM(roundTenth(s.Height)) + suffix
+}
+
+func parseOwnKey(name string) (w, h float64, borderless, ok bool) {
+	if !strings.HasPrefix(name, ownPrefix) {
+		return 0, 0, false, false
+	}
+	rest := strings.TrimPrefix(name, ownPrefix)
+	if strings.HasSuffix(rest, ".Borderless") {
+		borderless = true
+		rest = strings.TrimSuffix(rest, ".Borderless")
+	}
+	ws, hs, found := strings.Cut(rest, "x")
+	if !found {
+		return 0, 0, false, false
+	}
+	w, err1 := strconv.ParseFloat(ws, 64)
+	h, err2 := strconv.ParseFloat(hs, 64)
+	if err1 != nil || err2 != nil || !validLength(w) || !validLength(h) {
+		return 0, 0, false, false
+	}
+	return w, h, borderless, true
+}
+
+func formatMM(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+func mmToPt(v float64) float64 { return v * 72 / 25.4 }
+
+func fmtPt(v float64) string {
+	if v == 0 {
+		return "0"
+	}
+	return strconv.FormatFloat(v, 'f', 12, 64)
+}
+
+// roundTenth rounds to a tenth of a millimeter, which is finer than any feed
+// and keeps the name of a size short, as CUPS cuts it after 40 characters.
+func roundTenth(v float64) float64 { return math.Round(v*10) / 10 }
+
+func roundMM(v float64) float64 { return math.Round(v*1e9) / 1e9 }
+
+// maxPPDLabel is what CUPS keeps of a label, in bytes.
+const maxPPDLabel = 80
+
+// checkPPDLabel refuses control characters, which no PPD line can carry, and
+// a label that CUPS would cut. One outside ASCII is encoded, not refused.
+func checkPPDLabel(s string) error {
+	if !utf8.ValidString(s) {
+		return errors.New("the paper size name is not valid text")
+	}
+	if len(s) > maxPPDLabel {
+		return errors.New("the paper size name is too long")
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return errors.New("the paper size name contains a control character")
+		}
+	}
+	return nil
+}
+
+// encodePPDLabel writes a label in the PPD form. Quotes, colons, slashes,
+// backslashes, angle brackets and bytes outside ASCII become <hh>, as the PPD
+// specification allows.
+func encodePPDLabel(s string) string {
+	const special = `":/\<>`
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 0x20 && r <= 0x7e && !strings.ContainsRune(special, r) {
+			b.WriteRune(r)
+			continue
+		}
+		for _, c := range []byte(string(r)) {
+			fmt.Fprintf(&b, "<%02X>", c)
+		}
+	}
+	return b.String()
+}
+
+// decodePPDLabel reads the <hh> escapes of a PPD label back.
+func decodePPDLabel(s string) string {
+	if !strings.ContainsRune(s, '<') {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '<' && i+3 < len(s) && s[i+3] == '>' {
+			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 4
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+type ppdLine struct {
+	start, end int
+	text, eol  string
+}
+
+type parsedPPDLine struct {
+	ppdLine
+	key, opt, label, value string
+	ok                     bool
+}
+
+func parsePPDLines(ppd []byte) []parsedPPDLine {
+	var out []parsedPPDLine
+	for start := 0; start < len(ppd); {
+		i := bytes.IndexByte(ppd[start:], '\n')
+		end := len(ppd)
+		eol := ""
+		if i >= 0 {
+			end = start + i + 1
+			eol = "\n"
+			if end-2 >= start && ppd[end-2] == '\r' {
+				eol = "\r\n"
+			}
+		}
+		ln := ppdLine{start: start, end: end, text: string(ppd[start : end-len(eol)]), eol: eol}
+		p := parsedPPDLine{ppdLine: ln}
+		s := strings.TrimSpace(ln.text)
+		if strings.HasPrefix(s, "*") && !strings.HasPrefix(s, "*%") {
+			p.key, p.opt, p.label, p.value, p.ok = parsePPDLine(s[1:])
+		}
+		out = append(out, p)
+		start = end
+	}
+	return out
+}
+
+type ppdGroup struct {
+	close   int
+	entries []int
+}
+
+func findOpenGroup(ls []parsedPPDLine, name string) (ppdGroup, bool) {
+	open, close := -1, -1
+	for i, p := range ls {
+		if !p.ok {
+			continue
+		}
+		if open < 0 {
+			if p.key == "OpenUI" && p.opt == "*"+name {
+				open = i
+			}
+			continue
+		}
+		if p.key == "CloseUI" && optionName(p.value) == "*"+name {
+			close = i
+			break
+		}
+	}
+	if open < 0 || close < 0 {
+		return ppdGroup{}, false
+	}
+	g := ppdGroup{close: close}
+	for i := open + 1; i < close; i++ {
+		if ls[i].ok && ls[i].key == name && ls[i].opt != "" {
+			g.entries = append(g.entries, i)
+		}
+	}
+	return g, true
+}
+
+func findFlatGroup(ls []parsedPPDLine, name string) (ppdGroup, bool) {
+	var g ppdGroup
+	for i, p := range ls {
+		if p.ok && p.key == name && p.opt != "" {
+			g.entries = append(g.entries, i)
+		}
+	}
+	if len(g.entries) == 0 {
+		return ppdGroup{}, false
+	}
+	return g, true
+}
+
+func hasPPDEntry(ls []parsedPPDLine, entries []int, key string) bool {
+	for _, i := range entries {
+		if ls[i].opt == key {
+			return true
+		}
+	}
+	return false
+}
+
+type ppdLimit struct {
+	min, max float64
+	ok       bool
+}
+
+func parseLimit(value string) (min, max float64, ok bool) {
+	f := strings.Fields(value)
+	if len(f) < 4 || f[1] != "points" {
+		return 0, 0, false
+	}
+	mn, err1 := strconv.ParseFloat(f[2], 64)
+	mx, err2 := strconv.ParseFloat(f[3], 64)
+	if err1 != nil || err2 != nil || mn <= 0 || mx < mn || math.IsNaN(mn) || math.IsNaN(mx) ||
+		math.IsInf(mn, 0) || math.IsInf(mx, 0) {
+		return 0, 0, false
+	}
+	return mn, mx, true
+}
+
+func parseHWMargins(value string) (float64, bool) {
+	f := strings.Fields(value)
+	if len(f) != 4 {
+		return 0, false
+	}
+	max := 0.0
+	for _, s := range f {
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		if v > max {
+			max = v
+		}
+	}
+	return max, true
+}
+
+type ppdEdit struct {
+	offset int
+	data   []byte
 }
