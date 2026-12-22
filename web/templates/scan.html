@@ -23,12 +23,15 @@
 {{end}}<div class="panel" id="scan-save" hidden>
   {{if .Paperless}}<div class="frow" id="scan-dest"><span class="k">save to</span><span>{{template "seg" .Dest}}</span><span class="hint"><span class="src" data-from="destination"></span></span></div>
   {{end}}<div class="frow"><label class="k" for="scan-title">title</label><input class="f" id="scan-title" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="the date and time stand in for an empty title"><span class="hint"><span class="src" data-from="title"></span></span></div>
+  <div class="frow" id="scan-split-row"{{if .Paperless}} data-dest="folder"{{end}} hidden><label class="k" for="scan-split-name">names</label><input class="f" id="scan-split-name" name="split_name" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="{title} {n}"><span class="hint"><span>{title}, {date}, {n} or {asn}</span><span class="src" data-from="split_name"></span></span></div>
+  <div class="frow" id="scan-one-row"{{if .Paperless}} data-dest="folder"{{end}} hidden><span class="k"></span><label class="chk"><input type="checkbox" id="scan-one" name="one"> as one file</label><span class="hint"></span></div>
   {{if or (gt (len .Folders) 1) .Picker}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><label class="k" for="scan-folder">folder</label><select class="f" name="path" id="scan-folder"{{if .Picker}} data-picker="1"{{end}}>{{range .Folders}}<option value="{{.Value}}">{{.Name}}</option>{{end}}{{if .Picker}}<option value="" data-more="1">another folder …</option>{{end}}</select><span class="hint"><span class="src" data-from="folder"></span></span></div>
   {{end}}<div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">format</span><span>{{template "seg" .Format}}</span><span class="hint"><span>PNG and JPEG give a file a page</span><span class="src" data-from="format"></span></span></div>
   <div class="frow"{{if .Paperless}} data-dest="folder"{{end}}><span class="k">saves</span><span class="path" id="scan-path">{{.Folder}}</span></div>
   {{if .Paperless}}<div id="scan-paperless-slot" hidden></div>
   {{end}}<div class="scanmsg" id="save-note" hidden></div>
   <div class="row"><button type="button" class="btn" data-scan="discard" data-confirm-title="Discard this scan?">discard</button>{{if .Presets}}<button type="button" class="btn" data-scan="preset" title="Keep these settings as a preset">save as preset</button>{{end}}<button type="button" class="btn go" data-scan="save">save</button></div>
+  {{if .Paperless}}<div class="scanmsg" id="scan-split-note" hidden><span id="scan-paperless-split" hidden>Paperless splits this at its stickers and separator sheets.</span> <span id="scan-paperless-marks" hidden>Paperless does not see the marks you set here.</span></div>{{end}}
 </div>{{if .Picker}}<div class="dialog" id="folder-panel" role="dialog" aria-modal="true" aria-labelledby="folder-panel-title" hidden>
   <h4 id="folder-panel-title">another folder</h4>
   <div id="folder-view"><span class="wait">looking for folders</span></div>
@@ -89,11 +92,11 @@
      Each page is its picture, turned by a class, with its number under it,
      and a click on it opens the viewer; turn and drop show while no scan
      runs. */}}
-{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-docs="{{.Docs}}" data-split="{{if .SplitPoints}}true{{end}}" data-marks="{{if .HandMarks}}true{{end}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 {{range .Needs}}<div class="scanmsg need">{{.Text}}{{if .URL}} <a href="{{.URL}}">open</a>{{end}}</div>
 {{end}}<div class="strip">
-{{- range .Pages}}<div class="pg" draggable="true"{{if .Skip}} data-left-out="true"{{end}}>
+{{- range .Pages}}<div class="pg" draggable="true"{{if .Skip}} data-left-out="true"{{end}}{{if .Starts}} data-starts="true"{{end}}>
 {{- /* the picture opens the large view */ -}}
 <button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" data-view="{{.View}}" alt="page {{.N}}"></button>
 {{- ""}}<div class="pgbar">
@@ -103,7 +106,7 @@
 {{- ""}}<button type="button" data-scan="drop" data-n="{{.N}}" title="Drop page {{.N}}" aria-label="Drop page {{.N}}"><i>&#xF0156;</i></button>{{end -}}
 </div>
 {{- if .Skip}}<div class="pgskip">{{if .Blank}}blank, left out{{else}}left out{{end}}</div>{{end -}}
-{{- if not $running}}<div class="pgact"><button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
+{{- if not $running}}<div class="pgact">{{if .CanStart}}<button type="button" class="btn sm{{if .Starts}} on{{end}}" data-scan="mark" data-n="{{.N}}" data-start="{{if .Starts}}false{{else}}true{{end}}" aria-pressed="{{.Starts}}" title="Page {{.N}} starts a new document">starts a document</button>{{end}}<button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
 {{- if .ASN}}<div class="pgasn">ASN {{.ASN}}</div>{{end -}}
 {{- if eq .Sheet "found"}}<div class="pgsize">automatic size</div>{{end -}}
 </div>{{end}}

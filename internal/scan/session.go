@@ -96,10 +96,11 @@ type Page struct {
 	Blank            bool    `json:",omitempty"` // looked at and found blank, which may have left it out
 	BlankLook        bool    `json:",omitempty"` // still to be looked at for being blank
 
-	ASN        int  `json:",omitempty"` // archive serial number of a code on the page
-	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
-	Separator  bool `json:",omitempty"` // the page is a separator sheet
-	CodesRead  bool `json:",omitempty"` // the codes have been read
+	ASN        int    `json:",omitempty"`     // archive serial number of a code on the page
+	CodeBroken bool   `json:",omitempty"`     // a code was seen but could not be read
+	Separator  bool   `json:",omitempty"`     // the page is a separator sheet
+	CodesRead  bool   `json:",omitempty"`     // the codes have been read
+	Mark       string `json:"mark,omitempty"` // what a person set: "" or "start" or "join"
 
 	// Sheet is the state of finding the edge of an automatic-size scan:
 	// "" nothing to do, "want" to look, "found" cropped, "unsure" left whole.
@@ -449,6 +450,55 @@ func (s *Session) OutPages() []Page {
 		}
 	}
 	return out
+}
+
+// Documents returns the pages that go out, in the documents they make. A
+// skipped page and a separator sheet are in no document. A document begins
+// at a page marked start, at a page holding an ASN, or right after a
+// separator sheet, which a skipped blank page in between does not swallow.
+// The first page always begins one, and join changes nothing there.
+func (s *Session) Documents() [][]Page {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var docs [][]Page
+	var cur []Page
+	afterSep := false
+	for _, p := range s.Pages {
+		if p.Separator {
+			if len(cur) > 0 {
+				docs = append(docs, cur)
+				cur = nil
+			}
+			afterSep = true
+			continue
+		}
+		if p.Skip {
+			continue
+		}
+		first := len(docs) == 0 && len(cur) == 0
+		start := false
+		switch p.Mark {
+		case "start":
+			start = true
+		case "join":
+			start = false
+		default:
+			start = p.ASN > 0 || afterSep
+		}
+		if first {
+			start = true
+		}
+		afterSep = false
+		if start && len(cur) > 0 {
+			docs = append(docs, cur)
+			cur = nil
+		}
+		cur = append(cur, p)
+	}
+	if len(cur) > 0 {
+		docs = append(docs, cur)
+	}
+	return docs
 }
 
 // clonePage copies a page and its edits, so a failed change can be rolled
@@ -1013,6 +1063,7 @@ func splitPages(p Page, firstFile, secondFile string) (Page, Page, error) {
 		q.ASN, q.CodeBroken, q.Separator, q.CodesRead = 0, false, false, false
 		q.Sheet = ""
 	}
+	second.Mark = "" // only the first half starts what the page started
 	if err := checkPage(first); err != nil {
 		return Page{}, Page{}, err
 	}

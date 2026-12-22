@@ -119,7 +119,7 @@ func TestSplitHalves(t *testing.T) {
 					}
 				}
 				folder := t.TempDir()
-				paths, err := Save(s, folder, "Split", "png", saveNow)
+				paths, err := Save(s, folder, "Split", "png", [][]Page{s.OutPages()}, nil, saveNow)
 				if err != nil {
 					t.Fatal(err)
 				}

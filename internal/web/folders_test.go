@@ -41,9 +41,9 @@ func TestSaveIntoAPickedFolder(t *testing.T) {
 	scans := filepath.Join(home, "Scans")
 
 	var asked string
-	saveScanFiles = func(s *scan.Session, folder, title, format string, now time.Time) ([]string, error) {
+	saveScanFiles = func(s *scan.Session, folder, title, format string, docs [][]scan.Page, names []string, now time.Time) ([]string, error) {
 		asked = folder
-		return scan.Save(s, folder, title, format, now)
+		return scan.Save(s, folder, title, format, docs, names, now)
 	}
 	t.Cleanup(func() { saveScanFiles = scan.Save })
 
@@ -91,8 +91,8 @@ func TestSaveIntoAPickedFolder(t *testing.T) {
 				t.Errorf("missing %s: %v", name, err)
 			}
 		}
-		if e := lastEvent(t, rig.s); e.Action != "scan.save" || !strings.Contains(e.Target, filepath.Join(picked, "2026-11-14 Y 2."+ext)) {
-			t.Errorf("logged %+v, want the picked paths", e)
+		if e := lastEvent(t, rig.s); e.Action != "scan.save" || e.Target != filepath.Join(picked, "2026-11-14 Y 1."+ext)+" and 1 more" {
+			t.Errorf("logged %+v, want the first picked path and how many follow", e)
 		}
 	}
 

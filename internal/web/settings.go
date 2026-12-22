@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nemesis398/skra/internal/presets"
+	"github.com/nemesis398/skra/internal/scan"
 )
 
 // The Settings tab. Its preset part reads presets.json on every request, as
@@ -480,6 +481,11 @@ func fieldValue(fd presets.Field, v string) (json.RawMessage, string) {
 	}
 	if v = strings.TrimSpace(v); v == "" {
 		return json.RawMessage("null"), ""
+	}
+	if fd.Key == "split_name" {
+		if err := scan.CheckSplitName(v); err != nil {
+			return nil, err.Error()
+		}
 	}
 	return jsonText(v), ""
 }

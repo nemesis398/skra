@@ -12,7 +12,7 @@
 // that needs another scanner switches to it and waits for its form first, and
 // fills only when the form is there; a newer pick drops an older one.
 const presetSep = "\x1f";
-const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
+const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "destination", "folder", "format", "title", "split_name", "document_type", "correspondent"];
 let presetValue = ""; // the pick whose values are in the form; "" for none
 let presetPath = [];
 let presetStamp = "";
@@ -43,6 +43,7 @@ const presetRead = {
   folder: () => $("scan-folder")?.value ?? null,
   format: () => groupOn("#scan-save", "format"),
   title: () => $("scan-title")?.value ?? null,
+  split_name: () => $("scan-split-name")?.value ?? null,
   document_type: () => {
     const o = paperlessLists() ? $("paperless-type").selectedOptions[0] : null;
     return o ? (o.value ? o.textContent : "") : null;
@@ -59,6 +60,7 @@ const presetDefault = {
   resolution: () => groupWas("#scan-form", "resolution"),
   size: () => groupWas("#scan-form", "size"),
   format: () => groupWas("#scan-save", "format"),
+  split_name: () => "",
   destination: () => (!$("scan-dest") ? null : remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
   folder: () => {
     const f = $("scan-folder");
@@ -111,6 +113,12 @@ const presetWrite = {
   },
   title: (v) => {
     $("scan-title").value = v;
+    return true;
+  },
+  split_name: (v) => {
+    const input = $("scan-split-name");
+    if (!input) return false;
+    input.value = v;
     return true;
   },
   document_type: (v) => {
@@ -709,7 +717,7 @@ document.addEventListener("click", (e) => {
     dropPreset(); // the form comes back with its defaults
     loadScanners();
   } else if (act === "view") openViewer(Number(b.dataset.n));
-  else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip") editPage(b);
+  else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip" || act === "mark") editPage(b);
   else if (act === "save") saveScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
@@ -739,11 +747,12 @@ document.addEventListener("change", (e) => {
     remember("skra.scan.folder", e.target.value);
     showScanPath();
   }
+  if (e.target.id === "scan-one") showScanPath();
   refreshSources();
 });
 document.addEventListener("input", (e) => {
   if (e.target.closest("#preset-panel")) presetPanelEdited();
-  if (e.target.id === "scan-title") showScanPath();
+  if (e.target.id === "scan-title" || e.target.id === "scan-split-name") showScanPath();
   if (e.target.id === "paperless-correspondent") showNewMark();
   refreshSources();
 });
