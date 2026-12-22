@@ -23,6 +23,12 @@ type Rect struct{ X, Y, W, H float64 }
 // width and height.
 type Quad [4]Point
 
+// boxReach is how far a corner of a box may lie outside the picture, in
+// fractions of it. A box drawn over the edge of a straightened page has corners
+// out there; pulled in to the edge they would bend its sides and uncover part
+// of what it hides.
+const boxReach = 10
+
 // maxBoxes is how many boxes one page may carry.
 const maxBoxes = 200
 
@@ -176,9 +182,9 @@ func (p Page) FromSource(v Point) Point {
 	return rotateForward(Point{X: x, Y: y}, p.Rotate)
 }
 
-// checkPage checks the edits of a page: every number is finite, the crop and
-// the boxes lie inside the picture, the crop keeps at least one percent in
-// each direction, and a page carries at most maxBoxes boxes.
+// checkPage checks the edits of a page: every number is finite, the crop lies
+// inside the picture and keeps at least one percent in each direction, and a
+// page carries at most maxBoxes boxes, none more than boxReach outside.
 func checkPage(p Page) error {
 	if !finite(p.Straighten) {
 		return errors.New("scan: the straighten angle is not a number")
@@ -200,14 +206,13 @@ func checkPage(p Page) error {
 	if len(p.Boxes) > maxBoxes {
 		return errors.New("scan: a page holds at most 200 boxes")
 	}
-	const eps = 1e-9
 	for _, q := range p.Boxes {
 		for _, pt := range q {
 			if !finite(pt.X) || !finite(pt.Y) {
 				return errors.New("scan: a box corner is not a number")
 			}
-			if pt.X < -eps || pt.X > 1+eps || pt.Y < -eps || pt.Y > 1+eps {
-				return errors.New("scan: a box must lie inside the picture")
+			if pt.X < -boxReach || pt.X > 1+boxReach || pt.Y < -boxReach || pt.Y > 1+boxReach {
+				return errors.New("scan: a box lies too far outside the picture")
 			}
 		}
 	}

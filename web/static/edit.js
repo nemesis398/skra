@@ -1,0 +1,650 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+"use strict";
+
+// --- crop, straighten and black out in the viewer ---
+// The overlay lies over the page as shown. Crop draws a frame on the
+// straightened, uncropped picture and posts it in the fractions of that page;
+// black out sends a dragged box in the fractions of the cropped page it is
+// drawn on. Straighten sends the new angle to one decimal. Pointer events
+// cover mouse, touch and pen, and every handle is a button that moves with
+// the arrow keys, faster with Shift.
+let editData = { straighten: 0, crop: null, boxes: [] };
+let editLoadedFor = "";
+let editLoading = 0;
+let cropRect = null;
+let selectedBox = -1;
+let drag = null;
+let angleBusy = false;
+
+const CROP_HANDLES = [
+  ["nw", "Move the top left corner"],
+  ["n", "Move the top edge"],
+  ["ne", "Move the top right corner"],
+  ["e", "Move the right edge"],
+  ["se", "Move the bottom right corner"],
+  ["s", "Move the bottom edge"],
+  ["sw", "Move the bottom left corner"],
+  ["w", "Move the left edge"],
+];
+
+const editOverlay = () => $("viewer-overlay");
+
+function editPageNow() {
+  const job = shownJob();
+  if (!viewerAt || !job) return null;
+  const img = document.querySelectorAll("#scan-job .pg .th img")[viewerAt - 1];
+  if (!img) return null;
+  const src = img.getAttribute("src") || "";
+  const params = new URL(src, location.href).searchParams;
+  return { id: job.dataset.session, n: viewerAt, file: params.get("f") ?? "", thumb: src };
+}
+
+function editStamp(page) {
+  return `${page.id}:${page.n}:${page.thumb}`;
+}
+
+// rawEditURL is the straightened, uncropped picture with the boxes painted
+// in, which the crop tool draws on.
+function rawEditURL(page) {
+  const u = new URL(page.thumb, location.href);
+  u.searchParams.set("raw", "1");
+  u.searchParams.set("straighten", "1");
+  return u.pathname + u.search;
+}
+
+function showEditNote(text, cls = "") {
+  const el = $("viewer-edit-note");
+  if (!el) return;
+  el.textContent = text;
+  el.className = cls ? `scanmsg ${cls}` : "scanmsg";
+  el.hidden = !text;
+}
+
+// showToolButtons fits the tool row to the open tool and the scan's state.
+function showToolButtons() {
+  const tools = $("viewer-tools");
+  if (!tools) return;
+  const active = Boolean(viewerTool);
+  for (const b of tools.querySelectorAll('[data-edit="crop"], [data-edit="black"]')) {
+    const on = b.dataset.edit === viewerTool;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    b.disabled = scanRunning || scanHeld;
+  }
+  const cropOpen = viewerTool === "crop";
+  for (const b of tools.querySelectorAll('[data-edit="apply"], [data-edit="cancel"], [data-edit="whole"]')) {
+    b.hidden = !cropOpen;
+    b.disabled = scanHeld;
+  }
+  const lockAngle = scanRunning || scanHeld || angleBusy || active;
+  const angle = $("viewer-angle");
+  if (angle) {
+    angle.disabled = lockAngle;
+    if (!lockAngle && document.activeElement !== angle) angle.value = editData.straighten.toFixed(1);
+  }
+  for (const b of tools.querySelectorAll('[data-edit="angle"]')) b.disabled = lockAngle;
+}
+
+async function refreshEdits(force = false) {
+  const page = editPageNow();
+  if (!page) return false;
+  const stamp = editStamp(page);
+  if (!force && stamp === editLoadedFor) return true;
+  const mine = ++editLoading;
+  try {
+    const res = await fetch(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/edits`, { cache: "no-store" });
+    const text = await res.text();
+    if (mine !== editLoading) return false;
+    if (!res.ok) {
+      showEditNote(text.trim() || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return false;
+    }
+    const data = JSON.parse(text);
+    editData = {
+      straighten: Number(data.straighten) || 0,
+      crop: data.crop && typeof data.crop === "object" ? data.crop : null,
+      boxes: Array.isArray(data.boxes) ? data.boxes : [],
+    };
+    editLoadedFor = stamp;
+    const angle = $("viewer-angle");
+    if (angle && !angleBusy && document.activeElement !== angle) angle.value = editData.straighten.toFixed(1);
+    if (viewerTool === "black") drawOverlay();
+    return true;
+  } catch (err) {
+    if (mine === editLoading) showEditNote("Could not reach skrá. Is it still running?", "bad");
+    return false;
+  }
+}
+
+// editRequest posts an edit and shows its sentence. It leaves the tool as it
+// is; the caller redraws what changed.
+async function editRequest(url, fields) {
+  try {
+    const res = await post(url, fields);
+    const text = (await res.text()).trim();
+    if (!res.ok) {
+      showEditNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return false;
+    }
+    showEditNote("");
+    if (text) say(text, false);
+    return true;
+  } catch (err) {
+    showEditNote("Could not reach skrá. Is it still running?", "bad");
+    return false;
+  }
+}
+
+// fractions writes a rectangle as a form takes it: x and y first, and the size
+// so that the far edge never passes the page's by a rounded digit.
+function fractions(r) {
+  const cut = (v) => Math.floor(v * 1e6) / 1e6;
+  const x = cut(r.x);
+  const y = cut(r.y);
+  return { x, y, w: cut(Math.min(r.x + r.w, 1) - x), h: cut(Math.min(r.y + r.h, 1) - y) };
+}
+
+function pct(v) {
+  return `${(v * 100).toFixed(4)}%`;
+}
+
+function placeRect(el, r) {
+  el.style.left = pct(r.x);
+  el.style.top = pct(r.y);
+  el.style.width = pct(r.w);
+  el.style.height = pct(r.h);
+}
+
+function clamp(v, lo, hi) {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+function pointIn(e, box) {
+  if (!box.width || !box.height) return { x: 0, y: 0 };
+  return {
+    x: clamp((e.clientX - box.left) / box.width, 0, 1),
+    y: clamp((e.clientY - box.top) / box.height, 0, 1),
+  };
+}
+
+function buildCropOverlay(o) {
+  if (!cropRect) return;
+  o.replaceChildren();
+  const frame = document.createElement("div");
+  frame.className = "crop-frame";
+  frame.id = "crop-frame";
+  frame.addEventListener("pointerdown", (e) => {
+    if (viewerTool !== "crop" || !cropRect) return;
+    e.preventDefault();
+    e.stopPropagation();
+    beginDrag(e, "crop-move", "", frame);
+  });
+  for (const [id, label] of CROP_HANDLES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "crop-handle";
+    b.dataset.handle = id;
+    b.setAttribute("aria-label", label);
+    b.addEventListener("pointerdown", (e) => {
+      if (viewerTool !== "crop" || !cropRect) return;
+      e.stopPropagation();
+      e.preventDefault();
+      beginDrag(e, "crop-resize", id, b);
+    });
+    b.addEventListener("keydown", (e) => onCropKey(e, id));
+    b.addEventListener("click", (e) => e.preventDefault());
+    frame.append(b);
+  }
+  o.append(frame);
+  updateCropFrame();
+}
+
+function updateCropFrame() {
+  const frame = $("crop-frame");
+  if (!frame || !cropRect) return;
+  placeRect(frame, cropRect);
+}
+
+function resizeCrop(r, handle, dx, dy) {
+  const minSize = 0.011; // the server keeps at least 0.01, and fractions rounds down
+  let x = r.x;
+  let y = r.y;
+  let w = r.w;
+  let h = r.h;
+  if (handle.includes("w")) {
+    const nx = clamp(r.x + dx, 0, r.x + r.w - minSize);
+    x = nx;
+    w = r.x + r.w - nx;
+  }
+  if (handle.includes("e")) {
+    const nr = clamp(r.x + r.w + dx, r.x + minSize, 1);
+    w = nr - r.x;
+  }
+  if (handle.includes("n")) {
+    const ny = clamp(r.y + dy, 0, r.y + r.h - minSize);
+    y = ny;
+    h = r.y + r.h - ny;
+  }
+  if (handle.includes("s")) {
+    const nb = clamp(r.y + r.h + dy, r.y + minSize, 1);
+    h = nb - r.y;
+  }
+  return { x, y, w, h };
+}
+
+// moveCropHandle moves one handle in the fractions of the page. A handle on
+// an edge moves the whole frame along the axis it cannot resize.
+function moveCropHandle(handle, dx, dy) {
+  if (!cropRect) return;
+  if (dx !== 0) {
+    if (handle.includes("w") || handle.includes("e")) {
+      cropRect = resizeCrop(cropRect, handle, dx, 0);
+    } else {
+      cropRect = { ...cropRect, x: clamp(cropRect.x + dx, 0, 1 - cropRect.w) };
+    }
+  }
+  if (dy !== 0) {
+    if (handle.includes("n") || handle.includes("s")) {
+      cropRect = resizeCrop(cropRect, handle, 0, dy);
+    } else {
+      cropRect = { ...cropRect, y: clamp(cropRect.y + dy, 0, 1 - cropRect.h) };
+    }
+  }
+  updateCropFrame();
+}
+
+function onCropKey(e, handle) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const step = e.shiftKey ? 0.05 : 0.01;
+  let dx = 0;
+  let dy = 0;
+  if (e.key === "ArrowLeft") dx = -step;
+  else if (e.key === "ArrowRight") dx = step;
+  else if (e.key === "ArrowUp") dy = -step;
+  else if (e.key === "ArrowDown") dy = step;
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+  moveCropHandle(handle, dx, dy);
+}
+
+function boxCoords(point) {
+  const c = editData.crop || { x: 0, y: 0, w: 1, h: 1 };
+  if (!(c.w > 0 && c.h > 0)) return null;
+  return { x: (point.x - c.x) / c.w, y: (point.y - c.y) / c.h };
+}
+
+function displayedBox(box) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of box) {
+    const p = boxCoords(pt);
+    if (!p) return null;
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y);
+    maxY = Math.max(maxY, p.y);
+  }
+  const x = clamp(minX, 0, 1);
+  const y = clamp(minY, 0, 1);
+  const x2 = clamp(maxX, 0, 1);
+  const y2 = clamp(maxY, 0, 1);
+  if (x2 <= x || y2 <= y) return null;
+  return { x, y, w: x2 - x, h: y2 - y };
+}
+
+function buildBlackOverlay(o) {
+  o.replaceChildren();
+  editData.boxes.forEach((box, i) => {
+    const r = displayedBox(box);
+    if (!r) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "blackbox";
+    b.dataset.box = String(i);
+    b.setAttribute("aria-label", `Black box ${i + 1}`);
+    b.classList.toggle("selected", i === selectedBox);
+    placeRect(b, r);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectBox(i);
+    });
+    o.append(b);
+  });
+}
+
+function paintSelection() {
+  const o = editOverlay();
+  if (!o) return;
+  for (const b of o.querySelectorAll(".blackbox")) {
+    b.classList.toggle("selected", Number(b.dataset.box) === selectedBox);
+  }
+}
+
+function selectBox(i) {
+  selectedBox = i;
+  paintSelection();
+}
+
+function buildCropFrameForTool() {
+  const o = editOverlay();
+  if (!o || viewerTool !== "crop") return;
+  if (!$("crop-frame")) buildCropOverlay(o);
+  else updateCropFrame();
+}
+
+function drawOverlay() {
+  const o = editOverlay();
+  if (!o) return;
+  if (!viewerTool) {
+    o.hidden = true;
+    o.replaceChildren();
+    return;
+  }
+  o.hidden = false;
+  if (viewerTool === "crop") buildCropFrameForTool();
+  else if (viewerTool === "black") buildBlackOverlay(o);
+}
+
+function beginDrag(e, kind, handle, el) {
+  const pageEl = $("viewer-page");
+  if (!pageEl) return;
+  const p = pointIn(e, pageEl.getBoundingClientRect());
+  drag = {
+    kind,
+    handle,
+    pointerId: e.pointerId,
+    startX: p.x,
+    startY: p.y,
+    rect: kind === "black" ? null : { ...cropRect },
+    temp: null,
+  };
+  if (el && el.setPointerCapture) {
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch (err) {}
+  }
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+  window.addEventListener("pointercancel", onPointerCancel);
+}
+
+function stopDrag() {
+  window.removeEventListener("pointermove", onPointerMove);
+  window.removeEventListener("pointerup", onPointerUp);
+  window.removeEventListener("pointercancel", onPointerCancel);
+  drag = null;
+}
+
+function rectBetween(x1, y1, x2, y2) {
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    w: Math.abs(x2 - x1),
+    h: Math.abs(y2 - y1),
+  };
+}
+
+function onPointerMove(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const pageEl = $("viewer-page");
+  if (!pageEl) return;
+  const p = pointIn(e, pageEl.getBoundingClientRect());
+  if (drag.kind === "black") {
+    drag.rect = rectBetween(drag.startX, drag.startY, p.x, p.y);
+    if (drag.temp) placeRect(drag.temp, drag.rect);
+    return;
+  }
+  if (!cropRect) return;
+  const dx = p.x - drag.startX;
+  const dy = p.y - drag.startY;
+  if (drag.kind === "crop-move") {
+    const r = drag.rect;
+    cropRect = {
+      x: clamp(r.x + dx, 0, 1 - r.w),
+      y: clamp(r.y + dy, 0, 1 - r.h),
+      w: r.w,
+      h: r.h,
+    };
+  } else {
+    cropRect = resizeCrop(drag.rect, drag.handle, dx, dy);
+  }
+  updateCropFrame();
+}
+
+function onPointerUp(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const d = drag;
+  stopDrag();
+  if (d.kind !== "black") return;
+  if (d.temp) d.temp.remove();
+  if (d.rect && d.rect.w >= 0.005 && d.rect.h >= 0.005) addBlackBox(d.rect);
+}
+
+function onPointerCancel(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const d = drag;
+  stopDrag();
+  if (d.temp) d.temp.remove();
+}
+
+function startBlackDrag(e) {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  e.preventDefault();
+  selectedBox = -1;
+  paintSelection();
+  const o = editOverlay();
+  if (!o) return;
+  const temp = document.createElement("div");
+  temp.className = "blackdrag";
+  o.append(temp);
+  beginDrag(e, "black", "", o);
+  if (drag) drag.temp = temp;
+}
+
+function endEditTool() {
+  if (drag && drag.temp) drag.temp.remove();
+  stopDrag();
+  viewerTool = "";
+  viewerSrcOverride = null;
+  cropRect = null;
+  selectedBox = -1;
+  showEditNote("");
+  const o = editOverlay();
+  if (o) {
+    o.hidden = true;
+    o.replaceChildren();
+  }
+  showToolButtons();
+}
+
+async function startCrop() {
+  const page = editPageNow();
+  if (!page) return;
+  if (viewerTool) endEditTool();
+  viewerTool = "crop";
+  viewerSrcOverride = rawEditURL(page);
+  cropRect = null;
+  selectedBox = -1;
+  editData = { straighten: editData.straighten, crop: null, boxes: [] };
+  editLoadedFor = editStamp(page);
+  const o = editOverlay();
+  if (o) {
+    o.hidden = false;
+    o.replaceChildren();
+  }
+  showToolButtons();
+  drawViewer();
+  await refreshEdits(true);
+  if (viewerTool !== "crop") return;
+  cropRect = editData.crop
+    ? { x: editData.crop.x, y: editData.crop.y, w: editData.crop.w, h: editData.crop.h }
+    : { x: 0, y: 0, w: 1, h: 1 };
+  drawOverlay();
+}
+
+async function startBlack() {
+  const page = editPageNow();
+  if (!page) return;
+  if (viewerTool) endEditTool();
+  viewerTool = "black";
+  viewerSrcOverride = null;
+  selectedBox = -1;
+  editData = { straighten: editData.straighten, crop: null, boxes: [] };
+  editLoadedFor = editStamp(page);
+  const o = editOverlay();
+  if (o) {
+    o.hidden = false;
+    o.replaceChildren();
+  }
+  showToolButtons();
+  drawViewer();
+  await refreshEdits(true);
+  if (viewerTool !== "black") return;
+  drawOverlay();
+}
+
+// applyCrop sends the frame, or with whole brings the whole page back, which
+// takes the straightening off too.
+async function applyCrop(whole = false) {
+  if (!whole && !cropRect) return;
+  const page = editPageNow();
+  if (!page) return;
+  const fields = new URLSearchParams({ file: page.file, ...(whole ? { whole: "true" } : fractions(cropRect)) });
+  const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/crop`, fields);
+  if (!ok) return;
+  endEditTool();
+  await refreshEdits(true);
+  drawViewer();
+}
+
+async function addBlackBox(r) {
+  const page = editPageNow();
+  if (!page) return;
+  const fields = new URLSearchParams({ file: page.file, ...fractions(r) });
+  const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/black`, fields);
+  if (!ok) return;
+  selectedBox = -1;
+  await refreshEdits(true);
+  drawOverlay();
+}
+
+async function removeBox(i) {
+  const page = editPageNow();
+  if (!page) return;
+  const fields = new URLSearchParams({ file: page.file, remove: String(i) });
+  const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/black`, fields);
+  if (!ok) return;
+  selectedBox = -1;
+  await refreshEdits(true);
+  drawOverlay();
+}
+
+async function sendAngle(value) {
+  if (angleBusy) return;
+  const page = editPageNow();
+  if (!page) return;
+  const v = Math.round(clamp(value, -15, 15) * 10) / 10;
+  angleBusy = true;
+  showToolButtons();
+  const fields = new URLSearchParams({ file: page.file, by: v.toFixed(1) });
+  const ok = await editRequest(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/straighten`, fields);
+  angleBusy = false;
+  if (ok) {
+    editData.straighten = v;
+    const field = $("viewer-angle");
+    if (field) field.value = v.toFixed(1);
+    await refreshEdits(true);
+  } else {
+    const field = $("viewer-angle");
+    if (field) field.value = editData.straighten.toFixed(1);
+  }
+  showToolButtons();
+}
+
+function stepAngle(delta) {
+  const field = $("viewer-angle");
+  const typed = field ? parseFloat(field.value) : NaN;
+  const base = Number.isFinite(typed) ? typed : editData.straighten;
+  const v = Math.round(clamp(base + delta, -15, 15) * 10) / 10;
+  if (field) field.value = v.toFixed(1);
+  if (v !== editData.straighten) sendAngle(v);
+}
+
+function onAngleChange() {
+  const field = $("viewer-angle");
+  if (!field) return;
+  const raw = parseFloat(field.value);
+  if (!Number.isFinite(raw) || raw < -15 || raw > 15) {
+    showEditNote("The angle must be a number from -15 to 15 degrees.", "bad");
+    field.value = editData.straighten.toFixed(1);
+    return;
+  }
+  const v = Math.round(raw * 10) / 10;
+  field.value = v.toFixed(1);
+  if (v !== editData.straighten) sendAngle(v);
+}
+
+// syncEditOverlay is called by viewer.js whenever the shown page changes.
+function syncEditOverlay() {
+  if (!viewerAt) return;
+  const page = editPageNow();
+  if (!page) return;
+  if (editStamp(page) !== editLoadedFor) refreshEdits();
+  if (!viewerTool) {
+    const o = editOverlay();
+    if (o && !o.hidden) {
+      o.hidden = true;
+      o.replaceChildren();
+    }
+  } else {
+    drawOverlay();
+  }
+  showToolButtons();
+}
+
+if ($("viewer-tools")) {
+  $("viewer-tools").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-edit]");
+    if (!b || b.disabled) return;
+    const act = b.dataset.edit;
+    if (act === "crop") {
+      if (viewerTool === "crop") {
+        endEditTool();
+        drawViewer();
+      } else startCrop();
+    } else if (act === "black") {
+      if (viewerTool === "black") {
+        endEditTool();
+        drawViewer();
+      } else startBlack();
+    } else if (act === "apply") applyCrop();
+    else if (act === "whole") applyCrop(true);
+    else if (act === "cancel") {
+      endEditTool();
+      drawViewer();
+    } else if (act === "angle") stepAngle(Number(b.dataset.by));
+  });
+  $("viewer-angle")?.addEventListener("change", onAngleChange);
+  editOverlay()?.addEventListener("pointerdown", (e) => {
+    if (viewerTool !== "black") return;
+    if (e.target.closest(".blackbox")) return;
+    startBlackDrag(e);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!viewerAt || !viewerTool || !$("dialog").hidden || presetOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      endEditTool();
+      drawViewer();
+      return;
+    }
+    if (viewerTool === "black" && selectedBox >= 0 && (e.key === "Delete" || e.key === "Backspace")) {
+      e.preventDefault();
+      removeBox(selectedBox);
+    }
+  });
+  showToolButtons();
+}

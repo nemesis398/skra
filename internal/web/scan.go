@@ -162,6 +162,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/rotate", s.rotatePage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/drop", s.dropPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/mirror", s.mirrorPage)
+	s.editRoutes(mux)
 	mux.HandleFunc("POST /scan/{id}/order", s.orderPages)
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
@@ -1027,9 +1028,10 @@ func pageNumber(w http.ResponseWriter, r *http.Request, sess *scan.Session) (int
 }
 
 // pageImage answers the JPEG of a page, for its thumbnail, as OpenPage gives
-// it with the page's edits. With raw=1 it gives the scanner's own picture. A
-// cross-site read is refused by the guard, as this is no page another site
-// may open.
+// it with the page's edits. With raw=1 it gives the scanner's own picture;
+// with raw=1&straighten=1, the straightened, uncropped picture with its
+// boxes, as the crop tool draws on it. A cross-site read is refused by the
+// guard, as this is no page another site may open.
 func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.desk(r).findScan(w, r.PathValue("id"))
 	if !ok {
@@ -1040,7 +1042,8 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rc io.ReadCloser
-	if r.URL.Query().Get("raw") == "1" {
+	raw := r.URL.Query().Get("raw") == "1"
+	if raw && r.URL.Query().Get("straighten") != "1" {
 		path, err := sess.PagePath(n)
 		if err == nil {
 			var f *os.File
@@ -1059,7 +1062,12 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 			scanReply(w, http.StatusNotFound, noPageText, "need")
 			return
 		}
-		rc, _, err = sess.OpenPage(pages[n-1])
+		p := pages[n-1]
+		if raw {
+			// Straightened and uncropped, with the boxes still painted in.
+			p.Crop = nil
+		}
+		rc, _, err = sess.OpenPage(p)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				scanReply(w, http.StatusNotFound, noPageText, "need")

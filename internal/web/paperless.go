@@ -199,6 +199,20 @@ func sendDetail(title string, n int, id string) string {
 	return title + " · " + plural(n, "page", "pages") + " · scan " + id
 }
 
+// sendQuestions lists what a send of sess asks before it goes to Paperless,
+// each answered by sure=yes. A page with blacked out areas is one of them, as
+// Paperless keeps the full text of its papers.
+func sendQuestions(sess *scan.Session) []string {
+	var out []string
+	for i, p := range sess.PageList() {
+		if p.Skip || len(p.Boxes) == 0 {
+			continue
+		}
+		out = append(out, fmt.Sprintf("Page %d has blacked out areas. Paperless keeps the full text of its papers. Send it anyway?", i+1))
+	}
+	return out
+}
+
 // sendScan sends the scan to Paperless as one PDF and starts the wait for
 // the document. The claim holds the scan for the upload only; the send in
 // the session locks it after that. A send refused before anything could
@@ -229,6 +243,12 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	if !ok1 || !ok2 {
 		scanReply(w, http.StatusBadRequest, badIDText, "need")
 		return
+	}
+	if r.PostFormValue("sure") != "yes" {
+		if questions := sendQuestions(sess); len(questions) > 0 {
+			scanReply(w, http.StatusConflict, strings.Join(questions, " "), "need")
+			return
+		}
 	}
 	if name := cutRunes(strings.TrimSpace(r.PostFormValue("correspondent_new")), paperlessMaxRunes); name != "" && corr == 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), paperlessTimeout)
