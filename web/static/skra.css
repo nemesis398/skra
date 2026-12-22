@@ -100,6 +100,11 @@ main { flex:1; }
 #choose .t { display:block; font-size:1.4rem; margin-top:4px; font-weight:700; }
 #choose .d { display:block; color:var(--sub0); font-size:.9rem; margin-top:4px; }
 .opts { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
+.opts details { flex-basis:100%; }
+.opts details summary { cursor:pointer; color:var(--sub0); }
+.opts details[open] { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
+.opts details[open] summary { flex-basis:100%; }
+.opts .chk { color:var(--sub0); }
 #drop .opts { padding:2px 14px 14px; }
 #drop .presetrow { padding-bottom:8px; }
 .presetrow .k { color:var(--sub0); }
@@ -196,6 +201,9 @@ body:has(#scan-save:not([hidden])) [data-scan="start"].go { background:var(--s0)
 .strip .pgbar button { color:var(--o1); padding:2px 8px; }
 .strip .pgbar button:hover { background:var(--s0); color:var(--text); }
 .strip .pgbar button:disabled { color:var(--o0); cursor:default; background:none; }
+.strip .pg .pgasn { color:var(--sub0); font-size:.85rem; text-align:center; padding:2px 0 4px; }
+.scanmsg a { color:var(--accent); text-decoration:underline; text-decoration-color:var(--s2); text-underline-offset:3px; }
+.scanmsg a:hover { text-decoration-color:var(--accent); }
 .strip .more { aspect-ratio:210 / 297; background:var(--s0); color:var(--sub0); }
 .strip .more:hover { background:var(--s1); color:var(--text); }
 .strip .more:disabled { color:var(--o0); background:var(--base); cursor:default; }

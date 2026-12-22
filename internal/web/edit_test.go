@@ -434,6 +434,15 @@ func TestSendWithBlackAsks(t *testing.T) {
 	if _, ok := sess.Send(); ok {
 		t.Error("the refused send began a send")
 	}
+	rec = postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black",
+		url.Values{"file": {pages[0].File}, "x": {"0.2"}, "y": {"0.2"}, "w": {"0.2"}, "h": {"0.2"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("black: status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = rig.send(sess.ID, url.Values{"title": {"Brief"}})
+	if want := "Pages 1 and 2 have blacked out areas. Paperless keeps the full text of its papers. Send it anyway?"; rec.Body.String() != want {
+		t.Errorf("send with two such pages: %q, want %q", rec.Body.String(), want)
+	}
 	rec = rig.send(sess.ID, url.Values{"title": {"Brief"}, "sure": {"yes"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("send with sure: status %d: %s", rec.Code, rec.Body.String())

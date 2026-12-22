@@ -9,6 +9,7 @@ import (
 
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/helper"
 	"github.com/nemesis398/skra/internal/paperless"
 	"github.com/nemesis398/skra/internal/printer"
 	"github.com/nemesis398/skra/internal/scan"
@@ -27,6 +28,7 @@ type CUPS interface {
 	Cancel(ctx context.Context, id int) error
 	Restart(ctx context.Context, id int) error
 	Move(ctx context.Context, id int, to string) error
+	Options(ctx context.Context, printer string) (cups.QueueOptions, error)
 	Print(ctx context.Context, printer, name, format string, o cups.JobOptions, doc io.Reader) (int, error)
 	PrintTestPage(ctx context.Context, printer string, hold bool) (int, error)
 
@@ -64,6 +66,7 @@ var _ ScannerClient = (*escl.Client)(nil)
 // Paperless lists the *paperless.Client methods the Scan tab calls, so tests
 // can stand in the fake Paperless or a client of their own.
 type Paperless interface {
+	ByASN(ctx context.Context, asn int) (paperless.Document, bool, error)
 	Account(ctx context.Context) (string, error)
 	DocumentTypes(ctx context.Context) ([]paperless.Item, error)
 	Correspondents(ctx context.Context) ([]paperless.Item, error)
@@ -74,6 +77,14 @@ type Paperless interface {
 }
 
 var _ Paperless = (*paperless.Client)(nil)
+
+// Helpers lists the outside programs the Scan tab reads pages with, so a
+// test can stand in a fake. Later tasks add the methods their pages need.
+type Helpers interface {
+	Codes(ctx context.Context, picture string) ([]helper.Code, error)
+}
+
+var _ Helpers = helper.Set{}
 
 // Deps are the collaborators the handlers use. Query asks one printer for its
 // live status; it may be nil, and then no printer is ever queried. ReadLog
@@ -105,13 +116,18 @@ type Deps struct {
 
 	Paperless Paperless
 
+	// Helpers are the outside programs that read pages; nil means no page is
+	// read for codes.
+	Helpers Helpers
+
 	// Presets is the path of presets.json. Empty means there are no presets: the
 	// Scan tab shows no preset row and the presets routes answer 404.
 	Presets string
 
 	// Desk gives what belongs to a person, and is called the first time that
-	// person comes. An error answers the request with 500 and is asked again on
-	// the next one. Nil means the one desk of the configured user, made from
+	// person comes, for different persons also at once. An error, or scans that
+	// cannot be listed, answers the request with 500, and the next one calls it
+	// again. Nil means the one desk of the configured user, made from
 	// Scans, Presets and Paperless above and the folders of the config; with
 	// Desk set, those three are not used.
 	Desk func(Person) (DeskDeps, error)

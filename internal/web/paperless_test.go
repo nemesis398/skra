@@ -616,6 +616,10 @@ func (stuckPaperless) FindByFileName(ctx context.Context, _ string) ([]paperless
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
+func (stuckPaperless) ByASN(ctx context.Context, _ int) (paperless.Document, bool, error) {
+	<-ctx.Done()
+	return paperless.Document{}, false, ctx.Err()
+}
 func (stuckPaperless) DocumentURL(int) string { return "" }
 
 func TestScanTabDoesNotWaitOnPaperless(t *testing.T) {

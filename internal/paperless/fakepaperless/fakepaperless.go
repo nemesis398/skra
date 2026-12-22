@@ -62,6 +62,7 @@ type Doc struct {
 	FileName      string // the upload's file name, Paperless's original_file_name
 	Size          int64  // bytes of the file
 	Pages         int    // the pages of the PDF, or of the part of a split upload; 0 is answered as null
+	ASN           int    // archive serial number; 0 is answered as null
 	Task          string // the task id the upload was answered with
 	Filed         bool   // whether a search finds it yet
 }
@@ -208,6 +209,16 @@ func (f *Fake) AddCorrespondent(name string) int {
 	defer f.mu.Unlock()
 	f.nextID++
 	f.correspondents = append(f.correspondents, Correspondent{f.nextID, name, 6})
+	return f.nextID
+}
+
+// AddDocument adds a filed document with title and archive serial number
+// and returns its id.
+func (f *Fake) AddDocument(title string, asn int) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	f.docs = append(f.docs, doc{Doc: Doc{ID: f.nextID, Title: title, Pages: 1, ASN: asn}, now: true})
 	return f.nextID
 }
 
@@ -563,15 +574,29 @@ func (f *Fake) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	if fields := r.URL.Query().Get("fields"); fields != "" {
 		only = strings.Split(fields, ",")
 	}
+	wantASN := r.URL.Query().Get("archive_serial_number")
+	asn := 0
+	if wantASN != "" {
+		var err error
+		if asn, err = strconv.Atoi(wantASN); err != nil {
+			asn = -1
+		}
+	}
 	f.mu.Lock()
 	var found []map[string]any
 	for _, d := range f.docs {
+		if wantASN != "" && d.ASN != asn {
+			continue
+		}
 		if f.filed(d) && (want == "" || strings.EqualFold(d.FileName, want)) {
-			var count any // a document whose pages are not counted has null
+			var count, serial any // a document whose pages are not counted has null
 			if d.Pages > 0 {
 				count = d.Pages
 			}
-			all := map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName, "page_count": count}
+			if d.ASN > 0 {
+				serial = d.ASN
+			}
+			all := map[string]any{"id": d.ID, "title": d.Title, "original_file_name": d.FileName, "page_count": count, "archive_serial_number": serial}
 			if only != nil {
 				for k := range all {
 					if !slices.Contains(only, k) {

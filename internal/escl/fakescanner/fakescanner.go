@@ -17,6 +17,8 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"math"
+	"math/rand/v2"
 	"mime"
 	"net/http"
 	"strconv"
@@ -41,11 +43,24 @@ const (
 	a4Height = 3508
 )
 
+// Sheet tells the fake scanner to draw a sheet on the glass instead of the
+// white page with a dark band. Width and Height are in millimeters, Angle is
+// a clockwise turn in degrees, and Lid is the gray shade of the closed lid
+// behind the sheet.
+type Sheet struct {
+	Width, Height float64
+	Angle         float64
+	Lid           uint8
+}
+
 // Options sets up a Scanner.
 type Options struct {
 	// AdfPages is how many sheets the feeder holds. Zero means 3. The feeder
 	// is full again for every job.
 	AdfPages int
+	// Sheet, when set, makes every page a drawn sheet with a soft shadow,
+	// noise and dust, for tests of finding the edge of a sheet.
+	Sheet *Sheet
 }
 
 // Settings is what the scanner read from the last ScanSettings body it got.
@@ -89,6 +104,7 @@ type job struct {
 type Scanner struct {
 	mux      *http.ServeMux
 	adfPages int
+	sheet    *Sheet
 
 	mu     sync.Mutex
 	adf    string
@@ -108,6 +124,10 @@ func New(o Options) *Scanner {
 		adfPages: o.AdfPages,
 		adf:      adfLoaded,
 		jobs:     map[string]*job{},
+	}
+	if o.Sheet != nil {
+		sheet := *o.Sheet
+		s.sheet = &sheet
 	}
 	s.mux.HandleFunc("GET /eSCL/ScannerCapabilities", s.capabilities)
 	s.mux.HandleFunc("GET /eSCL/ScannerStatus", s.status)
@@ -248,7 +268,7 @@ func (s *Scanner) nextDocument(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, drawPage(set, n), nil); err != nil {
+	if err := jpeg.Encode(&buf, drawPage(set, n, s.sheet), nil); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -312,7 +332,10 @@ func pixels(length, dflt, dpi int) int {
 // drawPage draws page n of a job: white, with a dark band across it. Page n
 // has its band at n+1 twelfths of the height (the cycle restarts after ten
 // pages), so the first dark row tells the pages apart.
-func drawPage(set Settings, n int) image.Image {
+func drawPage(set Settings, n int, sheet *Sheet) image.Image {
+	if sheet != nil {
+		return drawSheetPage(set, n, sheet)
+	}
 	w := pixels(set.Width, a4Width, set.XResolution)
 	h := pixels(set.Height, a4Height, set.YResolution)
 	top := (n%10 + 1) * h / 12
@@ -339,6 +362,109 @@ func drawPage(set Settings, n int) image.Image {
 		row := img.Pix[y*img.Stride : y*img.Stride+w]
 		for x := range row {
 			row[x] = 0x20
+		}
+	}
+	return img
+}
+
+// drawSheetPage draws a white sheet of the requested size and angle on a lid
+// of the requested shade, with a soft shadow along its right and bottom
+// sides, sensor noise and a few dust specks.
+func drawSheetPage(set Settings, n int, sheet *Sheet) image.Image {
+	w := pixels(set.Width, a4Width, set.XResolution)
+	h := pixels(set.Height, a4Height, set.YResolution)
+	dpiX, dpiY := set.XResolution, set.YResolution
+	if dpiX <= 0 {
+		dpiX = 300
+	}
+	if dpiY <= 0 {
+		dpiY = 300
+	}
+	glassW := float64(w) / float64(dpiX) * 25.4
+	glassH := float64(h) / float64(dpiY) * 25.4
+	sw, sh := sheet.Width, sheet.Height
+	if sw <= 0 {
+		sw = 210
+	}
+	if sh <= 0 {
+		sh = 297
+	}
+	cx, cy := glassW/2, glassH/2
+	rad := sheet.Angle * math.Pi / 180
+	c, sn := math.Cos(rad), math.Sin(rad)
+	hw, hh := sw/2, sh/2
+	lid := int(sheet.Lid)
+	const shadowDepth, shadowTau = 16.0, 0.6
+
+	shadeAt := func(px, py int) int {
+		xMM := (float64(px) + 0.5) / float64(w) * glassW
+		yMM := (float64(py) + 0.5) / float64(h) * glassH
+		dx, dy := xMM-cx, yMM-cy
+		u := c*dx + sn*dy
+		v := -sn*dx + c*dy
+		if math.Abs(u) <= hw && math.Abs(v) <= hh {
+			return 255
+		}
+		val := lid
+		shade := 0.0
+		if u > hw && v > -hh-1 && v < hh+1 {
+			d := (u - hw) / shadowTau
+			shade = math.Max(shade, shadowDepth/(1+d*d))
+		}
+		if v > hh && u > -hw-1 && u < hw+1 {
+			d := (v - hh) / shadowTau
+			shade = math.Max(shade, shadowDepth/(1+d*d))
+		}
+		val -= int(math.Round(shade))
+		if val < 0 {
+			val = 0
+		}
+		return val
+	}
+
+	rng := rand.New(rand.NewPCG(uint64(n)+1, 0x5ca1ab1e))
+	var img image.Image
+	if set.ColorMode == "RGB24" {
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		img = rgba
+		for py := 0; py < h; py++ {
+			for px := 0; px < w; px++ {
+				d := rng.IntN(7) - 3
+				val := min(255, max(0, shadeAt(px, py)+d))
+				p := rgba.PixOffset(px, py)
+				rgba.Pix[p], rgba.Pix[p+1], rgba.Pix[p+2], rgba.Pix[p+3] = uint8(val), uint8(val), uint8(val), 255
+			}
+		}
+	} else {
+		gray := image.NewGray(image.Rect(0, 0, w, h))
+		img = gray
+		for py := 0; py < h; py++ {
+			for px := 0; px < w; px++ {
+				d := rng.IntN(7) - 3
+				gray.Pix[gray.PixOffset(px, py)] = uint8(min(255, max(0, shadeAt(px, py)+d)))
+			}
+		}
+	}
+	// Dust: small dark specks anywhere on the glass.
+	xScale, yScale := float64(w)/glassW, float64(h)/glassH
+	for range 40 {
+		x := rng.Float64() * float64(w)
+		y := rng.Float64() * float64(h)
+		r := (0.12 + rng.Float64()*0.18) * (xScale + yScale) / 2
+		for py := max(0, int(y-r-1)); py <= min(h-1, int(y+r+1)); py++ {
+			for px := max(0, int(x-r-1)); px <= min(w-1, int(x+r+1)); px++ {
+				dx := float64(px) + 0.5 - x
+				dy := float64(py) + 0.5 - y
+				if dx*dx+dy*dy > r*r {
+					continue
+				}
+				if g, ok := img.(*image.Gray); ok {
+					g.Pix[g.PixOffset(px, py)] = 10
+				} else if rgba, ok := img.(*image.RGBA); ok {
+					p := rgba.PixOffset(px, py)
+					rgba.Pix[p], rgba.Pix[p+1], rgba.Pix[p+2] = 10, 10, 10
+				}
+			}
 		}
 	}
 	return img

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,18 +201,29 @@ func sendDetail(title string, n int, id string) string {
 	return title + " · " + plural(n, "page", "pages") + " · scan " + id
 }
 
-// sendQuestions lists what a send of sess asks before it goes to Paperless,
-// each answered by sure=yes. A page with blacked out areas is one of them, as
-// Paperless keeps the full text of its papers.
-func sendQuestions(sess *scan.Session) []string {
-	var out []string
-	for i, p := range sess.PageList() {
-		if p.Skip || len(p.Boxes) == 0 {
-			continue
-		}
-		out = append(out, fmt.Sprintf("Page %d has blacked out areas. Paperless keeps the full text of its papers. Send it anyway?", i+1))
+// sendQuestions is everything a person should know before sess goes to
+// Paperless, which sure=yes answers: what its codes say, and that pages have
+// blacked out areas, as Paperless keeps the full text of its papers.
+func (s *Server) sendQuestions(d *desk, sess *scan.Session) []string {
+	var qs []string
+	for _, n := range d.codeNeeds(sess) {
+		qs = append(qs, n.Text)
 	}
-	return out
+	var black []int
+	for i, p := range sess.PageList() {
+		if !p.Skip && len(p.Boxes) > 0 {
+			black = append(black, i+1)
+		}
+	}
+	if len(black) > 0 {
+		has := " has"
+		if len(black) > 1 {
+			has = " have"
+		}
+		where := pageList(black)
+		qs = append(qs, "P"+where[1:]+has+" blacked out areas. Paperless keeps the full text of its papers.")
+	}
+	return qs
 }
 
 // sendScan sends the scan to Paperless as one PDF and starts the wait for
@@ -244,9 +257,13 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, badIDText, "need")
 		return
 	}
+	if !d.waitLook(r.Context(), sess) {
+		return
+	}
 	if r.PostFormValue("sure") != "yes" {
-		if questions := sendQuestions(sess); len(questions) > 0 {
-			scanReply(w, http.StatusConflict, strings.Join(questions, " "), "need")
+		if qs := s.sendQuestions(d, sess); len(qs) > 0 {
+			w.Header().Set("X-Skra-Question", "1")
+			scanReply(w, http.StatusConflict, strings.Join(qs, " ")+" Send it anyway?", "need")
 			return
 		}
 	}
@@ -292,12 +309,12 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 		}
 		s.startWait(d, sess, send)
 		release()
-		s.hub.Refresh()
+		d.refresh()
 		scanReply(w, http.StatusOK, sentText, "")
 	case errors.As(err, &pe) && pe.Kind == paperless.InDoubt:
 		s.startWait(d, sess, send)
 		release()
-		s.hub.Refresh()
+		d.refresh()
 		scanReply(w, http.StatusAccepted, pe.Error(), "away")
 	default:
 		if err := sess.CancelSend(); err != nil {
@@ -490,7 +507,7 @@ func (s *Server) sendFiled(d *desk, sess *scan.Session, send scan.Send, docs []p
 		d.filed = d.filed[:filedKept]
 	}
 	d.plMu.Unlock()
-	s.hub.Refresh()
+	d.refresh()
 }
 
 // sendPartial frees the scan of a send that Paperless made fewer pages of
@@ -583,7 +600,7 @@ func (s *Server) sendUnfiled(d *desk, sess *scan.Session, lead, msg, detail stri
 	}
 	d.scanMu.Unlock()
 	s.recordWait(d, "Paperless", detail, errors.New(msg))
-	s.hub.Refresh()
+	d.refresh()
 }
 
 func overdueText(send scan.Send) string {
@@ -597,28 +614,39 @@ func (s *Server) recordWait(d *desk, target, detail string, err error) {
 }
 
 // resumeSends resumes the sends of the desks that are there when the server
-// starts to serve. A desk made later resumes its own.
+// starts to serve. A desk made later resumes its own. When the scans of one
+// cannot be listed the server starts all the same, and keptScans resumes them.
 func (s *Server) resumeSends() {
 	s.deskMu.Lock()
-	defer s.deskMu.Unlock()
-	for _, d := range s.desks {
-		s.resumeDesk(d)
+	desks := slices.Collect(maps.Values(s.desks))
+	s.deskMu.Unlock()
+	for _, d := range desks {
+		if err := s.resumeDesk(d); err != nil {
+			log.Printf("skra: resuming the sends of %q: %v", d.person.Name, err)
+			d.unresumed.Store(true)
+		}
 	}
 }
 
 // resumeDesk starts the wait of every kept scan of d whose send is on its way
 // or accepted, as one that an earlier process left. A desk without Paperless
 // can run no wait, so such a send is marked overdue instead, which frees the
-// scan to be saved or discarded.
-func (s *Server) resumeDesk(d *desk) {
+// scan to be saved or discarded. When the scans cannot be listed it returns the
+// error and has started nothing.
+func (s *Server) resumeDesk(d *desk) error {
 	if d.scans == nil {
-		return
+		return nil
 	}
 	list, err := d.scans.List()
 	if err != nil {
-		log.Printf("skra: listing the scans: %v", err)
-		return
+		return fmt.Errorf("listing the scans: %w", err)
 	}
+	s.resumeList(d, list)
+	return nil
+}
+
+// resumeList is resumeDesk for the scans in list.
+func (s *Server) resumeList(d *desk, list []*scan.Session) {
 	for _, sess := range list {
 		if send, ok := sess.Send(); ok && (send.State == scan.Sending || send.State == scan.Accepted) {
 			if d.paperless == nil {

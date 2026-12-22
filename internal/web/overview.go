@@ -132,7 +132,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, which string) {
 	data := struct {
 		Token, Page string
 		V           view
-	}{s.token, which, s.view(snap)}
+	}{s.token, which, s.viewFor(r.Context(), snap)}
 	if which == "scan" {
 		data.V.Scan = s.scanPage(d)
 	}
@@ -226,6 +226,12 @@ type moveTarget struct {
 	Label string `json:"label"`
 }
 
+// optChoice is one value the queue offers in the print form.
+type optChoice struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
 // optPrinter is one queue in the print form: what it can do for the
 // choices the form offers.
 type optPrinter struct {
@@ -245,6 +251,12 @@ type optPrinter struct {
 	Media          []string          `json:"media,omitempty"`
 	MediaDefault   string            `json:"mediaDefault,omitempty"`
 	Words          map[string]string `json:"words,omitempty"`
+	// Trays and Types are the PPD choices, default first. Borderless lists
+	// the media keywords that have a borderless page size, and "" when the
+	// queue's default paper does.
+	Trays      []optChoice `json:"trays,omitempty"`
+	Types      []optChoice `json:"types,omitempty"`
+	Borderless []string    `json:"borderless,omitempty"`
 }
 
 // printOptions fills the quality and paper part of an optPrinter.
@@ -274,6 +286,41 @@ func printOptions(o *optPrinter, p cups.Printer) {
 	}
 	o.Media = slices.Insert(o.Media, 0, "")
 	o.Words[""] = "printer's default"
+}
+
+// printQueueOptions fills the PPD choices of an optPrinter.
+func printQueueOptions(o *optPrinter, p cups.Printer, qo cups.QueueOptions) {
+	choices := func(cs []cups.Choice) []optChoice {
+		var out []optChoice
+		for _, c := range cs {
+			label := c.Label
+			if label == "" {
+				label = c.Value
+			}
+			out = append(out, optChoice{Value: c.Value, Label: label})
+		}
+		return out
+	}
+	o.Trays = choices(qo.Trays)
+	o.Types = choices(qo.Types)
+	seen := map[string]bool{}
+	add := func(media string) {
+		if !seen[media] && qo.BorderlessFor(media) != "" {
+			seen[media] = true
+			o.Borderless = append(o.Borderless, media)
+		}
+	}
+	for _, m := range p.MediaSupported {
+		add(m)
+	}
+	if p.MediaDefault != "" && qo.BorderlessFor(p.MediaDefault) != "" {
+		// The row's empty paper is the queue's default paper.
+		if !seen[""] {
+			seen[""] = true
+			o.Borderless = append(o.Borderless, "")
+		}
+		add(p.MediaDefault)
+	}
 }
 
 type printerView struct {
@@ -306,6 +353,10 @@ type jobView struct {
 }
 
 func (s *Server) view(snap Snapshot) view {
+	return s.viewFor(context.Background(), snap)
+}
+
+func (s *Server) viewFor(ctx context.Context, snap Snapshot) view {
 	now := snap.At
 	if now.IsZero() {
 		now = time.Now()
@@ -334,6 +385,7 @@ func (s *Server) view(snap Snapshot) view {
 		o := optPrinter{Name: p.Name, Label: names[p.Name], Sides: p.SidesSupported, Color: p.ColorSupported,
 			SidesDefault: p.SidesDefault, ColorDefault: p.ColorDefault}
 		printOptions(&o, p)
+		printQueueOptions(&o, p, s.queueOptions(ctx, p.Name))
 		opts = append(opts, o)
 	}
 	if raw, err := json.Marshal(opts); err == nil {

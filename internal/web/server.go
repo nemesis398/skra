@@ -46,13 +46,21 @@ type Server struct {
 	liveMu sync.Mutex
 	live   map[string]printer.Live
 
+	// optsMu guards opts, the PPD choices last read for each queue. They are
+	// asked again after a while, or at once when the queue changes.
+	optsMu sync.Mutex
+	opts   map[string]queueOptionsEntry
+
 	// who says who a request comes from: always the configured user, as there
 	// is no sign-in.
 	who func(*http.Request) Person
 
-	// deskMu guards desks, the desks made so far by the name of their person.
+	// deskMu guards desks, the desks made so far by the name of their person,
+	// and making, those on their way. Every request takes it, so it is never
+	// held over the disk or the network.
 	deskMu sync.Mutex
 	desks  map[string]*desk
+	making map[string]*deskMaking
 
 	// scannersMu guards what all desks share of the scanners: the ones last
 	// listed and what each of them said it can do, by eSCL root.
@@ -96,7 +104,9 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		pollEvery: pollEvery,
 		liveEvery: liveEvery,
 		desks:     map[string]*desk{},
+		making:    map[string]*deskMaking{},
 		scanCaps:  map[string]escl.Caps{},
+		opts:      map[string]queueOptionsEntry{},
 		now:       time.Now,
 		born:      time.Now(),
 	}
@@ -105,7 +115,7 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 	self := Person{Name: cfg.User, Admin: true}
 	s.who = func(*http.Request) Person { return self }
 	if deps.Desk == nil {
-		s.desks[self.Name] = newDesk(self, DeskDeps{Scans: deps.Scans, Presets: deps.Presets,
+		s.desks[self.Name] = newDesk(s, self, DeskDeps{Scans: deps.Scans, Presets: deps.Presets,
 			Paperless: deps.Paperless, Folders: configFolders(cfg)})
 	}
 	return s
@@ -133,7 +143,6 @@ func (s *Server) Handler() http.Handler {
 // handlerOn returns the routes behind the request guard for port.
 func (s *Server) handlerOn(port string) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /static/{file}", s.static) // one file, never the directory listing
 	for path, which := range pages {
 		pattern := "GET " + path
 		if path == "/" {
@@ -147,5 +156,9 @@ func (s *Server) handlerOn(port string) http.Handler {
 	s.scanRoutes(mux)
 	s.presetRoutes(mux)
 	s.settingsRoutes(mux)
-	return Guard(s.withPerson(mux), port, s.token)
+	// The static files are the same for all, so they need no person.
+	outer := http.NewServeMux()
+	outer.Handle("GET /static/{file}", s.static) // one file, never the directory listing
+	outer.Handle("/", s.withPerson(mux))
+	return Guard(outer, port, s.token)
 }

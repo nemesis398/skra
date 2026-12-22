@@ -90,6 +90,11 @@ type Page struct {
 	Crop             *Rect   `json:",omitempty"` // what is kept of the straightened picture
 	Boxes            []Quad  `json:",omitempty"` // black areas, in fractions of the picture as scanned
 	Skip             bool    `json:",omitempty"` // left out of what is saved, sent or copied
+
+	ASN        int  `json:",omitempty"` // archive serial number of a code on the page
+	CodeBroken bool `json:",omitempty"` // a code was seen but could not be read
+	Separator  bool `json:",omitempty"` // the page is a separator sheet
+	CodesRead  bool `json:",omitempty"` // the codes have been read
 }
 
 // SendState says how far a send to Paperless has come.
@@ -451,7 +456,8 @@ func clonePage(p Page) Page {
 // Update changes page n, counted from 1, with fn. A non-empty file must name
 // the page as it still is, or Update refuses with ErrMoved. The values fn
 // leaves are checked, and the manifest is saved; on any error the page is as
-// it was.
+// it was. A change of the picture forgets what its codes said, as the code may
+// now be cut off or black.
 func (s *Session) Update(n int, file string, fn func(*Page) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -472,6 +478,9 @@ func (s *Session) Update(n int, file string, fn func(*Page) error) error {
 	}
 	if err := checkPage(p); err != nil {
 		return err
+	}
+	if p.EditKey() != old.EditKey() {
+		p.ASN, p.CodeBroken, p.Separator, p.CodesRead = 0, false, false, false
 	}
 	s.Pages[i] = p
 	if err := s.save(); err != nil {

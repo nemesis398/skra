@@ -11,8 +11,8 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,7 +112,10 @@ func (s *Server) recordAs(ctx context.Context, p Person, action, target, detail 
 }
 
 // ownJob notes that the person of the request sent job id. A failure to note it
-// is reported on stderr: the job is printed either way and then is nobody's.
+// is reported on stderr, as the job is printed either way. The note of the
+// number then stays as it was: none, so the job is nobody's, or, when CUPS
+// started its numbers over, the one of whoever sent the earlier job of that
+// number, who then counts as the owner of this one too.
 func (s *Server) ownJob(r *http.Request, id int) {
 	if s.deps.Store == nil {
 		return
@@ -333,7 +336,7 @@ func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
 	var (
 		printer string
 		sawName bool // the printer field came, even if it came empty
-		opts    cups.JobOptions
+		fields  = url.Values{}
 	)
 	for {
 		part, err := mr.NextPart()
@@ -351,7 +354,7 @@ func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
 		}
 		field := part.FormName()
 		if field == "file" {
-			s.printPart(w, r, part, printer, sawName, opts)
+			s.printPart(w, r, part, printer, sawName, fields)
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(part, maxField))
@@ -361,46 +364,15 @@ func (s *Server) printFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		val := strings.TrimSpace(string(raw))
-		switch field {
-		case "printer":
+		if field == "printer" {
 			printer, sawName = val, true
-		case "sides", "color":
-			if val != "" && !optionValue.MatchString(val) {
-				drain(r)
-				reply(w, http.StatusBadRequest, "That print option is not valid.")
-				return
-			}
-			if field == "sides" {
-				opts.Sides = val
-			} else {
-				opts.Color = val
-			}
-		case "copies", "quality":
-			n, err := strconv.Atoi(val)
-			switch {
-			case val == "": // not sent: the queue's own default applies
-			case field == "copies" && (err != nil || n < minCopies || n > maxCopies):
-				drain(r)
-				reply(w, http.StatusBadRequest, copiesText)
-				return
-			case field == "quality" && (err != nil || n < 1):
-				drain(r)
-				reply(w, http.StatusBadRequest, qualityText)
-				return
-			case field == "copies":
-				opts.Copies = n
-			default:
-				opts.Quality = n
-			}
-		case "paper":
-			opts.Media = val
-		case "hold":
-			opts.Hold, _ = strconv.ParseBool(val)
+			continue
 		}
+		fields.Set(field, val)
 	}
 }
 
-func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipart.Part, printer string, sawName bool, opts cups.JobOptions) {
+func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipart.Part, printer string, sawName bool, fields url.Values) {
 	name := part.FileName()
 	if printer == "" {
 		drain(r)
@@ -450,14 +422,10 @@ func (s *Server) printPart(w http.ResponseWriter, r *http.Request, part *multipa
 		return
 	}
 	printer = p.Name
-	// What the queue lists is the only list there is: a value it does not
-	// list is refused, and a queue that lists none takes none.
-	if opts.Media != "" && !slices.Contains(p.MediaSupported, opts.Media) {
-		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, paperText)
-		return
-	}
-	if opts.Quality != 0 && !slices.Contains(p.QualitySupported, opts.Quality) {
-		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, qualityText)
+	qo := s.queueOptions(ctx, printer)
+	opts, problem := printJobOptions(fields, p, qo)
+	if problem != "" {
+		reply(&drainFirst{ResponseWriter: w, r: r}, http.StatusBadRequest, problem)
 		return
 	}
 	id, err := s.deps.CUPS.Print(ctx, printer, name, format, opts, br)

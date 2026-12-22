@@ -147,6 +147,10 @@ type scanJob struct {
 	busy       bool
 	sendHeld   bool
 	msg, class string
+	// looking says a background look worker runs for the session, and
+	// lookDone is closed when it ends.
+	looking  bool
+	lookDone chan struct{}
 	// lead is the sentence before the text of a send that ended partial or
 	// overdue because Paperless refused the token; the line of the kept
 	// scans repeats it.
@@ -356,6 +360,7 @@ type scanJobView struct {
 	DPI                     int
 	Running, Gone           bool
 	Pages                   []pageView
+	Needs                   []needView
 	// Kept is set for a scan whose send ended partial or overdue and that no
 	// scan or save holds: the line every tab gets, which scan.js leaves out
 	// for a tab that shows the scan or has its row.
@@ -374,6 +379,7 @@ type pageView struct {
 	N, Rotate int
 	File      string
 	Key       string
+	ASN       int
 }
 
 // scanViews lists the scans the service knows of this desk, oldest first.
@@ -396,8 +402,9 @@ func (d *desk) scanViews() []scanJobView {
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
 		for i, p := range r.sess.PageList() {
-			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey()})
+			r.v.Pages = append(r.v.Pages, pageView{N: i + 1, Rotate: p.Rotate, File: p.File, Key: p.EditKey(), ASN: p.ASN})
 		}
+		r.v.Needs = d.codeNeeds(r.sess)
 		if send, ok := r.sess.Send(); ok && !r.held && len(r.v.Pages) > 0 && (send.State == scan.Partial || send.State == scan.Overdue) {
 			r.v.Kept = &keptView{ID: r.v.ID, Title: send.Title, Text: unfiledText(send, r.lead), Pages: plural(len(r.v.Pages), "page", "pages")}
 		}
@@ -652,7 +659,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
 	go s.runScan(jctx, d, j, c, set, s.holdIdle())
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
 
@@ -669,7 +676,7 @@ func (s *Server) setScan(d *desk, j *scanJob, msg, class string, running bool) {
 	d.scanMu.Lock()
 	j.msg, j.class, j.running = msg, class, running
 	d.scanMu.Unlock()
-	s.hub.Refresh()
+	d.refresh()
 }
 
 // runScan is the background job: it starts the scan and takes the pages into
@@ -697,6 +704,7 @@ func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClie
 		page.Close()
 		if err == nil {
 			n++
+			d.lookAt(j.session)
 		}
 	}
 	// A job that ended early is ended on the scanner too, unless the
@@ -849,6 +857,13 @@ func (s *Server) keptScans(d *desk) []*scan.Session {
 		log.Printf("skra: listing the scans: %v", err)
 		return nil
 	}
+	if d.unresumed.CompareAndSwap(true, false) {
+		// A send of this process has a wait of its own, or gets one.
+		s.resumeList(d, slices.DeleteFunc(slices.Clone(list), func(sess *scan.Session) bool {
+			send, ok := sess.Send()
+			return !ok || !send.At.Before(s.born)
+		}))
+	}
 	var out []*scan.Session
 	for _, sess := range list {
 		n := len(sess.PageList())
@@ -903,8 +918,9 @@ func homeShort(p string) string {
 // as one kept from before, among its scans, so the scan fragment draws it.
 func (d *desk) adopt(sess *scan.Session) {
 	d.scanMu.Lock()
-	defer d.scanMu.Unlock()
 	d.jobOf(sess)
+	d.scanMu.Unlock()
+	d.lookAt(sess)
 }
 
 // jobOf is the session's job, made as an idle one that has ended when the
@@ -932,6 +948,9 @@ func (d *desk) forget(id string) {
 	d.scanMu.Lock()
 	delete(d.scanJobs, id)
 	d.scanMu.Unlock()
+	d.plMu.Lock()
+	delete(d.asn, id)
+	d.plMu.Unlock()
 }
 
 // claim finds the session a request names and holds it for one save,
@@ -1123,7 +1142,7 @@ func (s *Server) editPage(w http.ResponseWriter, r *http.Request, edit func(*sca
 		scanReply(w, http.StatusInternalServerError, failed, "bad")
 		return
 	}
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, fmt.Sprintf(done, n), "")
 }
 
@@ -1191,7 +1210,8 @@ func (s *Server) mirrorPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r, "scan.mirror", sess.Scanner.Name, detail, nil)
-	s.hub.Refresh()
+	d.lookAt(sess)
+	d.refresh()
 	scanReply(w, http.StatusOK, fmt.Sprintf("Mirrored page %d.", n), "")
 }
 
@@ -1251,7 +1271,7 @@ func (s *Server) orderPages(w http.ResponseWriter, r *http.Request) {
 		msg = fmt.Sprintf("Moved page %d to %d.", from, to)
 	}
 	s.record(r, "scan.order", sess.Scanner.Name, detail, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, msg, "")
 }
 
@@ -1346,7 +1366,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 	}
 	d.forget(sess.ID)
 	s.record(r, "scan.save", strings.Join(paths, ", "), detail, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
 		" in "+filepath.Base(folder)+".", "")
 }
@@ -1372,6 +1392,6 @@ func (s *Server) discardScan(w http.ResponseWriter, r *http.Request) {
 	}
 	d.forget(sess.ID)
 	s.record(r, "scan.discard", sess.Scanner.Name, plural(n, "page", "pages")+" · scan "+sess.ID, nil)
-	s.hub.Refresh()
+	d.refresh()
 	scanReply(w, http.StatusOK, "Discarded the scan and its "+plural(n, "page", "pages")+".", "")
 }

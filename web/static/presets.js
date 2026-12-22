@@ -119,13 +119,19 @@ const presetWrite = {
 
 // The print row's fields, as the row holds them in opts. A field the row has no
 // control for reads null, so it is neither compared nor saved.
-const printKeys = ["printer", "sides", "color", "quality", "paper", "copies", "hold"];
+const printKeys = ["printer", "sides", "color", "quality", "paper", "tray", "type", "borderless", "pages", "per_sheet", "scaling", "copies", "hold"];
 const printRead = {
   printer: () => opts.printer || null,
   sides: () => opts.sides || null,
   color: () => opts.color || null,
   quality: () => (offer.quality ? opts.quality : null),
   paper: () => (offer.paper ? opts.paper : null),
+  tray: () => (offer.tray ? opts.tray : null),
+  type: () => (offer.type ? opts.type : null),
+  borderless: () => (offer.borderless ? String(opts.borderless) : null),
+  pages: () => opts.pages.trim(),
+  per_sheet: () => String(opts.per_sheet),
+  scaling: () => opts.scaling,
   copies: () => String(opts.copies),
   hold: () => String(opts.hold),
 };
@@ -478,8 +484,10 @@ async function fillPrint({ fields, notes, name }) {
     asked[key] = f.value;
     if (key === "copies") opts.copies = f.value ?? "1";
     else if (key === "hold") opts.hold = f.value === "true";
+    else if (key === "borderless") opts.borderless = f.value === "true";
     else opts[key] = f.value ?? ""; // renderOpts takes the queue's default for ""
   }
+  if (["tray", "type", "pages", "per_sheet", "scaling"].some((k) => fields[k]?.value != null)) opts.more = true;
   renderOpts();
   for (const [key, v] of Object.entries(asked)) {
     if (v === null) continue;
