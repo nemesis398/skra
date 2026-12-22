@@ -419,6 +419,7 @@ async function printScanNow(b) {
   const id = shownJob()?.dataset.session || scanSession;
   if (!id) return;
   const form = new URLSearchParams(printFields());
+  form.set("title", $("scan-title")?.value ?? "");
   const pages = opts.pages;
   b.disabled = true;
   try {
