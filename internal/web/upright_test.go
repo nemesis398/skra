@@ -343,6 +343,65 @@ func TestUprightAll(t *testing.T) {
 	})
 }
 
+// TestUprightTurnsAKeptBlankPage: a blank page the person kept goes out, so it
+// is turned like any other, by turn all upright and by the wish of its scan.
+func TestUprightTurnsAKeptBlankPage(t *testing.T) {
+	blank := func(t *testing.T, sess *scan.Session, skip bool) {
+		t.Helper()
+		if err := sess.Update(2, "", func(p *scan.Page) error {
+			p.Blank, p.Skip = true, skip
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turnAll := func(t *testing.T, rig *scanRig, sess *scan.Session, want string) {
+		t.Helper()
+		if rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/upright", nil); rec.Code != http.StatusAccepted {
+			t.Fatalf("turn all upright: %d %q", rec.Code, rec.Body.String())
+		}
+		rig.s.waits.Wait()
+		if msg, _, _, _ := own(rig.s).scanState(sess.ID); msg != want {
+			t.Errorf("message = %q, want %q", msg, want)
+		}
+		for i, p := range sess.PageList() {
+			if p.Rotate != 90 {
+				t.Errorf("page %d Rotate = %d, want 90", i+1, p.Rotate)
+			}
+		}
+	}
+	up := func(int, string) (int, bool, error) { return 90, true, nil }
+
+	t.Run("turn all upright", func(t *testing.T) {
+		rig := newScanRig(t, 1, nil)
+		rig.s.deps.Helpers = &fakeCodes{upright: up}
+		sess := rig.session(t, 2)
+		blank(t, sess, false)
+		own(rig.s).adopt(sess)
+		turnAll(t, rig, sess, "Turned 2 of 2 pages.")
+	})
+	t.Run("the wish of its scan", func(t *testing.T) {
+		rig := newScanRig(t, 1, nil)
+		fake := &fakeCodes{upright: up}
+		rig.s.deps.Helpers = fake
+		sess := turnSession(t, rig, 100, [][2]int{{21, 30}, {21, 30}}, scan.Wants{Turn: "upright"})
+		blank(t, sess, true)
+		own(rig.s).adopt(sess)
+		if !own(rig.s).waitLook(t.Context(), sess) {
+			t.Fatal("looking did not end")
+		}
+		if pages := sess.PageList(); pages[0].Rotate != 90 || pages[1].Rotate != 0 || fake.uprightCount() != 1 {
+			t.Fatalf("pages = %+v after %d calls, want only the first turned", pages, fake.uprightCount())
+		}
+		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/2/skip",
+			url.Values{"file": {sess.PageList()[1].File}, "skip": {"false"}})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("keep it: %d %q", rec.Code, rec.Body.String())
+		}
+		turnAll(t, rig, sess, "Turned 1 of 2 pages.")
+	})
+}
+
 // TestPresetAsksForUprightWithoutTesseract checks that the form hides upright
 // without Tesseract and a preset asking for it gets a note with the missing
 // program's text.

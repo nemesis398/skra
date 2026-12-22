@@ -1254,11 +1254,11 @@ func pageNumber(w http.ResponseWriter, r *http.Request, sess *scan.Session) (int
 }
 
 // pageImage answers the JPEG of a page, for its thumbnail, as OpenPage gives
-// it with the page's edits. With raw=1 it gives the scanner's own picture;
-// with raw=1&straighten=1, the straightened, uncropped picture with its
-// boxes, as the crop tool draws on it. When f names another file than that of
-// page n, there is no such page. A cross-site read is refused by the
-// guard, as this is no page another site may open.
+// it with the page's edits. With raw=1 it gives the straightened, uncropped
+// picture, as the crop tool draws on it. The black boxes are painted in every
+// time. When f names another file than that of page n, there is no such page.
+// A cross-site read is refused by the guard, as this is no page another site
+// may open.
 func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.desk(r).findScan(w, r.PathValue("id"))
 	if !ok {
@@ -1282,12 +1282,7 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if query.Get("raw") == "1" {
-		if query.Get("straighten") == "1" {
-			// Straightened and uncropped, with the boxes still painted in.
-			p.Crop = nil
-		} else {
-			p = rawPage(p)
-		}
+		p.Crop = nil
 	}
 	rc, _, err := sess.OpenPage(p)
 	if err != nil {

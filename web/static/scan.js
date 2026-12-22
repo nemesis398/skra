@@ -874,15 +874,30 @@ function setTitleNote(text) {
   el.hidden = !text;
 }
 
+// firstOutPicture names the picture of the first page that goes out, by its
+// file and its edits. The page's number is left out, as it says nothing of them.
+function firstOutPicture() {
+  const pages = [...(shownJob()?.querySelectorAll(".pg") ?? [])];
+  const img = pages.find((pg) => !pg.dataset.leftOut)?.querySelector(".th img");
+  return img ? new URL(img.src).search : "";
+}
+
 // suggestTitle asks skrá for a title from the first page and fills the title
 // field, which stays editable. A title typed while skrá reads the page is not
-// replaced without asking.
+// replaced without asking. When the page changed meanwhile the title is dropped,
+// as it may hold what a black box covers by now.
 async function suggestTitle(b) {
   const id = shownJob()?.dataset.session;
   const field = $("scan-title");
   if (!id || !field || titleAsking) return;
   const label = b.textContent;
   const before = field.value;
+  const picture = firstOutPicture();
+  const changed = () => {
+    if (shownJob()?.dataset.session === id && firstOutPicture() === picture) return false;
+    scanNote("The first page has changed since skrá read it. Try again.", "need", "save-note");
+    return true;
+  };
   setTitleNote("");
   titleAsking = true;
   b.textContent = "suggesting…";
@@ -902,6 +917,7 @@ async function suggestTitle(b) {
       return;
     }
     if (shownJob()?.dataset.session !== id) return; // another scan is shown by now
+    if (changed()) return;
     const suggestion = typeof ans.suggest === "string" ? ans.suggest : "";
     const fallback = typeof ans.note === "string" ? ans.note : "";
     if (suggestion) {
@@ -911,6 +927,7 @@ async function suggestTitle(b) {
           "Replace the title?",
           `You typed a title while skrá read the page. Replace it with "${suggestion}"?`,
           "replace it", "keep mine", '#scan-save [data-scan="suggest"]');
+        if (ok && changed()) return;
         if (ok) field.value = suggestion;
       }
       showScanPath();

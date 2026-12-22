@@ -21,6 +21,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -655,7 +656,7 @@ func (s *Session) OpenPage(p Page) (io.ReadCloser, Page, error) {
 }
 
 // removeOlderRenders removes the rendered pictures of a page other than the
-// one named keep. The caller holds renderMu.
+// one named keep, or all of them when keep is empty. The caller holds renderMu.
 func (s *Session) removeOlderRenders(file, keep string) {
 	prefix := manifestName + ".render-" + file + "-"
 	if ents, err := os.ReadDir(s.dir); err == nil {
@@ -1021,17 +1022,39 @@ func (s *Session) Reorder(files []string) error {
 	return nil
 }
 
-// Drop removes page n, counted from 1, and deletes its file. The other pages
-// keep their files and names. A dropped page's number is not used again.
+// Drop removes page n, counted from 1, and deletes its file and its rendered
+// pictures. The other pages keep their files and names. A dropped page's number
+// is not used again.
 func (s *Session) Drop(n int) error {
+	file, err := s.unlist(n)
+	if err != nil {
+		return err
+	}
+	// The manifest no longer lists the file, so the page is dropped even when
+	// the file stays. The next load of the scan removes it then.
+	if err := os.Remove(filepath.Join(s.dir, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("skra: scan %s dropped a page, but its file stays for now: %v", s.ID, err)
+	}
+	// A picture of the page that is rendered right now is there once the lock
+	// is free, and without the file no other can follow. s.mu is not held here,
+	// as a render takes long and the pages of the service ask for it.
+	renderMu.Lock()
+	defer renderMu.Unlock()
+	s.removeOlderRenders(file, "")
+	return nil
+}
+
+// unlist takes page n, counted from 1, out of the manifest and returns the name
+// of its file.
+func (s *Session) unlist(n int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.locked() {
-		return ErrSending
+		return "", ErrSending
 	}
 	i, err := s.page(n)
 	if err != nil {
-		return err
+		return "", err
 	}
 	dropped := s.Pages[i]
 	s.Pages = slices.Delete(slices.Clone(s.Pages), i, i+1)
@@ -1039,14 +1062,9 @@ func (s *Session) Drop(n int) error {
 	if err := s.save(); err != nil {
 		s.Pages = slices.Insert(slices.Clone(s.Pages), i, dropped)
 		undo()
-		return err
+		return "", err
 	}
-	// The manifest no longer lists the file, so a failure here leaves only
-	// an orphan, which the next load removes.
-	if err := os.Remove(filepath.Join(s.dir, dropped.File)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("scan: %w", err)
-	}
-	return nil
+	return dropped.File, nil
 }
 
 // splitHalf maps a rectangle of the page as shown to the crop of the
@@ -1224,8 +1242,9 @@ func (s *Session) Split(n int, file string, folded bool) error {
 }
 
 // TempFile creates a temporary file in the session directory, mode 0600 and
-// a new name every time. The name is one isTemp knows, so a crash leaves no
-// upload behind: load removes it. The caller closes and removes it.
+// a new name every time, for an upload or a picture a helper reads. The name is
+// one isTemp knows, so a crash leaves none behind: load removes it. The caller
+// closes and removes it.
 func (s *Session) TempFile() (*os.File, error) {
 	f, err := os.CreateTemp(s.dir, manifestName+".upload-*.tmp")
 	if err != nil {

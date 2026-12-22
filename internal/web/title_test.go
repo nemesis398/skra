@@ -165,6 +165,7 @@ type fakeAI struct {
 	content string
 	status  int
 	seen    []aiSeen
+	asked   func() // runs before the answer
 }
 
 func (f *fakeAI) handler(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +174,9 @@ func (f *fakeAI) handler(w http.ResponseWriter, r *http.Request) {
 	f.seen = append(f.seen, aiSeen{path: r.URL.Path, auth: r.Header.Get("Authorization"), body: data})
 	content, status := f.content, f.status
 	f.mu.Unlock()
+	if f.asked != nil {
+		f.asked()
+	}
 	if status != 0 {
 		http.Error(w, "no", status)
 		return
@@ -357,6 +361,91 @@ func TestAIFailureFallsBack(t *testing.T) {
 		ask(t, rig, sess, strings.TrimPrefix(srv.URL, "http://"))
 		if n := len(ai.requests()); n != 0 {
 			t.Errorf("the model got %d requests despite the bad token, want none", n)
+		}
+	})
+}
+
+// TestTitleForgetsAChangedPage: a black box drawn while the page is read, or
+// while the model is asked, covers text the title would still be made of. The
+// answer then holds none of it, and a model not yet asked is not asked.
+func TestTitleForgetsAChangedPage(t *testing.T) {
+	setup := func(t *testing.T, ai func(*scanRig, *scan.Session) *fakeAI, during func(*testing.T, *scanRig, *scan.Session)) (*httptest.ResponseRecorder, *fakeAI, *scanRig) {
+		t.Helper()
+		rig, _ := newSaveRig(t, nil)
+		sess := rig.session(t, 2)
+		var model *fakeAI
+		if ai != nil {
+			model = ai(rig, sess)
+			srv := httptest.NewServer(http.HandlerFunc(model.handler))
+			t.Cleanup(srv.Close)
+			rig.s.cfg.TitleAI = &config.TitleAI{URL: srv.URL + "/v1", Model: "model-x"}
+		}
+		rig.s.deps.Helpers = &fakeCodes{words: func(int, string, int) ([]helper.Word, error) {
+			if during != nil {
+				during(t, rig, sess)
+			}
+			return titleWords("Muster GmbH", "Datum: 14.11.2026", "Betreff: Rechnung"), nil
+		}}
+		own(rig.s).adopt(sess)
+		if !own(rig.s).waitLook(t.Context(), sess) {
+			t.Fatal("looking did not end")
+		}
+		return postTo(rig.s, rig.h, "/scan/"+sess.ID+"/title", url.Values{}), model, rig
+	}
+	refused := func(t *testing.T, rec *httptest.ResponseRecorder, rig *scanRig) {
+		t.Helper()
+		if rec.Code != http.StatusConflict || rec.Body.String() != titleChangedText || rec.Header().Get("X-Skra-Class") != "need" {
+			t.Errorf("title: %d %q class %q, want 409 %q need", rec.Code, rec.Body.String(), rec.Header().Get("X-Skra-Class"), titleChangedText)
+		}
+		if ev := lastEvent(t, rig.s); ev.Action != "scan.title" || ev.OK {
+			t.Errorf("event = %+v, want a failed scan.title", ev)
+		}
+	}
+	black := func(t *testing.T, rig *scanRig, sess *scan.Session) {
+		t.Helper()
+		rec := postTo(rig.s, rig.h, "/scan/"+sess.ID+"/page/1/black", url.Values{
+			"file": {sess.PageList()[0].File}, "view": {viewOf(sess, 1)},
+			"x": {"0.1"}, "y": {"0.1"}, "w": {"0.5"}, "h": {"0.2"}})
+		if rec.Code != http.StatusOK {
+			t.Errorf("black: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	quiet := func(*scanRig, *scan.Session) *fakeAI { return &fakeAI{content: "2026-11-14 Muster GmbH Rechnung"} }
+
+	for name, change := range map[string]func(*testing.T, *scanRig, *scan.Session){
+		"a black box": black,
+		"dropped": func(t *testing.T, rig *scanRig, sess *scan.Session) {
+			if err := sess.Drop(1); err != nil {
+				t.Error(err)
+			}
+		},
+		"left out": func(t *testing.T, rig *scanRig, sess *scan.Session) { skipPages(t, sess, 1) },
+	} {
+		t.Run(name+" while the page is read", func(t *testing.T) {
+			rec, _, rig := setup(t, nil, change)
+			refused(t, rec, rig)
+		})
+		t.Run(name+" before the model is asked", func(t *testing.T) {
+			rec, model, rig := setup(t, quiet, change)
+			refused(t, rec, rig)
+			if n := len(model.requests()); n != 0 {
+				t.Errorf("the model got %d requests with the covered text, want none", n)
+			}
+		})
+	}
+	t.Run("a black box while the model is asked", func(t *testing.T) {
+		rec, model, rig := setup(t, func(rig *scanRig, sess *scan.Session) *fakeAI {
+			return &fakeAI{content: "2026-11-14 Muster GmbH Rechnung", asked: func() { black(t, rig, sess) }}
+		}, nil)
+		refused(t, rec, rig)
+		if n := len(model.requests()); n != 1 {
+			t.Errorf("the model got %d requests, want one", n)
+		}
+	})
+	t.Run("a change of another page", func(t *testing.T) {
+		rec, _, _ := setup(t, nil, func(t *testing.T, _ *scanRig, sess *scan.Session) { skipPages(t, sess, 2) })
+		if ans := decodeTitleAnswer(t, rec); ans.Suggest != "2026-11-14 Muster GmbH Rechnung" {
+			t.Errorf("suggestion = %q, want the rules' title", ans.Suggest)
 		}
 	})
 }
