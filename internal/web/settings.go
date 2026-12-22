@@ -120,6 +120,17 @@ func factWords(key string, raw json.RawMessage) string {
 			return "Paperless"
 		case key == "size" && text == "Auto":
 			return "automatic"
+		case key == "turn":
+			switch text {
+			case "none":
+				return "as scanned"
+			case "a3-90":
+				return "A3 by 90°"
+			case "a3-180":
+				return "A3 by 180°"
+			case "a3-270":
+				return "A3 by 270°"
+			}
 		}
 		return words(key, text)
 	}

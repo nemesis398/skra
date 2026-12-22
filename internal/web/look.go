@@ -32,6 +32,19 @@ const (
 	// codesDPI is the resolution a page is read for codes at. A scan with
 	// more is read from a smaller copy.
 	codesDPI = 250
+	// uprightDPI is the greatest resolution a page is given to Tesseract
+	// at to tell how it stands. A scan with more is read from a smaller copy.
+	uprightDPI = 300
+
+	// The turns a scan can ask for a page.
+	turnUpright = "upright"
+	turnA390    = "a3-90"
+	turnA3180   = "a3-180"
+	turnA3270   = "a3-270"
+
+	// a3MM is the longer side above which a page counts as A3: an A3
+	// sheet is 420 mm long, an A4 one 297 mm.
+	a3MM = 380.0
 
 	// The states of finding the edge of an automatically sized page.
 	sheetWant   = "want"
@@ -67,6 +80,7 @@ type pageLook struct {
 var pageLooks = []pageLook{
 	{needsEdge, lookEdge},
 	{needsBlankLook, lookBlank},
+	{needsTurn, lookTurn},
 	{needsCodes, lookCodes},
 	{needsASNLookup, lookASN},
 }
@@ -75,6 +89,13 @@ func needsEdge(_ *desk, _ string, p scan.Page) bool { return p.Sheet == sheetWan
 
 func needsCodes(d *desk, _ string, p scan.Page) bool {
 	return d.s.deps.Helpers != nil && !d.codesOff.Load() && !p.CodesRead
+}
+
+// needsTurn reports whether the page still waits for the turn its scan asked
+// for. A page that is left out needs none: its look marks it done without
+// asking Tesseract.
+func needsTurn(_ *desk, _ string, p scan.Page) bool {
+	return p.Turn != "" && !p.Turned
 }
 
 // lookEdge finds the edge of an automatic-size page and stores the crop and
@@ -122,6 +143,128 @@ func applyEdge(q *scan.Page, straighten float64, crop scan.Rect, sure bool) {
 		return
 	}
 	q.Sheet = sheetUnsure
+}
+
+// lookTurn turns the page as its scan asked, after the edge of the sheet is
+// found. A page that is left out or blank needs no turn, and one that somebody
+// turned by hand in the meantime stays as they left it; the wish is marked done
+// without asking the helper.
+//
+// Upright asks Tesseract, whose answer is a clockwise turn of the picture that
+// OpenPage gives, which leaves out the quarter turn of the page. A missing or failing Tesseract leaves the page as
+// it was and marks the wish done, so it holds up no other look and no send.
+func lookTurn(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) error {
+	if p.Skip || p.Blank || p.Rotate != 0 {
+		return markTurned(sess, p)
+	}
+	switch p.Turn {
+	case turnA390, turnA3180, turnA3270:
+		if !pageIsA3(p) {
+			return markTurned(sess, p)
+		}
+		deg := a3Turn(p.Turn)
+		return setPageFields(sess, p.File, func(q *scan.Page) {
+			if q.Turn != p.Turn || q.Turned || q.Skip || q.Blank {
+				return
+			}
+			if q.EditKey() != p.EditKey() {
+				return // changed while it was looked at: look again
+			}
+			if q.Rotate == p.Rotate {
+				q.Rotate = deg
+			}
+			q.Turned = true
+		})
+	case turnUpright:
+		turn, sure, err := d.uprightTurn(ctx, sess, p)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var missing *helper.Missing
+			if !errors.As(err, &missing) {
+				log.Printf("skra: turning scan %s page %s upright: %v", sess.ID, p.File, err)
+			}
+			return markTurned(sess, p)
+		}
+		if !sure || !validTurn(turn) {
+			return markTurned(sess, p)
+		}
+		return setPageFields(sess, p.File, func(q *scan.Page) {
+			if q.Turn != turnUpright || q.Turned || q.Skip || q.Blank {
+				return
+			}
+			if q.EditKey() != p.EditKey() {
+				return // changed while it was looked at: look again
+			}
+			if q.Rotate == p.Rotate { // else turned by hand while Tesseract looked
+				q.Rotate = turn
+			}
+			q.Turned = true
+		})
+	default:
+		return markTurned(sess, p)
+	}
+}
+
+// markTurned records that the page's turn wish was looked at, whether the
+// page turned or stayed as it was.
+func markTurned(sess *scan.Session, p scan.Page) error {
+	return setPageFields(sess, p.File, func(q *scan.Page) {
+		if q.Turn == p.Turn && !q.Turned {
+			q.Turned = true
+		}
+	})
+}
+
+// a3Turn is the clockwise quarter turn a fixed A3 wish asks for.
+func a3Turn(wish string) int {
+	switch wish {
+	case turnA390:
+		return 90
+	case turnA3180:
+		return 180
+	case turnA3270:
+		return 270
+	}
+	return 0
+}
+
+// validTurn reports whether turn is a clockwise quarter turn Tesseract gives.
+func validTurn(turn int) bool {
+	return turn == 0 || turn == 90 || turn == 180 || turn == 270
+}
+
+// pageIsA3 reports whether the longer side of p is over a3MM. The size comes
+// from the page's pixels after its crop and its resolution.
+func pageIsA3(p scan.Page) bool {
+	w, h := p.Size()
+	if w <= 0 || h <= 0 {
+		w, h = p.Width, p.Height
+	}
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	dpi := p.DPI
+	if dpi <= 0 {
+		dpi = 300
+	}
+	return float64(max(w, h))/float64(dpi)*25.4 > a3MM
+}
+
+// uprightTurn asks the helper which clockwise turn makes p upright. The
+// picture is the page as OpenPage gives it at uprightDPI, without its quarter
+// turn, so the answer is relative to the unturned picture.
+func (d *desk) uprightTurn(ctx context.Context, sess *scan.Session, p scan.Page) (int, bool, error) {
+	if d.s == nil || d.s.deps.Helpers == nil {
+		return 0, false, &helper.Missing{Program: "tesseract"}
+	}
+	path, cleanup, err := lookPicture(sess, p, uprightDPI)
+	if err != nil {
+		return 0, false, err
+	}
+	defer cleanup()
+	return d.s.deps.Helpers.Upright(ctx, path)
 }
 
 // edgeUnsureText is what the page says when the edge of the sheet could not
@@ -307,7 +450,7 @@ func (d *desk) waitLook(ctx context.Context, sess *scan.Session) bool {
 // on the page. A page with edits is read as it goes out, as OpenPage renders
 // it.
 func lookCodes(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) error {
-	path, cleanup, err := codePicture(sess, p)
+	path, cleanup, err := lookPicture(sess, p, codesDPI)
 	if err != nil {
 		return err
 	}
@@ -379,15 +522,16 @@ func lookASN(ctx context.Context, d *desk, sess *scan.Session, p scan.Page) erro
 	return nil
 }
 
-// codePicture returns the picture of p to read codes from, scaled to codesDPI
+// lookPicture returns the picture of p as it goes out, scaled down to dpi
 // when the scan has more, and what removes the copy. A page with edits comes
-// through OpenPage.
-func codePicture(sess *scan.Session, p scan.Page) (string, func(), error) {
+// through OpenPage, which leaves out the quarter turn: the picture is the
+// page without its Rotate, as the scanner sent it with the edits applied.
+func lookPicture(sess *scan.Session, p scan.Page, dpi int) (string, func(), error) {
 	rc, np, err := sess.OpenPage(p)
 	if err != nil {
 		return "", func() {}, err
 	}
-	if !p.Edited() && p.DPI <= codesDPI {
+	if !p.Edited() && p.DPI <= dpi {
 		if f, ok := rc.(*os.File); ok {
 			path := f.Name()
 			rc.Close()
@@ -401,7 +545,7 @@ func codePicture(sess *scan.Session, p scan.Page) (string, func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	out := filepath.Join(dir, "page.jpg")
-	if p.DPI > codesDPI {
+	if p.DPI > dpi {
 		img, err := jpeg.Decode(bufio.NewReader(rc))
 		if err != nil {
 			cleanup()
@@ -411,7 +555,7 @@ func codePicture(sess *scan.Session, p scan.Page) (string, func(), error) {
 		if w <= 0 || h <= 0 {
 			w, h = img.Bounds().Dx(), img.Bounds().Dy()
 		}
-		scale := float64(codesDPI) / float64(p.DPI)
+		scale := float64(dpi) / float64(p.DPI)
 		nw := max(1, int(math.Round(float64(w)*scale)))
 		nh := max(1, int(math.Round(float64(h)*scale)))
 		if err := writeJPEG(out, resize(img, nw, nh)); err != nil {

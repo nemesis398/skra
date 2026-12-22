@@ -52,6 +52,7 @@
 <div class="frow"><span class="k">color</span><span>{{template "seg" .Color}}</span><span class="hint"><span class="src" data-from="color"></span></span></div>
 <div class="frow"><span class="k">resolution</span><span>{{template "seg" .Resolution}}</span><span class="hint"><span>dots per inch</span><span class="src" data-from="resolution"></span></span></div>
 <div class="frow"><span class="k">size</span><span>{{template "seg" .Size}}</span><span class="hint"><span class="src" data-from="size"></span></span></div>
+<div class="frow"><span class="k">turn</span><span>{{template "seg" .Turn}}</span><span class="hint"><span class="src" data-from="turn"></span></span></div>
 {{end}}{{end}}
 
 {{/* One scanned page as large as the window, over the whole page. viewer.js
@@ -89,7 +90,7 @@
      Each page is its picture, turned by a class, with its number under it,
      and a click on it opens the viewer; turn and drop show while no scan
      runs. */}}
-{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}">
+{{define "scan"}}<div id="scans">{{range .Jobs}}{{$id := .ID}}{{$running := .Running}}{{$idle := and (not .Running) (not .Busy)}}<div class="scanjob" data-session="{{.ID}}" data-running="{{.Running}}" data-gone="{{.Gone}}" data-scanner="{{.Scanner}}" data-dpi="{{.DPI}}" data-pages="{{len .Pages}}" data-out="{{.Out}}" data-busy="{{.Busy}}">
 <div class="scanmsg{{if .Class}} {{.Class}}{{end}}">{{.Msg}}</div>
 {{range .Needs}}<div class="scanmsg need">{{.Text}}{{if .URL}} <a href="{{.URL}}">open</a>{{end}}</div>
 {{end}}<div class="strip">
@@ -97,17 +98,17 @@
 {{- /* the picture opens the large view */ -}}
 <button type="button" class="th" data-scan="view" data-n="{{.N}}" title="Show page {{.N}} larger" aria-label="Show page {{.N}} larger"><img{{if .Rotate}} class="turn{{.Rotate}}"{{end}} src="/scan/{{$id}}/page/{{.N}}?f={{.File}}{{if .Key}}&k={{.Key}}{{end}}" data-view="{{.View}}" alt="page {{.N}}"></button>
 {{- ""}}<div class="pgbar">
-{{- if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="-90" title="Turn page {{.N}} to the left" aria-label="Turn page {{.N}} to the left"><i>&#xF0465;</i></button>{{end -}}
+{{- if $idle}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="-90" title="Turn page {{.N}} to the left" aria-label="Turn page {{.N}} to the left"><i>&#xF0465;</i></button>{{end -}}
 <span class="n">{{.N}}</span>
-{{- if not $running}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="90" title="Turn page {{.N}} to the right" aria-label="Turn page {{.N}} to the right"><i>&#xF0467;</i></button>
+{{- if $idle}}<button type="button" data-scan="rotate" data-n="{{.N}}" data-by="90" title="Turn page {{.N}} to the right" aria-label="Turn page {{.N}} to the right"><i>&#xF0467;</i></button>
 {{- ""}}<button type="button" data-scan="drop" data-n="{{.N}}" title="Drop page {{.N}}" aria-label="Drop page {{.N}}"><i>&#xF0156;</i></button>{{end -}}
 </div>
 {{- if .Skip}}<div class="pgskip">{{if .Blank}}blank, left out{{else}}left out{{end}}</div>{{end -}}
-{{- if not $running}}<div class="pgact"><button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
+{{- if $idle}}<div class="pgact"><button type="button" class="btn sm" data-scan="skip" data-n="{{.N}}" data-skip="{{if .Skip}}false{{else}}true{{end}}">{{if .Skip}}{{if .Blank}}keep it{{else}}take back{{end}}{{else}}leave out{{end}}</button></div>{{end -}}
 {{- if .ASN}}<div class="pgasn">ASN {{.ASN}}</div>{{end -}}
 {{- if eq .Sheet "found"}}<div class="pgsize">automatic size</div>{{end -}}
 </div>{{end}}
-{{- if and .Pages (not .Running)}}<button type="button" class="more" data-scan="more">scan more</button>{{end -}}
+{{- if and .Pages $idle}}<button type="button" class="more" data-scan="more">scan more</button>{{if .Upright}}<button type="button" class="more" data-scan="upright" title="Turn all pages upright">turn all upright</button>{{end}}{{end -}}
 </div>
 </div>{{end}}{{range .Filed}}{{if eq (len .Docs) 1}}{{$d := index .Docs 0}}<div class="filed">In Paperless: {{.Title}} · {{$d.ASNText}}{{if $d.Pages}} · {{$d.PagesText}}{{end}} · <a href="{{$d.URL}}">open</a>{{range .Missing}}<div class="need">{{.}}</div>{{end}}</div>
 {{else}}<details class="filed"><summary>In Paperless: {{.Title}}</summary>{{range .Docs}}<div class="fdoc"><a href="{{.URL}}">{{.Title}}</a> · {{.ASNText}}{{if .Pages}} · {{.PagesText}}{{end}}</div>{{end}}</details>{{range .Missing}}<div class="filed need">{{.}}</div>{{end}}

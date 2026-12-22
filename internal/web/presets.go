@@ -19,6 +19,7 @@ import (
 
 	"github.com/nemesis398/skra/internal/cups"
 	"github.com/nemesis398/skra/internal/escl"
+	"github.com/nemesis398/skra/internal/helper"
 	"github.com/nemesis398/skra/internal/presets"
 )
 
@@ -330,6 +331,21 @@ var (
 	colorKey    = map[string]string{"RGB24": "color", "Grayscale8": "gray", "BlackAndWhite1": "bw"}
 )
 
+// turnLabel is the word of a turn in the form and in a note.
+func turnLabel(turn string) string {
+	switch turn {
+	case "none":
+		return "as scanned"
+	case "a3-90":
+		return "A3 by 90°"
+	case "a3-180":
+		return "A3 by 180°"
+	case "a3-270":
+		return "A3 by 270°"
+	}
+	return turn
+}
+
 func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 	d := s.desk(r)
 	if d.presetsOff(w) {
@@ -422,7 +438,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 	if haveTarget {
 		if c, err := s.scannerClient(target.URL); err == nil {
 			if caps, err := s.scannerCaps(ctx, c, target.URL, false); err == nil {
-				form, haveForm = formFor(caps), true
+				form, haveForm = formFor(caps, s.uprightAvailable()), true
 			}
 		}
 	}
@@ -475,6 +491,21 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			ans.Fields["size"] = field(rf, t)
+		case "turn":
+			if !set {
+				ans.Fields["turn"] = field(rf, "")
+				continue
+			}
+			if t == turnUpright && !s.uprightAvailable() {
+				note("%s", (&helper.Missing{Program: "tesseract"}).Error())
+				ans.Fields["turn"] = field(presets.Resolved{}, "")
+				continue
+			}
+			if haveForm && !offers(form.Turn, t) {
+				notOffered("turn", turnLabel(t))
+				continue
+			}
+			ans.Fields["turn"] = field(rf, t)
 		case "resolution":
 			if set && locked {
 				note(sessionLockedTxt)
@@ -632,6 +663,20 @@ func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bo
 			return bad("Pick automatic, A4, Letter or A3.")
 		}
 		out["size"] = jsonText(f.Get("size"))
+	}
+	if f.Has("turn") {
+		v := f.Get("turn")
+		if v == "" && all {
+			v = "none"
+		}
+		switch v {
+		case "":
+			out["turn"] = json.RawMessage("null")
+		case "none", "upright", "a3-90", "a3-180", "a3-270":
+			out["turn"] = jsonText(v)
+		default:
+			return bad("Pick as scanned, upright or an A3 turn.")
+		}
 	}
 
 	dest := f.Get("destination")

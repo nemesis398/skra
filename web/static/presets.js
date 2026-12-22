@@ -12,7 +12,7 @@
 // that needs another scanner switches to it and waits for its form first, and
 // fills only when the form is there; a newer pick drops an older one.
 const presetSep = "\x1f";
-const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "destination", "folder", "format", "title", "document_type", "correspondent"];
+const presetKeys = ["scanner", "source", "blank", "color", "resolution", "size", "turn", "destination", "folder", "format", "title", "document_type", "correspondent"];
 let presetValue = ""; // the pick whose values are in the form; "" for none
 let presetPath = [];
 let presetStamp = "";
@@ -39,6 +39,7 @@ const presetRead = {
   color: () => groupOn("#scan-form", "color"),
   resolution: () => groupOn("#scan-form", "resolution"),
   size: () => groupOn("#scan-form", "size"),
+  turn: () => groupOn("#scan-form", "turn"),
   destination: () => ($("scan-dest") ? scanDest : null),
   folder: () => $("scan-folder")?.value ?? null,
   format: () => groupOn("#scan-save", "format"),
@@ -58,6 +59,7 @@ const presetDefault = {
   color: () => groupWas("#scan-form", "color"),
   resolution: () => groupWas("#scan-form", "resolution"),
   size: () => groupWas("#scan-form", "size"),
+  turn: () => groupWas("#scan-form", "turn"),
   format: () => groupWas("#scan-save", "format"),
   destination: () => (!$("scan-dest") ? null : remembered("skra.scan.dest") === "paperless" ? "paperless" : "folder"),
   folder: () => {
@@ -89,6 +91,7 @@ const presetWrite = {
   color: (v) => setGroup("#scan-form", "color", v),
   resolution: (v) => setGroup("#scan-form", "resolution", v),
   size: (v) => setGroup("#scan-form", "size", v),
+  turn: (v) => setGroup("#scan-form", "turn", v),
   format: (v) => setGroup("#scan-save", "format", v),
   destination: (v) => {
     if (!$("scan-dest") || (v !== "folder" && v !== "paperless")) return false;
@@ -711,6 +714,7 @@ document.addEventListener("click", (e) => {
   } else if (act === "view") openViewer(Number(b.dataset.n));
   else if (act === "rotate" || act === "drop" || act === "mirror" || act === "skip") editPage(b);
   else if (act === "save") saveScan(b);
+  else if (act === "upright") uprightScan(b);
   else if (act === "discard") discardScan(b);
   else if (act === "continue") continueScan(b);
   else if (act === "preset") openPresetPanel();

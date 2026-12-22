@@ -94,6 +94,16 @@ func (p paperSize) offered(c escl.Caps) bool {
 	return !p.Large || (c.MaxWidth >= p.W && c.MaxHeight >= p.H)
 }
 
+// a3Offered reports whether the scanner takes an A3 sheet whole.
+func a3Offered(c escl.Caps) bool {
+	for _, p := range scanSizes {
+		if p.Name == "A3" {
+			return p.offered(c)
+		}
+	}
+	return false
+}
+
 // A scan error that the person at the scanner can act on shows as its own
 // sentence, never with the Go error behind it, and in its color: "need" for
 // Peach, "away" for Overlay0 and "bad" for Red.
@@ -175,6 +185,7 @@ func (s *Server) scanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/skip", s.skipPage)
 	s.editRoutes(mux)
 	mux.HandleFunc("POST /scan/{id}/order", s.orderPages)
+	mux.HandleFunc("POST /scan/{id}/upright", s.uprightScan)
 	mux.HandleFunc("GET /scan/{id}/name", s.saveName)
 	mux.HandleFunc("POST /scan/{id}/save", s.saveScan)
 	mux.HandleFunc("POST /scan/{id}/discard", s.discardScan)
@@ -268,8 +279,8 @@ func (s *Server) scannerList(w http.ResponseWriter, r *http.Request) {
 }
 
 type scanFormView struct {
-	Model, Away                            string
-	Source, Blank, Color, Resolution, Size segView
+	Model, Away                                  string
+	Source, Blank, Color, Resolution, Size, Turn segView
 }
 
 // segFirst offers the choices with the first of want on, or the first choice
@@ -290,8 +301,9 @@ func segFirst(group string, choices []choice, want ...string) segView {
 }
 
 // formFor is the form for a scanner that can do caps. The feeder is on when
-// there is one, gray at 300 dpi, and A4.
-func formFor(caps escl.Caps) scanFormView {
+// there is one, gray at 300 dpi, and A4. Upright is offered only when
+// Tesseract is there, and the fixed A3 turns only when the scanner takes A3.
+func formFor(caps escl.Caps, upright bool) scanFormView {
 	var sources, colors, dpis, sizes []choice
 	for _, src := range caps.Sources {
 		switch src.Name {
@@ -328,6 +340,16 @@ func formFor(caps escl.Caps) scanFormView {
 			sizes = append(sizes, choice{Value: p.Name, Label: label})
 		}
 	}
+	turns := []choice{{Value: "none", Label: "as scanned"}}
+	if upright {
+		turns = append(turns, choice{Value: turnUpright, Label: "upright"})
+	}
+	if a3Offered(caps) {
+		turns = append(turns,
+			choice{Value: turnA390, Label: "A3 by 90°"},
+			choice{Value: turnA3180, Label: "A3 by 180°"},
+			choice{Value: turnA3270, Label: "A3 by 270°"})
+	}
 	source := segFirst("source", sources, "Feeder")
 	blankOn := "keep"
 	for _, c := range source.Choices {
@@ -342,6 +364,7 @@ func formFor(caps escl.Caps) scanFormView {
 		Color:      segFirst("color", colors, "Grayscale8"),
 		Resolution: segFirst("resolution", dpis, dpiOn),
 		Size:       segFirst("size", sizes, "A4"),
+		Turn:       segFirst("turn", turns, "none"),
 	}
 }
 
@@ -368,7 +391,8 @@ func (s *Server) scanForm(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadGateway, sc.Name+" did not say what it can do: "+err.Error())
 		return
 	}
-	s.fragment(w, "scanform", formFor(caps), renderFailedText)
+	form := formFor(caps, s.uprightAvailable())
+	s.fragment(w, "scanform", form, renderFailedText)
 }
 
 // scanJobView is one scan as the event stream draws it. Scanner and DPI are
@@ -378,7 +402,8 @@ func (s *Server) scanForm(w http.ResponseWriter, r *http.Request) {
 type scanJobView struct {
 	ID, Msg, Class, Scanner string
 	DPI                     int
-	Running, Gone           bool
+	Running, Gone, Busy     bool
+	Upright                 bool // the pages can be turned upright by Tesseract
 	Pages                   []pageView
 	Out                     int // pages that go out, without those left out
 	Needs                   []needView
@@ -418,7 +443,7 @@ func (d *desk) scanViews() []scanJobView {
 	d.scanMu.Lock()
 	rows := make([]row, 0, len(d.scanJobs))
 	for id, j := range d.scanJobs {
-		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone,
+		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone, Busy: j.busy, Upright: d.s.uprightAvailable(),
 			Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
 	}
 	d.scanMu.Unlock()
@@ -487,6 +512,7 @@ type scanRequest struct {
 	blank                  string
 	resolution             int
 	size                   paperSize
+	turn                   string
 }
 
 // parseScanForm reads the start form. A value no form offers is refused
@@ -531,6 +557,14 @@ func parseScanForm(f url.Values) (scanRequest, string) {
 		return req, "Pick automatic, A4, Letter or A3."
 	}
 	req.size = scanSizes[i]
+	switch f.Get("turn") {
+	case "", "none":
+		req.turn = "none"
+	case turnUpright, turnA390, turnA3180, turnA3270:
+		req.turn = f.Get("turn")
+	default:
+		return req, "Pick as scanned, upright or an A3 turn."
+	}
 	return req, ""
 }
 
@@ -551,6 +585,8 @@ func scanSettingsFor(req scanRequest, caps escl.Caps) (escl.Settings, string) {
 		return escl.Settings{}, fmt.Sprintf("This scanner does not scan at %d dpi.", req.resolution)
 	case !req.size.offered(caps):
 		return escl.Settings{}, req.size.Name + " is larger than this scanner takes."
+	case strings.HasPrefix(req.turn, "a3-") && !a3Offered(caps):
+		return escl.Settings{}, "This scanner does not take A3."
 	}
 	set := escl.Settings{Source: req.source, Duplex: req.duplex, Color: req.color, Resolution: req.resolution}
 	if req.size.Name == "Auto" {
@@ -708,7 +744,11 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
-	go s.runScan(jctx, d, j, c, set, scan.Wants{Edge: req.size.Name == "Auto", Blank: req.blank == "leave-out"}, s.holdIdle())
+	turn := req.turn
+	if turn == "none" {
+		turn = ""
+	}
+	go s.runScan(jctx, d, j, c, set, scan.Wants{Edge: req.size.Name == "Auto", Blank: req.blank == "leave-out", Turn: turn}, s.holdIdle())
 	d.refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }

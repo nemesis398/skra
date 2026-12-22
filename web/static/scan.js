@@ -96,11 +96,11 @@ async function loadScanFormNow() {
 function showScanButtons() {
   const start = scanButton("start");
   if (!start) return;
-  start.disabled = scanRunning || scanHeld || presetBusy || !document.querySelector("#scan-form [data-group]");
+  start.disabled = scanRunning || scanHeld || scanBusy() || presetBusy || !document.querySelector("#scan-form [data-group]");
   scanButton("stop").hidden = !scanRunning;
   start.querySelector("span").textContent = $("scan-job").querySelector(".pg") ? "scan more" : "scan";
   for (const more of document.querySelectorAll('button[data-scan="more"]')) more.disabled = start.disabled;
-  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"]')) b.disabled = scanHeld;
+  for (const b of document.querySelectorAll('#scan-job button[data-scan="rotate"], #scan-job button[data-scan="drop"], #scan-job button[data-scan="skip"], #scan-job button[data-scan="more"], #scan-job button[data-scan="upright"]')) b.disabled = scanHeld || scanBusy();
   tieScanForm();
   showSaveRow();
   drawViewer();
@@ -111,6 +111,9 @@ function shownJob() {
   const job = $("scan-job").querySelector(".scanjob");
   return job && job.dataset.session === scanSession && job.querySelector(".pg") ? job : null;
 }
+
+// scanBusy says the shown scan is held by turn all upright, as by a save.
+const scanBusy = () => shownJob()?.dataset.busy === "true";
 
 // tieScanForm holds the scanner and the resolution to those of the shown
 // scan's pages, which the server keeps for the whole scan, and frees them
@@ -267,7 +270,7 @@ function showSaveRow() {
   if (!row) return;
   const job = shownJob();
   row.hidden = !job;
-  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || (presetBusy && b.dataset.scan !== "discard");
+  for (const b of row.querySelectorAll("button[data-scan]")) b.disabled = scanRunning || scanHeld || scanBusy() || (presetBusy && b.dataset.scan !== "discard");
   showSaveLabel();
   const key = job ? `${job.dataset.session} ${job.dataset.pages} ${job.dataset.out}` : "";
   if (key.split(" ")[0] !== scanPathFor.split(" ")[0]) scanNote("", "", "save-note");
@@ -687,6 +690,26 @@ function continueScan(b) {
   dropOffer(scanSession);
   scanNote("");
   showScans();
+}
+
+// uprightScan asks the server to turn all pages upright. It runs outside the
+// request; the strip says how it goes and disables what it holds.
+async function uprightScan(b) {
+  const id = shownJob()?.dataset.session;
+  if (!id) return;
+  scanHeld = true;
+  showScanButtons();
+  try {
+    const res = await post(`/scan/${encodeURIComponent(id)}/upright`);
+    const text = (await res.text()).trim();
+    if (!res.ok) scanNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad", "save-note");
+  } catch (err) {
+    say("Could not reach skrá. Is it still running?", true);
+  } finally {
+    scanHeld = false;
+    if (b.isConnected) b.disabled = false;
+    showScanButtons();
+  }
 }
 
 // editPage turns or drops a page, from the strip or from the viewer; both
