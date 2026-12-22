@@ -101,17 +101,17 @@ func needsTurn(_ *desk, _ string, p scan.Page) bool {
 // lookEdge finds the edge of an automatic-size page and stores the crop and
 // angle, or marks the page as left whole when it is not sure.
 func lookEdge(_ context.Context, d *desk, sess *scan.Session, p scan.Page) error {
-	img, err := rawPageImage(sess, p)
+	straighten, crop, sure, err := findEdge(sess, p)
 	if err != nil {
 		return err
 	}
-	straighten, crop, sure := scan.FindSheet(img)
 	return setPageFields(sess, p.File, func(q *scan.Page) {
 		if q.Sheet != sheetWant {
 			return
 		}
-		if q.EditKey() != p.EditKey() {
-			// The page was edited while its edge was looked for; keep that.
+		if q.Straighten != p.Straighten || !sameCrop(q.Crop, p.Crop) {
+			// A person chose the angle or the crop while the edge was looked
+			// for; keep that. A mirror or a black box says nothing about it.
 			q.Sheet = sheetFound
 			return
 		}
@@ -119,17 +119,29 @@ func lookEdge(_ context.Context, d *desk, sess *scan.Session, p scan.Page) error
 	})
 }
 
-// rawPageImage returns the scanned picture of p without its edits, as the
-// reader of the edge sees the lid around the sheet.
-func rawPageImage(sess *scan.Session, p scan.Page) (image.Image, error) {
+// sameCrop reports whether a and b cut out the same area.
+func sameCrop(a, b *scan.Rect) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// rawPage is p without its edits, whose picture is the one the scanner sent.
+func rawPage(p scan.Page) scan.Page {
 	p.MirrorX, p.MirrorY = false, false
 	p.Straighten, p.Crop, p.Boxes = 0, nil, nil
-	rc, _, err := sess.OpenPage(p)
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-	return jpeg.Decode(bufio.NewReader(rc))
+	return p
+}
+
+// findEdge looks for the edge of the sheet on the picture of p as scanned, as
+// that still shows the lid around the sheet.
+func findEdge(sess *scan.Session, p scan.Page) (straighten float64, crop scan.Rect, sure bool, err error) {
+	err = sess.WithPicture(rawPage(p), func(img image.Image, np scan.Page) error {
+		straighten, crop, sure = scan.FindSheet(img, np.DPI)
+		return nil
+	})
+	return straighten, crop, sure, err
 }
 
 // applyEdge stores what finding the sheet edge said about the page. When it
@@ -561,38 +573,35 @@ func shownPicture(sess *scan.Session, p scan.Page, most int) (path string, dpi i
 // through OpenPage, which leaves out the quarter turn: the picture is the
 // page without its Rotate, as the scanner sent it with the edits applied.
 func lookPicture(sess *scan.Session, p scan.Page, dpi int) (string, func(), error) {
-	rc, np, err := sess.OpenPage(p)
-	if err != nil {
-		return "", func() {}, err
-	}
-	if !p.Edited() && p.DPI <= dpi {
-		if f, ok := rc.(*os.File); ok {
-			path := f.Name()
-			rc.Close()
-			return path, func() {}, nil
+	var rc io.ReadCloser
+	if p.DPI <= dpi {
+		var err error
+		if rc, _, err = sess.OpenPage(p); err != nil {
+			return "", func() {}, err
+		}
+		defer rc.Close()
+		if f, ok := rc.(*os.File); ok && !p.Edited() {
+			return f.Name(), func() {}, nil
 		}
 	}
-	defer rc.Close()
 	dir, err := os.MkdirTemp("", "skra-look-")
 	if err != nil {
 		return "", func() {}, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	out := filepath.Join(dir, "page.jpg")
-	if p.DPI > dpi {
-		img, err := jpeg.Decode(bufio.NewReader(rc))
+	if rc == nil {
+		err := sess.WithPicture(p, func(img image.Image, np scan.Page) error {
+			w, h := np.Width, np.Height
+			if w <= 0 || h <= 0 {
+				w, h = img.Bounds().Dx(), img.Bounds().Dy()
+			}
+			scale := float64(dpi) / float64(p.DPI)
+			nw := max(1, int(math.Round(float64(w)*scale)))
+			nh := max(1, int(math.Round(float64(h)*scale)))
+			return writeJPEG(out, resize(img, nw, nh))
+		})
 		if err != nil {
-			cleanup()
-			return "", func() {}, fmt.Errorf("scan: %s: %w", p.File, err)
-		}
-		w, h := np.Width, np.Height
-		if w <= 0 || h <= 0 {
-			w, h = img.Bounds().Dx(), img.Bounds().Dy()
-		}
-		scale := float64(dpi) / float64(p.DPI)
-		nw := max(1, int(math.Round(float64(w)*scale)))
-		nh := max(1, int(math.Round(float64(h)*scale)))
-		if err := writeJPEG(out, resize(img, nw, nh)); err != nil {
 			cleanup()
 			return "", func() {}, err
 		}

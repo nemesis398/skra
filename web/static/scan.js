@@ -25,6 +25,8 @@ let lastScans = "";
 let scanFormAsked = 0;
 let scanLoad = Promise.resolve(); // the scanner list and its form, as last asked for
 let scanFormLoad = Promise.resolve(); // the form, as last asked for
+let scanListAsked = 0; // the latest scanner list load; an older answer is dropped
+let scanRetryTimer = null; // the one wake retry of the latest search
 let scanPathAsked = 0;
 let scanPathFor = "";
 let scanHeld = false; // a save or discard of the shown scan is on its way
@@ -37,27 +39,138 @@ const scanEmpty = $("scan-job")?.innerHTML ?? "";
 
 const scanButton = (which) => document.querySelector(`button[data-scan="${which}"]`);
 
-function loadScanners() {
-  return (scanLoad = loadScannersNow());
+function loadScanners(resetForm = false) {
+  clearTimeout(scanRetryTimer);
+  scanRetryTimer = null;
+  const mine = ++scanListAsked;
+  return (scanLoad = loadScannersNow(mine, resetForm));
 }
 
-async function loadScannersNow() {
+// loadScannersNow draws the cached list at once when the server has one, then
+// searches behind it. 204 says there was no earlier search, so the page asks
+// as it did before. resetForm reloads the form even when the picked scanner
+// stayed, for look again.
+async function loadScannersNow(mine, resetForm) {
   const slot = $("scan-scanners");
   if (!slot) return;
+  let cached = null;
   try {
-    const res = await fetch(slot.dataset.src, { cache: "no-store" });
-    const text = await res.text();
-    if (!res.ok) {
-      say(text.trim() || `skrá answered ${res.status}.`, true);
+    const res = await fetch(`${slot.dataset.src}?cached=1`, { cache: "no-store" });
+    if (mine !== scanListAsked) return;
+    if (res.status !== 204 && res.ok) cached = await res.text();
+  } catch (err) {
+    // The fresh search says so when skrá cannot be reached.
+  }
+  if (mine !== scanListAsked) return;
+  let fresh;
+  if (cached !== null) {
+    const applied = applyScanners(cached, resetForm);
+    resetForm = false;
+    fresh = fetchScanners(mine);
+    await applied;
+    if (mine !== scanListAsked) return;
+  } else {
+    fresh = fetchScanners(mine);
+  }
+  const got = await fresh;
+  if (!got) return;
+  await applyScanners(got.text, resetForm);
+  if (mine !== scanListAsked) return;
+  if (got.unanswered) scheduleWake(mine);
+}
+
+// fetchScanners asks for the scanners afresh and returns the fragment and
+// whether a scanner was seen but did not answer in time.
+async function fetchScanners(mine) {
+  const slot = $("scan-scanners");
+  let res;
+  try {
+    res = await fetch(slot.dataset.src, { cache: "no-store" });
+  } catch (err) {
+    if (mine === scanListAsked) say("Could not reach skrá. Is it still running?", true);
+    return null;
+  }
+  const text = await res.text();
+  if (mine !== scanListAsked) return null;
+  if (!res.ok) {
+    say(text.trim() || `skrá answered ${res.status}.`, true);
+    return null;
+  }
+  const t = document.createElement("template");
+  t.innerHTML = text;
+  return { text, unanswered: Boolean(t.content.querySelector("[data-unanswered]")) };
+}
+
+// applyScanners draws a scanner list fragment, keeping the scanner a person
+// picked when it is still there and the scanner the shown scan is tied to
+// even when it is gone. It loads the form only when the picked scanner
+// changed, unless resetForm asks for its defaults.
+async function applyScanners(text, resetForm = false) {
+  const slot = $("scan-scanners");
+  if (!slot) return;
+  const oldSel = $("scan-scanner");
+  const before = oldSel?.value ?? "";
+  const names = new Map([...(oldSel?.options ?? [])].map((o) => [o.value, o.textContent]));
+  const tied = shownJob()?.dataset.scanner ?? "";
+  if (tied && !names.has(tied)) names.set(tied, tied);
+  slot.innerHTML = text;
+  let sel = $("scan-scanner");
+  if (sel) {
+    if (before && [...sel.options].some((o) => o.value === before)) sel.value = before;
+    if (tied && ![...sel.options].some((o) => o.value === tied)) {
+      const opt = document.createElement("option");
+      opt.value = tied;
+      opt.textContent = names.get(tied) ?? tied;
+      sel.append(opt);
+    }
+    if (tied) sel.value = tied;
+  } else if (tied) {
+    sel = document.createElement("select");
+    sel.className = "f";
+    sel.id = "scan-scanner";
+    sel.name = "scanner";
+    const opt = document.createElement("option");
+    opt.value = tied;
+    opt.textContent = names.get(tied) ?? tied;
+    sel.append(opt);
+    slot.replaceChildren(sel);
+  }
+  const after = sel?.value ?? "";
+  tieScanForm(true);
+  if (after !== before || resetForm) await loadScanForm();
+}
+
+// scheduleWake says the scanner is waking and asks once more after three
+// seconds. It does not ask when the tab is hidden, and the retry never
+// schedules another, so a scanner that stays silent is asked once only.
+function scheduleWake(mine) {
+  clearTimeout(scanRetryTimer);
+  const slot = $("scan-scanners");
+  if (!slot) return;
+  const wait = document.createElement("span");
+  wait.className = "wait";
+  wait.textContent = "The scanner is waking up. Asking again.";
+  slot.replaceChildren(wait);
+  scanRetryTimer = setTimeout(() => {
+    scanRetryTimer = null;
+    if (mine !== scanListAsked) return;
+    if (document.hidden) {
+      const missed = document.createElement("span");
+      missed.className = "wait";
+      missed.textContent = "No scanner answered in time. Press look again.";
+      slot.replaceChildren(missed);
       return;
     }
-    slot.innerHTML = text;
-  } catch (err) {
-    say("Could not reach skrá. Is it still running?", true);
-    return;
-  }
-  tieScanForm(true);
-  await loadScanForm();
+    scanLoad = retryScanners(mine);
+  }, 3000);
+}
+
+async function retryScanners(mine) {
+  const slot = $("scan-scanners");
+  if (!slot) return;
+  const got = await fetchScanners(mine);
+  if (!got) return;
+  await applyScanners(got.text);
 }
 
 function loadScanForm() {
@@ -306,6 +419,7 @@ async function printScanNow(b) {
   const id = shownJob()?.dataset.session || scanSession;
   if (!id) return;
   const form = new URLSearchParams(printFields());
+  form.set("title", $("scan-title")?.value ?? "");
   const pages = opts.pages;
   b.disabled = true;
   try {

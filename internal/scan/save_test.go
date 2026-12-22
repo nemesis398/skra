@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -890,6 +891,94 @@ func TestSendPDFNameIsSwept(t *testing.T) {
 	defer f.Close()
 	if name := filepath.Base(f.Name()); !isTemp(name) {
 		t.Errorf("%q is not swept as a temporary file", name)
+	}
+}
+
+// TestOnePageIsDecodedAtATime: while a picture is in use, no other page is
+// decoded, rendered or encoded for a save, and none of them waits for ever.
+func TestOnePageIsDecodedAtATime(t *testing.T) {
+	st, _ := newStore(t)
+	s := newSession(t, st)
+	for range 3 {
+		if _, err := s.AddPage(bytes.NewReader(jpegBytes(t, 120, 160))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Update(2, "", func(p *Page) error { p.Straighten = 5; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	pages := s.PageList()
+	folder := t.TempDir()
+	var busy atomic.Bool
+	finished := make(chan error, 3)
+	err := s.WithPicture(pages[0], func(img image.Image, p Page) error {
+		if img.Bounds().Dx() != 120 || p.File != pages[0].File {
+			t.Errorf("the picture is %v of page %q", img.Bounds(), p.File)
+		}
+		busy.Store(true)
+		after := func(what string, err error) {
+			if busy.Load() {
+				err = fmt.Errorf("%s did not wait for the picture in use", what)
+			}
+			finished <- err
+		}
+		go func() {
+			after("another picture", s.WithPicture(pages[1], func(img image.Image, p Page) error {
+				if p.Edited() {
+					return errors.New("the edited page came without its edits done")
+				}
+				return nil
+			}))
+		}()
+		go func() {
+			rc, _, err := s.OpenPage(pages[1])
+			if err == nil {
+				rc.Close()
+			}
+			after("a render", err)
+		}()
+		go func() {
+			_, err := Save(s, folder, "Page", "png", [][]Page{s.OutPages()}, nil, saveNow)
+			after("a save", err)
+		}()
+		time.Sleep(200 * time.Millisecond)
+		busy.Store(false)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("a page waits for ever")
+		}
+	}
+}
+
+// TestRenderPeak renders a color page of A4 at 600 dpi with an angle and a crop
+// and checks that the heap grows by less than the page itself, so no copy of the
+// whole page is made.
+func TestRenderPeak(t *testing.T) {
+	if testing.Short() || raceOn {
+		t.Skip("measures the heap on 35 megapixels")
+	}
+	page, ycc := a4Color(t)
+	img, err := jpeg.Decode(bytes.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Page{Width: 4960, Height: 7016, Straighten: 2, Crop: &Rect{X: 0.1, Y: 0.1, W: 0.8, H: 0.8}}
+	debug.FreeOSMemory()
+	growth := heapGrowth(func() { runtime.KeepAlive(Render(img, p)) })
+	runtime.KeepAlive(img)
+	t.Logf("heap peak +%d MB, decoded page %d MB", growth>>20, ycc>>20)
+	if limit := ycc; growth >= limit {
+		t.Errorf("the heap grew by %d MB, want under %d", growth>>20, limit>>20)
 	}
 }
 

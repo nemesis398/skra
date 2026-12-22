@@ -51,7 +51,7 @@
 {{define "keptbtns"}}<span class="btns"><button type="button" class="btn sm" data-scan="continue" data-session="{{.ID}}">continue</button><button type="button" class="btn sm" data-scan="discard" data-session="{{.ID}}" data-confirm-title="Discard this scan?" data-confirm="The scan and its {{.Pages}} are deleted, not saved." data-confirm-label="discard {{.Pages}}">discard</button></span>{{end}}
 
 {{/* The scanner drop-down, or why there is none. */}}
-{{define "scanners"}}{{if .Scanners}}<select class="f" id="scan-scanner" name="scanner">{{range .Scanners}}<option value="{{.URL}}">{{.Name}}</option>{{end}}</select>{{else if .Unanswered}}<span class="wait">No scanner answered in time. Press look again.</span>{{else}}<span class="wait">No scanner found. Check that it is on and on this network, or add it to scanners in the config.</span>{{end}}{{end}}
+{{define "scanners"}}{{if .Scanners}}<select class="f" id="scan-scanner" name="scanner">{{range .Scanners}}<option value="{{.URL}}">{{.Name}}</option>{{end}}</select>{{else if .Unanswered}}<span class="wait" data-unanswered="1">No scanner answered in time. Press look again.</span>{{else}}<span class="wait">No scanner found. Check that it is on and on this network, or add it to scanners in the config.</span>{{end}}{{end}}
 
 {{/* What the picked scanner can do, as rows of buttons named by group.
      A scanner that does not answer says so in Overlay0. */}}
@@ -76,12 +76,14 @@
   <div class="vtools" id="viewer-tools">
     <button type="button" class="btn sm" data-edit="crop" aria-pressed="false">crop</button>
     <button type="button" class="btn sm" data-edit="black" aria-pressed="false">black out</button>
+    {{if .FindNumbers}}<button type="button" class="btn sm" data-edit="find" hidden>find numbers</button>{{end}}
     <button type="button" class="btn sm" data-edit="edge" title="Find the edge of the sheet and crop the page">find the edge</button>
     <button type="button" class="btn sm" data-edit="split" title="Split the page into two pages, or a folded sheet into four">split</button>
     <span class="vangle"><button type="button" class="btn sm" data-edit="angle" data-by="-0.1" aria-label="Straighten left by 0.1 degrees">−</button><input class="f" id="viewer-angle" type="number" step="0.1" min="-15" max="15" value="0" aria-label="Straighten angle in degrees"><button type="button" class="btn sm" data-edit="angle" data-by="0.1" aria-label="Straighten right by 0.1 degrees">+</button></span>
     <span class="spacer"></span>
     <span class="scanmsg" id="viewer-edit-note" hidden></span>
     <button type="button" class="btn" data-edit="unblack" hidden>remove the box</button>
+    <button type="button" class="btn" data-edit="takeall" hidden>take all</button>
     <button type="button" class="btn" data-edit="whole" title="Remove the crop and the straightening" hidden>whole page</button>
     <button type="button" class="btn go" data-edit="apply" hidden>apply</button>
     <button type="button" class="btn" data-edit="cancel" hidden>cancel</button>

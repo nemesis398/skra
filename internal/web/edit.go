@@ -3,6 +3,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,6 +175,7 @@ func (s *Server) editRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /scan/{id}/page/{n}/crop", s.cropPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/straighten", s.straightenPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/black", s.blackPage)
+	mux.HandleFunc("POST /scan/{id}/page/{n}/find", s.findPage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/edge", s.edgePage)
 	mux.HandleFunc("POST /scan/{id}/page/{n}/split", s.splitPage)
 }
@@ -321,14 +323,11 @@ func (s *Server) edgePage(w http.ResponseWriter, r *http.Request) {
 	}
 	what := fmt.Sprintf("page %d", n)
 	detail := fmt.Sprintf("page %d · scan %s", n, sess.ID)
-	file := r.PostFormValue("file")
 	p := sess.PageList()[n-1]
-	img, err := rawPageImage(sess, p)
+	// The crop belongs to the picture that was looked at, named or not.
+	file := cmp.Or(r.PostFormValue("file"), p.File)
+	straighten, crop, sure, err := findEdge(sess, p)
 	if err == nil {
-		var straighten float64
-		var crop scan.Rect
-		var sure bool
-		straighten, crop, sure = scan.FindSheet(img)
 		err = sess.Update(n, file, func(q *scan.Page) error {
 			applyEdge(q, straighten, crop, sure)
 			return nil
@@ -349,9 +348,20 @@ func (s *Server) edgePage(w http.ResponseWriter, r *http.Request) {
 	s.editFailed(w, d, sess, what, err, "Could not find the edge of the page. Try again.")
 }
 
+// namesPicture reports whether the request names the picture an area was drawn
+// on, and refuses it otherwise. Two pages that lie the same way have the same
+// ViewKey, so only the file tells which of them is meant after a drop.
+func namesPicture(w http.ResponseWriter, r *http.Request) bool {
+	if r.PostFormValue("file") != "" {
+		return true
+	}
+	scanReply(w, http.StatusConflict, changedPageText, "need")
+	return false
+}
+
 // cropPage crops a page to a rectangle drawn on the straightened, uncropped
 // page as shown, or brings the whole page back with whole=true. view is the
-// ViewKey of the page the rectangle was drawn on.
+// ViewKey of the page the rectangle was drawn on, and file names its picture.
 func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
 	whole := r.PostFormValue("whole")
 	if whole != "" && whole != "true" && whole != "false" {
@@ -364,6 +374,9 @@ func (s *Server) cropPage(w http.ResponseWriter, r *http.Request) {
 				p.Crop, p.Straighten, p.Sheet = nil, 0, ""
 				return nil
 			})
+		return
+	}
+	if !namesPicture(w, r) {
 		return
 	}
 	view := r.PostFormValue("view")
@@ -400,7 +413,7 @@ func (s *Server) straightenPage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pageUpdate(w, r, "scan.straighten", "Straightened page %d.", "Could not straighten the page. Try again.",
 		func(p *scan.Page) error {
-			p.Straighten = angle
+			p.Straighten, p.Sheet = angle, "" // a person decided, so no look for the edge
 			return nil
 		})
 }
@@ -412,6 +425,9 @@ func (s *Server) straightenPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) blackPage(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		scanReply(w, http.StatusBadRequest, "The form could not be read. Reload the page and try again.", "bad")
+		return
+	}
+	if !namesPicture(w, r) {
 		return
 	}
 	if vals, removing := r.PostForm["remove"]; removing {

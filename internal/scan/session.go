@@ -17,11 +17,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -556,9 +558,33 @@ func (s *Session) Update(n int, file string, fn func(*Page) error) error {
 	return nil
 }
 
-// renderMu lets one page be rendered at a time in the whole process, as a
-// page at 600 dpi takes a lot of memory.
+// renderMu lets one page be decoded at a time in the whole process, as a page
+// at 600 dpi takes a lot of memory. It is held until the picture is dropped:
+// by OpenPage while it renders, by WithPicture and by a save as a picture. None
+// of them calls another while it holds the lock.
 var renderMu sync.Mutex
+
+// WithPicture opens p as OpenPage does, decodes it and hands use the picture
+// and the page it is. No other page is decoded meanwhile, so use must neither
+// keep the picture nor open another page.
+func (s *Session) WithPicture(p Page, use func(image.Image, Page) error) error {
+	// OpenPage takes the lock for a page it renders and gives it back.
+	rc, np, err := s.OpenPage(p)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	renderMu.Lock()
+	defer renderMu.Unlock()
+	// The picture is garbage when use is done. Collect it before the next page
+	// is decoded, so that the two do not add up.
+	defer debug.FreeOSMemory()
+	img, err := jpeg.Decode(bufio.NewReader(rc))
+	if err != nil {
+		return fmt.Errorf("scan: %s: %w", p.File, err)
+	}
+	return use(img, np)
+}
 
 // OpenPage returns the JPEG of p and the page it is. An unedited page is
 // opened as the scanner sent it. An edited page is rendered into a JPEG of
@@ -576,13 +602,16 @@ func (s *Session) OpenPage(p Page) (io.ReadCloser, Page, error) {
 		}
 		return f, p, nil
 	}
-	renderMu.Lock()
-	defer renderMu.Unlock()
-
 	key := p.EditKey()
 	target := filepath.Join(s.dir, fmt.Sprintf("%s.render-%s-%s.tmp", manifestName, p.File, key))
 	w, h := p.Size()
 	np := p.withoutEdits(w, h)
+	// A picture that is there already does not wait for another page.
+	if f, err := os.Open(target); err == nil {
+		return f, np, nil
+	}
+	renderMu.Lock()
+	defer renderMu.Unlock()
 	if f, err := os.Open(target); err == nil {
 		s.removeOlderRenders(p.File, filepath.Base(target))
 		return f, np, nil
@@ -594,6 +623,7 @@ func (s *Session) OpenPage(p Page) (io.ReadCloser, Page, error) {
 	if err != nil {
 		return nil, Page{}, fmt.Errorf("scan: %w", err)
 	}
+	defer debug.FreeOSMemory() // as in WithPicture
 	img, err := jpeg.Decode(bufio.NewReader(f))
 	f.Close()
 	if err != nil {

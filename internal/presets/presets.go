@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -267,8 +268,10 @@ func readOnce(path string) (data []byte, before, after Stamp, err error) {
 
 // Init writes the built-in presets when there is no file, and the directory
 // for it when that is missing. A file that is there stays as it is, whatever
-// it holds.
+// it holds. Old temporary files this process's writer left in the directory
+// are removed; a failure there does not stop Init.
 func Init(path string) error {
+	sweepTemps(filepath.Dir(path))
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -282,6 +285,35 @@ func Init(path string) error {
 		return nil // another Init or a person was first
 	}
 	return err
+}
+
+// sweepTemps removes the regular temporary files of Write that are older than
+// an hour and belong to this user. A directory of that name, a link and a
+// file of another user stay, and an error looking or removing is ignored.
+func sweepTemps(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	uid := os.Getuid()
+	now := time.Now()
+	for _, e := range entries {
+		if ok, err := filepath.Match(".presets-*.tmp", e.Name()); err != nil || !ok {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if now.Sub(info.ModTime()) <= time.Hour {
+			continue
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != uid {
+			continue
+		}
+		_ = os.Remove(path)
+	}
 }
 
 // builtins are the presets skrá starts with.

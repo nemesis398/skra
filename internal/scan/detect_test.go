@@ -3,13 +3,18 @@
 package scan
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 )
+
+// sceneDPI is the resolution of a drawn scan unless its spec says another.
+const sceneDPI = 64
 
 // sceneSpec describes a sheet drawn on the glass for the detector tests.
 type sceneSpec struct {
@@ -28,6 +33,9 @@ type sceneSpec struct {
 	noise             int  // plus or minus levels of sensor noise
 	marks             bool // four dark marks near the edge midpoints
 	seed              uint64
+	ppm               float64 // pixels per millimeter, zero means 2.5
+	a3                bool    // on a glass of A3 instead of A4
+	frameMM           float64 // a black frame this far inside the edges
 }
 
 // scene is a drawn scan and the geometry of the sheet in it.
@@ -63,13 +71,16 @@ func (s scene) sheetCorners() [4]Point {
 	}
 }
 
-// drawScene draws a scan at 2.5 pixels per millimeter on an A4 glass. It
-// deliberately includes the things that make finding a sheet hard: soft
+// drawScene draws a scan at 2.5 pixels per millimeter on an A4 glass, unless
+// spec says otherwise. It deliberately includes the things that make finding a sheet hard: soft
 // shadows, sensor noise, dust, a streak, text near the edge and strong lines
 // inside a photo.
 func drawScene(spec sceneSpec) (scene, image.Image) {
-	const ppm = 2.5
+	ppm := cmp.Or(spec.ppm, 2.5)
 	glassW, glassH := 210.0, 297.0
+	if spec.a3 {
+		glassW, glassH = 297, 420
+	}
 	w := int(math.Round(glassW * ppm))
 	h := int(math.Round(glassH * ppm))
 	glassW, glassH = float64(w)/ppm, float64(h)/ppm
@@ -137,6 +148,9 @@ func drawScene(spec sceneSpec) (scene, image.Image) {
 					if math.Abs(v-8) < 1.0 || math.Abs(u+6) < 1.0 || math.Abs(u-v) < 1.2 {
 						val, cb, cr = 25, 128, 128
 					}
+				}
+				if d := min(hw-math.Abs(u), hh-math.Abs(v)); spec.frameMM > 0 && d >= spec.frameMM && d < spec.frameMM+0.5 {
+					val, cb, cr = 10, 128, 128
 				}
 				if spec.marks {
 					const inset, size = 0.8, 1.2
@@ -306,10 +320,25 @@ func TestFindSheet(t *testing.T) {
 		},
 	)
 
+	for _, lid := range []uint8{250, 128, 35} {
+		for i, inset := range []float64{0.2, 0.3, 0.4} {
+			for _, ppm := range []float64{2.5, 200 / 25.4} {
+				cases = append(cases, tc{
+					name: fmt.Sprintf("frame %.1f mm inside on a lid of %d at %.0f dpi", inset, lid, ppm*25.4),
+					spec: sceneSpec{
+						widthMM: 100, heightMM: 150, angle: []float64{0, 0.6, -3}[i], lid: lid,
+						frameMM: inset, ppm: ppm, shadow: true, dust: true,
+						noise: 3, seed: 140 + uint64(i),
+					},
+				})
+			}
+		}
+	}
+
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			sc, img := drawScene(c.spec)
-			straighten, crop, sure := FindSheet(img)
+			straighten, crop, sure := FindSheet(img, int(math.Round(sc.ppm*25.4)))
 			if !sure {
 				t.Fatalf("FindSheet = %.3f, %+v, sure=false, want sure", straighten, crop)
 			}
@@ -355,6 +384,51 @@ func checkCropGeometry(t *testing.T, sc scene, straighten float64, crop Rect) {
 	}
 	if crop.X < -1e-9 || crop.Y < -1e-9 || crop.X+crop.W > 1+1e-9 || crop.Y+crop.H > 1+1e-9 {
 		t.Errorf("crop %+v lies outside the picture", crop)
+	}
+}
+
+// TestFindSheetRim measures what a crop leaves of the lid and takes of the
+// sheet. Beside a gray lid it goes along the edge, beside a white one the margin
+// stays.
+func TestFindSheetRim(t *testing.T) {
+	for _, lid := range []uint8{90, 160, 250} {
+		for _, angle := range []float64{0, 3} {
+			for _, a3 := range []bool{false, true} {
+				t.Run(fmt.Sprintf("lid %d at %.0f degrees, A3 %v", lid, angle, a3), func(t *testing.T) {
+					t.Parallel()
+					sc, img := drawScene(sceneSpec{
+						widthMM: 99, heightMM: 210, angle: angle, lid: lid, shadow: true, dust: true,
+						noise: 3, seed: 500, ppm: 300 / 25.4, a3: a3,
+					})
+					straighten, crop, sure := FindSheet(img, 300)
+					if !sure {
+						t.Fatal("the sheet was not found")
+					}
+					p := Page{Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Straighten: straighten}
+					var q [4]Point
+					for i, corner := range sc.sheetCorners() {
+						q[i] = p.straightenPoint(corner, true)
+					}
+					// How far the crop lies outside the sheet at both ends of each side.
+					left, right, top, bottom := crop.X, crop.X+crop.W, crop.Y, crop.Y+crop.H
+					gaps := []float64{
+						(q[0].X - left) * sc.glassW, (q[3].X - left) * sc.glassW,
+						(right - q[1].X) * sc.glassW, (right - q[2].X) * sc.glassW,
+						(q[0].Y - top) * sc.glassH, (q[1].Y - top) * sc.glassH,
+						(bottom - q[2].Y) * sc.glassH, (bottom - q[3].Y) * sc.glassH,
+					}
+					low, high := slices.Min(gaps), slices.Max(gaps)
+					t.Logf("from %.2f to %.2f mm of lid", low, high)
+					wantLow, wantHigh := -0.3, 0.2
+					if lid == 250 {
+						wantLow, wantHigh = 0, 1
+					}
+					if low < wantLow || high > wantHigh {
+						t.Errorf("the crop leaves %.2f to %.2f mm of lid, want %.1f to %.1f", low, high, wantLow, wantHigh)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -418,7 +492,7 @@ func TestFindSheetThroughRender(t *testing.T) {
 				widthMM: 99, heightMM: 210, angle: a, lid: 250,
 				marks: true, noise: 1, seed: 200,
 			})
-			straighten, crop, sure := FindSheet(img)
+			straighten, crop, sure := FindSheet(img, sceneDPI)
 			if !sure {
 				t.Fatal("FindSheet was not sure")
 			}
@@ -476,7 +550,7 @@ func TestFindSheetThroughRender(t *testing.T) {
 // whole checks that FindSheet declined to touch the picture.
 func whole(t *testing.T, name string, img image.Image) {
 	t.Helper()
-	straighten, crop, sure := FindSheet(img)
+	straighten, crop, sure := FindSheet(img, sceneDPI)
 	if sure {
 		t.Errorf("%s: sure = true, want false", name)
 	}
@@ -549,7 +623,7 @@ func TestFindSheetIsFast(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	_, _, sure := FindSheet(img)
+	_, _, sure := FindSheet(img, 600)
 	elapsed := time.Since(start)
 	if !sure {
 		t.Fatal("FindSheet was not sure of the plain sheet")
@@ -585,13 +659,96 @@ func TestFindSheetColorChromaOnly(t *testing.T) {
 			img.Cb[off], img.Cr[off] = 120, 134
 		}
 	}
-	straighten, crop, sure := FindSheet(img)
+	straighten, crop, sure := FindSheet(img, sceneDPI)
 	if !sure {
 		t.Fatal("FindSheet missed a sheet visible only in chroma")
 	}
 	approx(t, "straighten", straighten, 0, 0.2)
 	approx(t, "crop X", crop.X, 130.0/420-0.0024, 0.02)
 	approx(t, "crop W", crop.W, 120.0/420+0.0048, 0.03)
+}
+
+// drawDigit draws a digit of heightMM with strokes of 0.25 mm, its middle at
+// xMM, yMM.
+func drawDigit(g *image.Gray, ppm float64, digit rune, xMM, yMM, heightMM float64, ink uint8) {
+	hw, hh := heightMM*0.3, heightMM/2
+	type stroke struct{ x0, y0, x1, y1 float64 }
+	strokes := map[rune][]stroke{
+		'1': {{0, -hh, 0, hh}},
+		'7': {{-hw, -hh, hw, -hh}, {hw, -hh, 0, hh}},
+		'4': {{-hw, -hh, -hw, 0}, {-hw, 0, hw, 0}, {hw, -hh, hw, hh}},
+	}[digit]
+	for y := int((yMM - heightMM) * ppm); y < int((yMM+heightMM)*ppm); y++ {
+		for x := int((xMM - heightMM) * ppm); x < int((xMM+heightMM)*ppm); x++ {
+			u, v := (float64(x)+0.5)/ppm-xMM, (float64(y)+0.5)/ppm-yMM
+			for _, s := range strokes {
+				dx, dy := s.x1-s.x0, s.y1-s.y0
+				k := max(0, min(1, ((u-s.x0)*dx+(v-s.y0)*dy)/(dx*dx+dy*dy)))
+				if math.Hypot(u-s.x0-k*dx, v-s.y0-k*dy) <= 0.125 {
+					g.Pix[y*g.Stride+x] = ink
+				}
+			}
+		}
+	}
+}
+
+// drawDots draws a dotted line of n dots of 0.4 mm, stepMM apart.
+func drawDots(g *image.Gray, ppm, xMM, yMM, stepMM float64, n int) {
+	for i := range n {
+		cx := xMM + float64(i)*stepMM
+		for y := int((yMM - 1) * ppm); y < int((yMM+1)*ppm); y++ {
+			for x := int((cx - 1) * ppm); x < int((cx+1)*ppm); x++ {
+				if math.Hypot((float64(x)+0.5)/ppm-cx, (float64(y)+0.5)/ppm-yMM) <= 0.2 {
+					g.Pix[y*g.Stride+x] = 40
+				}
+			}
+		}
+	}
+}
+
+// TestFindSheetKeepsSmallPrint: on a page as white as the lid a photo looks
+// like a sheet of its own. When there is as much as a page number or a dotted
+// line beside it, the page is left whole. Dust alone does not hold it back.
+func TestFindSheetKeepsSmallPrint(t *testing.T) {
+	for _, glass := range []struct {
+		name string
+		a3   bool
+		dpi  int
+	}{{"A4 at 100", false, 100}, {"A4 at 200", false, 200}, {"A3 at 150", true, 150}, {"A3 at 300", true, 300}} {
+		t.Run(glass.name, func(t *testing.T) {
+			t.Parallel()
+			ppm := float64(glass.dpi) / 25.4
+			sc, img := drawScene(sceneSpec{
+				widthMM: 100, heightMM: 150, lid: 250, sheet: 120, photoLines: true, offsetY: -20,
+				dust: true, noise: 3, seed: 400, ppm: ppm, a3: glass.a3,
+			})
+			page := img.(*image.Gray)
+			straighten, crop, sure := FindSheet(page, glass.dpi)
+			if !sure {
+				t.Fatal("the photo alone was not found")
+			}
+			checkCropGeometry(t, sc, straighten, crop)
+			foot := sc.glassH - 12
+			for _, c := range []struct {
+				name string
+				draw func(*image.Gray)
+			}{
+				{"a 1 of 2.0 mm", func(g *image.Gray) { drawDigit(g, ppm, '1', sc.cx, foot, 2.0, 40) }},
+				{"a 7 of 2.0 mm", func(g *image.Gray) { drawDigit(g, ppm, '7', sc.cx, foot, 2.0, 40) }},
+				{"a 4 of 2.5 mm", func(g *image.Gray) { drawDigit(g, ppm, '4', sc.glassW-15, foot, 2.5, 40) }},
+				{"a gray 4 of 2.5 mm", func(g *image.Gray) { drawDigit(g, ppm, '4', 15, 15, 2.5, 130) }},
+				{"a 1 close to the photo", func(g *image.Gray) { drawDigit(g, ppm, '1', sc.cx, sc.cy+75+4, 2.0, 40) }},
+				{"a dotted line", func(g *image.Gray) { drawDots(g, ppm, 20, foot, 1.5, 60) }},
+				{"a line of far dots", func(g *image.Gray) { drawDots(g, ppm, 20, foot, 3.5, 6) }},
+			} {
+				g := &image.Gray{Pix: slices.Clone(page.Pix), Stride: page.Stride, Rect: page.Rect}
+				c.draw(g)
+				if _, crop, sure := FindSheet(g, glass.dpi); sure {
+					t.Errorf("%s: cut away with the crop %+v", c.name, crop)
+				}
+			}
+		})
+	}
 }
 
 // drawWhiteSheet draws a printed sheet whose shade is delta levels from that of
@@ -650,7 +807,7 @@ func TestFindSheetLeavesPrintWhole(t *testing.T) {
 				for seed := range uint64(6) {
 					deg := []float64{0, 0.4, -2, 5}[seed%4]
 					sc, img := drawWhiteSheet(seed, delta, kind, deg)
-					straighten, crop, sure := FindSheet(img)
+					straighten, crop, sure := FindSheet(img, sceneDPI)
 					if delta > 3 || delta < -3 {
 						clear++
 					}

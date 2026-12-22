@@ -16,6 +16,10 @@ let selectedBox = -1;
 let drag = null;
 let angleBusy = false;
 let boxBusy = false; // a box is on its way to the server or from it
+let findBusy = false; // a search for numbers is on its way
+let takeBusy = false; // suggestions are on their way as black boxes
+let findAsked = 0; // a find answer older than the last tool change is dropped
+let suggestions = []; // numbers found on the shown page: {kind, boxes: [{x, y, w, h}]}
 let toolView = ""; // how the page lay when the tool opened: its file, turn, mirror, angle and crop
 
 const CROP_HANDLES = [
@@ -91,7 +95,17 @@ function showToolButtons() {
   const remove = tools.querySelector('[data-edit="unblack"]');
   if (remove) {
     remove.hidden = viewerTool !== "black" || selectedBox < 0;
-    remove.disabled = scanHeld;
+    remove.disabled = scanHeld || findBusy || takeBusy || boxBusy;
+  }
+  const find = tools.querySelector('[data-edit="find"]');
+  if (find) {
+    find.hidden = viewerTool !== "black";
+    find.disabled = scanRunning || scanHeld || findBusy || takeBusy || boxBusy;
+  }
+  const takeAll = tools.querySelector('[data-edit="takeall"]');
+  if (takeAll) {
+    takeAll.hidden = viewerTool !== "black" || suggestions.length === 0;
+    takeAll.disabled = scanHeld || findBusy || takeBusy || boxBusy;
   }
   const lockAngle = scanRunning || scanHeld || angleBusy || active;
   const angle = $("viewer-angle");
@@ -332,12 +346,31 @@ function buildBlackOverlay(o) {
     });
     o.append(b);
   });
+  suggestions.forEach((m, i) => {
+    for (const r of m.boxes) {
+      if (!(r.w > 0 && r.h > 0)) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "blackbox findbox";
+      b.dataset.find = String(i);
+      // The box is as small as the number, so its kind stands beside it.
+      b.title = `Black out this ${m.kind}`;
+      b.setAttribute("aria-label", b.title);
+      placeRect(b, r);
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        takeSuggestion(i);
+      });
+      o.append(b);
+    }
+  });
 }
 
 function paintSelection() {
   const o = editOverlay();
   if (!o) return;
   for (const b of o.querySelectorAll(".blackbox")) {
+    if (b.dataset.find !== undefined) continue;
     b.classList.toggle("selected", Number(b.dataset.box) === selectedBox);
   }
   showToolButtons();
@@ -453,7 +486,7 @@ function onPointerCancel(e) {
 function startBlackDrag(e) {
   if (e.pointerType === "mouse" && e.button !== 0) return;
   e.preventDefault();
-  if (boxBusy || !pictureStands()) return;
+  if (boxBusy || takeBusy || !pictureStands()) return;
   selectedBox = -1;
   paintSelection();
   const o = editOverlay();
@@ -472,6 +505,10 @@ function endEditTool() {
   viewerSrcOverride = null;
   cropRect = null;
   selectedBox = -1;
+  suggestions = [];
+  findAsked++;
+  findBusy = false;
+  takeBusy = false;
   showEditNote("");
   const o = editOverlay();
   if (o) {
@@ -515,6 +552,7 @@ async function startBlack() {
   toolView = viewStamp(page);
   viewerSrcOverride = null;
   selectedBox = -1;
+  suggestions = [];
   editData = { straighten: editData.straighten, crop: null, boxes: [] };
   editLoadedFor = editStamp(page);
   const o = editOverlay();
@@ -594,7 +632,7 @@ async function splitPage() {
 // and nothing stays selected meanwhile, so a second press removes no second box.
 async function sendBox(fields) {
   const page = editPageNow();
-  if (!page || boxBusy) return;
+  if (!page || boxBusy) return false;
   boxBusy = true;
   selectedBox = -1;
   paintSelection();
@@ -602,12 +640,123 @@ async function sendBox(fields) {
     new URLSearchParams({ file: page.file, view: page.view, ...fields }));
   if (ok) await refreshEdits(true);
   boxBusy = false;
+  showToolButtons();
   if (viewerTool === "black") drawOverlay();
+  return ok;
 }
 
 function removeBox(i) {
   const key = editData.keys?.[i];
   if (key) sendBox({ remove: key });
+}
+
+// findNumbers asks the server to find the IBANs, tax IDs and health insurance
+// numbers on the shown page and draws them as suggestions over it. The answer
+// holds no text of the numbers, only their kinds and boxes.
+async function findNumbers() {
+  const page = editPageNow();
+  if (!page || viewerTool !== "black" || findBusy || takeBusy || boxBusy) return;
+  const mine = ++findAsked;
+  findBusy = true;
+  showToolButtons();
+  try {
+    const res = await post(`/scan/${encodeURIComponent(page.id)}/page/${page.n}/find`,
+      new URLSearchParams({ file: page.file, view: page.view }));
+    const text = (await res.text()).trim();
+    if (mine !== findAsked || viewerTool !== "black") return;
+    const now = editPageNow();
+    if (!now || viewStamp(now) !== toolView) return;
+    if (!res.ok) {
+      suggestions = [];
+      showEditNote(text || `skrá answered ${res.status}.`, res.headers.get("X-Skra-Class") ?? "bad");
+      return;
+    }
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch (err) {
+      suggestions = [];
+      showEditNote("Could not read the answer from skrá. Try again.", "bad");
+      return;
+    }
+    suggestions = [];
+    for (const m of Array.isArray(data?.matches) ? data.matches : []) {
+      if (!m || typeof m.kind !== "string" || !Array.isArray(m.boxes)) continue;
+      const boxes = [];
+      for (const r of m.boxes) {
+        if (!r || typeof r !== "object") continue;
+        const x = Number(r.x);
+        const y = Number(r.y);
+        const w = Number(r.w);
+        const h = Number(r.h);
+        if (![x, y, w, h].every(Number.isFinite) || !(w > 0 && h > 0)) continue;
+        boxes.push({ x: clamp(x, 0, 1), y: clamp(y, 0, 1), w, h });
+      }
+      if (boxes.length) suggestions.push({ kind: m.kind, boxes });
+    }
+    if (!suggestions.length) {
+      showEditNote("Found no IBAN, tax ID or health insurance number on this page. Look yourself too.");
+    } else {
+      showEditNote(`Found: ${suggestions.map((m) => m.kind).join(", ")}. Look yourself too.`);
+    }
+  } catch (err) {
+    if (mine === findAsked) showEditNote("Could not reach skrá. Is it still running?", "bad");
+  } finally {
+    if (mine === findAsked) {
+      findBusy = false;
+      showToolButtons();
+      if (viewerTool === "black") drawOverlay();
+    }
+  }
+}
+
+// takeSuggestion sends the boxes of one suggestion as black boxes one after
+// another, through the same route a drawn box takes.
+async function takeSuggestion(i) {
+  if (takeBusy || boxBusy || findBusy) return;
+  const m = suggestions[i];
+  if (!m || viewerTool !== "black") return;
+  takeBusy = true;
+  showToolButtons();
+  try {
+    for (const box of m.boxes) {
+      if (viewerTool !== "black") return;
+      const page = editPageNow();
+      if (!page || viewStamp(page) !== toolView) return;
+      if (!(await sendBox(fractions(box)))) return;
+    }
+    const at = suggestions.indexOf(m);
+    if (at >= 0) suggestions.splice(at, 1);
+    if (viewerTool === "black") drawOverlay();
+  } finally {
+    takeBusy = false;
+    showToolButtons();
+  }
+}
+
+// takeAll sends every suggestion as black boxes one after another and stops
+// at the first refusal, whose sentence is already shown.
+async function takeAll() {
+  if (takeBusy || boxBusy || findBusy || !suggestions.length) return;
+  takeBusy = true;
+  showToolButtons();
+  try {
+    while (suggestions.length) {
+      if (viewerTool !== "black") return;
+      const m = suggestions[0];
+      for (const box of m.boxes) {
+        if (viewerTool !== "black") return;
+        const page = editPageNow();
+        if (!page || viewStamp(page) !== toolView) return;
+        if (!(await sendBox(fractions(box)))) return;
+      }
+      if (suggestions[0] === m) suggestions.shift();
+      if (viewerTool === "black") drawOverlay();
+    }
+  } finally {
+    takeBusy = false;
+    showToolButtons();
+  }
 }
 
 async function sendAngle(value) {
@@ -701,6 +850,8 @@ if ($("viewer-tools")) {
     else if (act === "apply") applyCrop();
     else if (act === "whole") applyCrop(true);
     else if (act === "unblack") removeBox(selectedBox);
+    else if (act === "find") findNumbers();
+    else if (act === "takeall") takeAll();
     else if (act === "cancel") {
       endEditTool();
       drawViewer();

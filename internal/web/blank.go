@@ -3,10 +3,9 @@
 package web
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"image/jpeg"
+	"image"
 	"net/http"
 
 	"github.com/nemesis398/skra/internal/scan"
@@ -19,19 +18,17 @@ func needsBlankLook(_ *desk, _ string, p scan.Page) bool { return p.BlankLook }
 // lookBlank reads the page and, when it is blank, leaves it out. It needs no
 // outside program; the picture is judged by scan.Blank.
 func lookBlank(ctx context.Context, _ *desk, sess *scan.Session, p scan.Page) error {
-	rc, np, err := sess.OpenPage(p)
+	var blank bool
+	err := sess.WithPicture(p, func(img image.Image, np scan.Page) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		blank = scan.Blank(img, np.DPI)
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	defer rc.Close()
-	img, err := jpeg.Decode(bufio.NewReader(rc))
-	if err != nil {
-		return fmt.Errorf("scan: %s: %w", p.File, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	blank := scan.Blank(img, np.DPI)
 	return setPageFields(sess, p.File, func(q *scan.Page) {
 		if !q.BlankLook {
 			return // looked at or kept by hand since
