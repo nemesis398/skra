@@ -222,6 +222,17 @@ func (f *Fake) AddDocument(title string, asn int) int {
 	return f.nextID
 }
 
+// SetDocumentASN gives document id the archive serial number asn.
+func (f *Fake) SetDocumentASN(id, asn int) {
+	f.set(func() {
+		for i := range f.docs {
+			if f.docs[i].ID == id {
+				f.docs[i].ASN = asn
+			}
+		}
+	})
+}
+
 // FileAfter makes a posted document findable only d after it arrived.
 func (f *Fake) FileAfter(d time.Duration) { f.set(func() { f.fileAfter = d }) }
 

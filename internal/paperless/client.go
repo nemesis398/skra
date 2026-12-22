@@ -200,11 +200,13 @@ func (c *Client) findCorrespondent(ctx context.Context, name string) (Item, bool
 	return *match, true, nil
 }
 
-// Document is a filed document: its id, its title and its pages.
+// Document is a filed document: its id, its title, its pages and its archive
+// serial number, which is 0 when it has none.
 type Document struct {
 	ID    int
 	Title string
 	Pages int
+	ASN   int
 }
 
 // ByASN is the filed document whose archive serial number is asn.
@@ -229,6 +231,9 @@ func (c *Client) ByASN(ctx context.Context, asn int) (Document, bool, error) {
 		if d.PageCount != nil {
 			doc.Pages = max(0, *d.PageCount)
 		}
+		if d.ArchiveSerialNumber != nil {
+			doc.ASN = max(0, *d.ArchiveSerialNumber)
+		}
 		return doc, true, nil
 	}
 	return Document{}, false, nil
@@ -241,13 +246,14 @@ func (c *Client) ByASN(ctx context.Context, asn int) (Document, bool, error) {
 func (c *Client) FindByFileName(ctx context.Context, name string) ([]Document, error) {
 	var p struct {
 		Results []struct {
-			ID           int    `json:"id"`
-			Title        string `json:"title"`
-			OriginalName string `json:"original_file_name"`
-			PageCount    *int   `json:"page_count"`
+			ID                  int    `json:"id"`
+			Title               string `json:"title"`
+			OriginalName        string `json:"original_file_name"`
+			PageCount           *int   `json:"page_count"`
+			ArchiveSerialNumber *int   `json:"archive_serial_number"`
 		} `json:"results"`
 	}
-	q := url.Values{"original_filename__iexact": {name}, "fields": {"id,title,original_file_name,page_count"}, "page_size": {"1000"}}
+	q := url.Values{"original_filename__iexact": {name}, "fields": {"id,title,original_file_name,page_count,archive_serial_number"}, "page_size": {"1000"}}
 	if err := c.getJSON(ctx, "/api/documents/", q, &p); err != nil {
 		return nil, err
 	}
@@ -259,6 +265,9 @@ func (c *Client) FindByFileName(ctx context.Context, name string) ([]Document, e
 		doc := Document{ID: d.ID, Title: d.Title}
 		if d.PageCount != nil {
 			doc.Pages = max(0, *d.PageCount)
+		}
+		if d.ArchiveSerialNumber != nil {
+			doc.ASN = max(0, *d.ArchiveSerialNumber)
 		}
 		docs = append(docs, doc)
 	}

@@ -92,9 +92,48 @@ func TestQueryReadsMarkers(t *testing.T) {
 	if op.String("printer-uri") != "ipp://"+s.Listener.Addr().String()+"/ipp/print" {
 		t.Errorf("printer-uri = %q", op.String("printer-uri"))
 	}
-	want := []string{"marker-names", "marker-levels", "marker-colors", "marker-types", "printer-state-reasons", "printer-state-message"}
+	want := []string{"marker-names", "marker-levels", "marker-colors", "marker-types", "printer-state-reasons", "printer-state-message", "printer-input-tray"}
 	if g := op.Strings("requested-attributes"); !slices.Equal(g, want) {
 		t.Errorf("requested-attributes = %v, want %v", g, want)
+	}
+}
+
+func TestTraysFromTheirText(t *testing.T) {
+	sample := "type=sheetFeedAutoRemovableTray;mediafeed=29700;mediaxfeed=21000;maxcapacity=250;level=-2;status=0;name=TRAY1;"
+	values := []string{
+		sample,
+		"type=sheetFeedAutoRemovableTray;level=0;status=0;name=MP TRAY;",
+		`type=sheetFeedAutoRemovableTray;level=50;status=16;name=Paper\;Tray;`,
+		"type=sheetFeedAutoRemovableTray;level=nan;status=0;name=TRAY2;",
+		"type=sheetFeedAutoRemovableTray;level=10;status=0;name=AUTO;",
+		"type=sheetFeedAutoRemovableTray;level=10;status=0;",
+		"type=sheetFeedAutoRemovableTray;level=5;status=32;name=TRAY2;",
+	}
+	want := []Tray{
+		{Name: "TRAY1", Status: 0, Level: -2},
+		{Name: "MP TRAY", Status: 0, Level: 0},
+		{Name: "Paper;Tray", Status: 16, Level: 50},
+		{Name: "TRAY2", Status: 32, Level: 5},
+	}
+	if got := traysFromText(values); !slices.Equal(got, want) {
+		t.Errorf("trays = %+v, want %+v", got, want)
+	}
+}
+
+// The printer sends printer-input-tray as an octetString, while this one sends
+// it as text; both decode to a string and reach Live.Trays.
+func TestQueryReadsTrays(t *testing.T) {
+	w := ipptest.NewWire(0).Group(ipp.GroupPrinter).
+		Attr(ipp.TagOctetString, "printer-input-tray", []byte("type=sheetFeedAutoRemovableTray;level=0;status=0;name=TRAY1;")).
+		Attr(ipp.TagText, "", []byte("type=sheetFeedAutoRemovableTray;level=50;status=16;name=MP TRAY;"))
+	s := ippServer(t, answer(w.Bytes()))
+	live := Query(context.Background(), "ipp://"+s.Listener.Addr().String()+"/", nil)
+	want := []Tray{
+		{Name: "TRAY1", Status: 0, Level: 0},
+		{Name: "MP TRAY", Status: 16, Level: 50},
+	}
+	if !slices.Equal(live.Trays, want) {
+		t.Errorf("trays = %+v, want %+v", live.Trays, want)
 	}
 }
 

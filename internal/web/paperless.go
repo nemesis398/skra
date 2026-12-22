@@ -84,8 +84,32 @@ type paperlessView struct {
 	Types, Correspondents []paperless.Item
 }
 
-// filedSend is a send that Paperless filed, with the page of its document.
-type filedSend struct{ Title, URL string }
+// filedDoc is one document a filed send made: its title, its page in
+// Paperless, its archive serial number and its pages.
+type filedDoc struct {
+	Title, URL string
+	ASN, Pages int
+}
+
+// ASNText is the document's number as the receipt says it.
+func (d filedDoc) ASNText() string {
+	if d.ASN > 0 {
+		return fmt.Sprintf("%s %d", asnPrefix, d.ASN)
+	}
+	return "no ASN"
+}
+
+// PagesText counts the document's pages. Pages is 0 while Paperless has not
+// counted them.
+func (d filedDoc) PagesText() string { return plural(d.Pages, "page", "pages") }
+
+// filedSend is a send that Paperless filed: its title, the documents it made
+// and the archive serial numbers that were on the scan but on no document.
+type filedSend struct {
+	Title   string
+	Docs    []filedDoc
+	Missing []string
+}
 
 func (s *Server) paperlessRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /scan/paperless", s.paperlessForm)
@@ -244,7 +268,7 @@ func (s *Server) sendScan(w http.ResponseWriter, r *http.Request) {
 	var once sync.Once
 	release := func() { once.Do(unclaim) }
 	defer release()
-	n := len(sess.PageList())
+	n := len(sess.OutPages())
 	if n == 0 {
 		scanReply(w, http.StatusBadRequest, noPagesText, "need")
 		return
@@ -449,8 +473,9 @@ func (s *Server) startWait(d *desk, sess *scan.Session, send scan.Send) {
 	d.waiting[sess.ID] = true
 	d.plMu.Unlock()
 	release := s.holdIdle()
-	// The pages are locked while the send waits, so these are the pages sent.
-	pages := len(sess.PageList())
+	// The pages are locked while the send waits, so these are the pages sent,
+	// without the ones left out.
+	pages := len(sess.OutPages())
 	s.waits.Add(1)
 	go func() {
 		defer s.waits.Done()
@@ -483,14 +508,42 @@ func (s *Server) startWait(d *desk, sess *scan.Session, send scan.Send) {
 	}()
 }
 
+// missingASNText names a number that was on the scan and on no document.
+func missingASNText(asn int) string {
+	return fmt.Sprintf("%s %d was on the scan, but no document has it.", asnPrefix, asn)
+}
+
 // sendFiled deletes the scan whose documents Paperless filed. One document
-// gives the line it always gave; several give one line that counts them and
-// links to the first.
+// stands in its line; several open a list, one row each. The numbers read on
+// the pages are taken before the scan goes, so a wait resumed after a restart
+// still knows them.
 func (s *Server) sendFiled(d *desk, sess *scan.Session, send scan.Send, docs []paperless.Document) {
-	detail := sendDetail(send.Title, len(sess.PageList()), sess.ID)
+	pages := sess.OutPages()
+	var scanned []int
+	for _, p := range pages {
+		if p.ASN > 0 && !slices.Contains(scanned, p.ASN) {
+			scanned = append(scanned, p.ASN)
+		}
+	}
+	detail := sendDetail(send.Title, len(pages), sess.ID)
 	ids := make([]string, len(docs))
+	rows := make([]filedDoc, len(docs))
+	got := make(map[int]bool, len(docs))
 	for i, doc := range docs {
 		ids[i] = "#" + strconv.Itoa(doc.ID)
+		if doc.ASN > 0 {
+			ids[i] += " ASN " + strconv.Itoa(doc.ASN)
+			got[doc.ASN] = true
+		}
+		rows[i] = filedDoc{Title: doc.Title, URL: d.paperless.DocumentURL(doc.ID), ASN: doc.ASN, Pages: doc.Pages}
+	}
+	var missing []string
+	for _, asn := range scanned {
+		if !got[asn] {
+			text := missingASNText(asn)
+			missing = append(missing, text)
+			detail += " · " + text
+		}
 	}
 	s.recordWait(d, "Paperless "+strings.Join(ids, ", "), detail, nil)
 	if err := d.scans.Discard(sess.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -502,7 +555,7 @@ func (s *Server) sendFiled(d *desk, sess *scan.Session, send scan.Send, docs []p
 		title += ", " + plural(len(docs), "document", "documents")
 	}
 	d.plMu.Lock()
-	d.filed = append([]filedSend{{Title: title, URL: d.paperless.DocumentURL(docs[0].ID)}}, d.filed...)
+	d.filed = append([]filedSend{{Title: title, Docs: rows, Missing: missing}}, d.filed...)
 	if len(d.filed) > filedKept {
 		d.filed = d.filed[:filedKept]
 	}
@@ -515,8 +568,9 @@ func (s *Server) sendFiled(d *desk, sess *scan.Session, send scan.Send, docs []p
 // is kept, because a part may have failed in Paperless and then is only on
 // paper; whoever looks decides.
 func (s *Server) sendPartial(d *desk, sess *scan.Session, send scan.Send, docs []paperless.Document, lead string) {
-	// The pages were locked during the wait, so these are the pages sent.
-	now := scan.Send{State: scan.Partial, Docs: len(docs), Filed: pagesOf(docs), Sent: len(sess.PageList())}
+	// The pages were locked during the wait, so these are the pages sent,
+	// without the ones left out.
+	now := scan.Send{State: scan.Partial, Docs: len(docs), Filed: pagesOf(docs), Sent: len(sess.OutPages())}
 	if err := sess.Partial(now.Docs, now.Filed); err != nil {
 		log.Printf("skra: marking the send of scan %s partial: %v", sess.ID, err)
 	}
@@ -588,7 +642,7 @@ func (s *Server) sendOverdue(d *desk, sess *scan.Session, send scan.Send, why er
 		lead = sendErrText(why)
 	}
 	send.State = scan.Overdue
-	s.sendUnfiled(d, sess, lead, unfiledText(send, lead), sendDetail(send.Title, len(sess.PageList()), sess.ID))
+	s.sendUnfiled(d, sess, lead, unfiledText(send, lead), sendDetail(send.Title, len(sess.OutPages()), sess.ID))
 }
 
 // sendUnfiled shows msg under a scan whose wait ended without all its pages
