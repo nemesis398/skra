@@ -56,9 +56,9 @@ func (s *Server) presetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /presets/print/update", s.presetUpdate(presets.Print))
 }
 
-// presetsOff answers 404 and says so when the config has no presets file.
-func (s *Server) presetsOff(w http.ResponseWriter) bool {
-	if s.deps.Presets != "" {
+// presetsOff answers 404 and says so when the desk has no presets file.
+func (d *desk) presetsOff(w http.ResponseWriter) bool {
+	if d.presets != "" {
 		return false
 	}
 	reply(w, http.StatusNotFound, presetsOffText)
@@ -70,8 +70,8 @@ func (s *Server) presetsOff(w http.ResponseWriter) bool {
 // readPresets reads the presets file afresh. A file that is not there is an
 // empty one with the zero stamp, which Write then creates. The sentence is
 // what to tell about a file that cannot be read, empty when it can.
-func (s *Server) readPresets() (f *presets.File, stamp presets.Stamp, sentence string) {
-	f, stamp, err := presets.Load(s.deps.Presets)
+func (d *desk) readPresets() (f *presets.File, stamp presets.Stamp, sentence string) {
+	f, stamp, err := presets.Load(d.presets)
 	switch {
 	case err == nil:
 		return f, stamp, ""
@@ -128,12 +128,12 @@ func replyRefusal(w http.ResponseWriter, e *presetRefusal) {
 // back, refusing when the file changed in between. It returns the new stamp.
 // An error from edit is turned into an answer by refuseEdit; the error of
 // editPresets is a *presetRefusal.
-func (s *Server) editPresets(posted string, edit func(*presets.File) error) (presets.Stamp, *presetRefusal) {
+func (d *desk) editPresets(posted string, edit func(*presets.File) error) (presets.Stamp, *presetRefusal) {
 	want, err := presets.ParseStamp(posted)
 	if err != nil {
 		return presets.Stamp{}, refuse(http.StatusBadRequest, pickStampText)
 	}
-	f, got, sentence := s.readPresets()
+	f, got, sentence := d.readPresets()
 	if sentence != "" {
 		return presets.Stamp{}, refuse(http.StatusConflict, sentence)
 	}
@@ -147,7 +147,7 @@ func (s *Server) editPresets(posted string, edit func(*presets.File) error) (pre
 		}
 		return presets.Stamp{}, refuseEdit(err)
 	}
-	next, err := presets.Write(s.deps.Presets, f, got)
+	next, err := presets.Write(d.presets, f, got)
 	switch {
 	case err == nil:
 		return next, nil
@@ -208,10 +208,11 @@ func hasSep(path []string) bool {
 }
 
 func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	v := presetListView{Kind: "scan", Stamp: stamp.String(), Problem: sentence}
 	if sentence == "" {
 		v.Folders = append(v.Folders, presetOption{"", "scan"})
@@ -233,10 +234,11 @@ func (s *Server) presetList(w http.ResponseWriter, r *http.Request) {
 // presetListPrint is the print row's preset select: the flat list, without
 // folders.
 func (s *Server) presetListPrint(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	v := presetListView{Kind: "print", Stamp: stamp.String(), Problem: sentence}
 	if sentence == "" {
 		for _, e := range f.Entries(presets.Print) {
@@ -282,9 +284,9 @@ func isPreset(f *presets.File, path []string) bool {
 }
 
 func (s *Server) listedScanners(ctx context.Context) []escl.Scanner {
-	s.scanMu.Lock()
+	s.scannersMu.Lock()
 	list := slices.Clone(s.scanners)
-	s.scanMu.Unlock()
+	s.scannersMu.Unlock()
 	if len(list) == 0 {
 		list, _ = s.listScanners(ctx)
 	}
@@ -328,12 +330,13 @@ var (
 )
 
 func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
 	path := q["p"]
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	if sentence != "" {
 		scanReply(w, http.StatusConflict, sentence, "need")
 		return
@@ -363,8 +366,8 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 
 	// A scan that has pages keeps its scanner and resolution.
 	locked := false
-	if id := q.Get("session"); id != "" && s.deps.Scans != nil {
-		if sess, err := s.deps.Scans.Get(id); err == nil && len(sess.PageList()) > 0 {
+	if id := q.Get("session"); id != "" && d.scans != nil {
+		if sess, err := d.scans.Get(id); err == nil && len(sess.PageList()) > 0 {
 			locked = true
 		}
 	}
@@ -491,7 +494,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 			}
 			ans.Fields["resolution"] = field(rf, t)
 		case "destination":
-			if set && t == "paperless" && s.deps.Paperless == nil {
+			if set && t == "paperless" && d.paperless == nil {
 				note(noPaperlessText)
 			}
 			ans.Fields["destination"] = field(rf, t)
@@ -500,7 +503,7 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 				ans.Fields["folder"] = field(rf, "")
 				continue
 			}
-			if _, ok := s.configFolder(t); !ok {
+			if _, ok := d.configFolder(t); !ok {
 				note("%s names the folder %q, which is not in skrá's config.", name, t)
 				ans.Fields["folder"] = field(presets.Resolved{}, "")
 				continue
@@ -520,8 +523,8 @@ func (s *Server) presetPick(w http.ResponseWriter, r *http.Request) {
 }
 
 // configFolder finds the scan folder of that exact name.
-func (s *Server) configFolder(name string) (string, bool) {
-	for _, f := range s.folders() {
+func (d *desk) configFolder(name string) (string, bool) {
+	for _, f := range d.folders {
 		if f.Name == name {
 			return f.Path, true
 		}
@@ -570,7 +573,7 @@ func jsonText(s string) json.RawMessage {
 // With all, every field of the start row and the save row is wanted; without
 // it only the keys that are posted, as an update posts the ones that were
 // changed by hand.
-func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (presets.Values, *presetRefusal) {
+func (s *Server) presetValues(ctx context.Context, d *desk, f url.Values, all bool) (presets.Values, *presetRefusal) {
 	out := presets.Values{}
 	bad := func(text string) (presets.Values, *presetRefusal) { return nil, refuse(http.StatusBadRequest, text) }
 
@@ -626,7 +629,7 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 	switch dest {
 	case "", "folder":
 	case "paperless":
-		if s.deps.Paperless == nil {
+		if d.paperless == nil {
 			return bad(noPaperlessText)
 		}
 	default:
@@ -641,10 +644,10 @@ func (s *Server) presetValues(ctx context.Context, f url.Values, all bool) (pres
 	wantFolder := f.Has("folder") && !all || all && dest == "folder"
 	if wantFolder {
 		name := f.Get("folder")
-		if folders := s.folders(); name == "" && len(folders) == 1 {
-			name = folders[0].Name // the save row has no folder select with one folder
+		if name == "" && len(d.folders) == 1 {
+			name = d.folders[0].Name // the save row has no folder select with one folder
 		}
-		if _, ok := s.configFolder(name); !ok {
+		if _, ok := d.configFolder(name); !ok {
 			return bad("That folder is not in skrá's config. Pick one of the folders in the list.")
 		}
 		out["folder"] = jsonText(name)
@@ -698,11 +701,11 @@ func postedForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 
 // presetFormValues is the values of a posted form for the tree. A print row
 // has no folder and no fields that depend on a destination.
-func (s *Server) presetFormValues(ctx context.Context, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
+func (s *Server) presetFormValues(ctx context.Context, d *desk, tree presets.Tree, f url.Values, all bool) (presets.Values, *presetRefusal) {
 	if tree == presets.Print {
 		return s.printValues(ctx, f, all)
 	}
-	return s.presetValues(ctx, f, all)
+	return s.presetValues(ctx, d, f, all)
 }
 
 // askReplace turns the error about a taken name into the question whether to
@@ -727,7 +730,8 @@ func askReplace(file *presets.File, target presets.Ref, replace bool, err error)
 // presetSave saves the form as a new preset of the tree.
 func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.presetsOff(w) {
+		d := s.desk(r)
+		if d.presetsOff(w) {
 			return
 		}
 		f, ok := postedForm(w, r)
@@ -741,7 +745,7 @@ func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 		defer cancel()
-		values, refusal := s.presetFormValues(ctx, tree, f, true)
+		values, refusal := s.presetFormValues(ctx, d, tree, f, true)
 		if refusal != nil {
 			replyRefusal(w, refusal)
 			return
@@ -752,7 +756,7 @@ func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 		}
 		replace := f.Get("replace") == "true"
 		target := presets.Ref{Tree: tree, Path: append(slices.Clone(folder.Path), name)}
-		_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+		_, refusal = d.editPresets(f.Get("stamp"), func(file *presets.File) error {
 			err := file.Save(folder, name, values, replace)
 			if errors.Is(err, presets.ErrNoEntry) {
 				return refuse(http.StatusNotFound, goneFolderText)
@@ -774,7 +778,8 @@ func (s *Server) presetSave(tree presets.Tree) http.HandlerFunc {
 // presetUpdate writes the changed fields of the form into the preset.
 func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.presetsOff(w) {
+		d := s.desk(r)
+		if d.presetsOff(w) {
 			return
 		}
 		f, ok := postedForm(w, r)
@@ -783,7 +788,7 @@ func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), actionTimeout)
 		defer cancel()
-		values, refusal := s.presetFormValues(ctx, tree, f, false)
+		values, refusal := s.presetFormValues(ctx, d, tree, f, false)
 		if refusal != nil {
 			replyRefusal(w, refusal)
 			return
@@ -793,7 +798,7 @@ func (s *Server) presetUpdate(tree presets.Tree) http.HandlerFunc {
 			return
 		}
 		target := presets.Ref{Tree: tree, Path: f["p"]}
-		_, refusal = s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+		_, refusal = d.editPresets(f.Get("stamp"), func(file *presets.File) error {
 			return file.Update(target, values)
 		})
 		if refusal != nil {
@@ -840,12 +845,13 @@ func twoSided(sides []string) string {
 // row's own terms: the queue first, and for each other field the queue's
 // default when the queue does not list what the preset asks for.
 func (s *Server) printPresetPick(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
 	path := q["p"]
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	if sentence != "" {
 		scanReply(w, http.StatusConflict, sentence, "need")
 		return

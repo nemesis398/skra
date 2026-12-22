@@ -182,10 +182,10 @@ func (h *Hub) pollOnce(ctx context.Context) {
 	}
 }
 
-// events streams the overview fragments as Server-Sent Events: the whole set
-// on connect, then every fragment that changed after a poll. A scan job asks
-// the hub for a poll whenever it has news, so its progress reaches the scan
-// tab, as event scan, on the same stream.
+// events streams the overview fragments as Server-Sent Events, drawn for the
+// person who asked: the whole set on connect, then every fragment that changed
+// after a poll. A scan job asks the hub for a poll whenever it has news, so its
+// progress reaches the scan tab, as event scan, on the same stream.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	h := w.Header()
@@ -199,11 +199,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 
 	sent := map[string]string{} // per connection: what this tab shows now
 	page := r.URL.Query().Get("page")
+	d := s.desk(r)
 	if page == "scan" {
-		s.keptScans() // a fresh process has not drawn the Scan tab yet
+		s.keptScans(d) // a fresh process has not drawn the Scan tab yet
 	}
 	for snap := range s.hub.Subscribe(r.Context()) {
-		for _, f := range s.fragmentsFor(page, snap) {
+		for _, f := range s.fragmentsFor(d, page, snap) {
 			if sent[f.event] == f.html {
 				continue
 			}

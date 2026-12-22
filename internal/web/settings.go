@@ -65,18 +65,18 @@ func treeOf(t string) (presets.Tree, bool) {
 // when it can. The file is replaced through a temporary file beside it, so
 // the directory has to be writable, and a file that is there as well, as
 // Write leaves a read-only one alone.
-func (s *Server) notWritable() string {
+func (d *desk) notWritable() string {
 	const write = 2 // W_OK of access(2)
-	err := syscall.Access(filepath.Dir(s.deps.Presets), write)
+	err := syscall.Access(filepath.Dir(d.presets), write)
 	if err == nil {
-		if err = syscall.Access(s.deps.Presets, write); errors.Is(err, os.ErrNotExist) {
+		if err = syscall.Access(d.presets, write); errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 	}
 	if err == nil {
 		return ""
 	}
-	return fmt.Sprintf("skrá cannot write %s.", s.deps.Presets)
+	return fmt.Sprintf("skrá cannot write %s.", d.presets)
 }
 
 // jsonPath is a path as a data attribute holds it.
@@ -161,7 +161,8 @@ func shortFacts(rs []presets.Resolved) string {
 }
 
 func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	tree, ok := treeOf(r.URL.Query().Get("t"))
@@ -169,10 +170,10 @@ func (s *Server) settingsTree(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, treeAskText)
 		return
 	}
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	v := settingsTreeView{Tree: tree.String(), Stamp: stamp.String(), Problem: sentence}
 	if sentence == "" {
-		v.ReadOnly = s.notWritable()
+		v.ReadOnly = d.notWritable()
 		entries := f.Entries(tree)
 		below := countBelow(entries)
 		for _, e := range entries {
@@ -269,7 +270,8 @@ func valueText(raw json.RawMessage) string {
 }
 
 func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -283,7 +285,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, noPresetText)
 		return
 	}
-	f, stamp, sentence := s.readPresets()
+	f, stamp, sentence := d.readPresets()
 	if sentence != "" {
 		reply(w, http.StatusConflict, sentence)
 		return
@@ -298,7 +300,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 	folder := tree == presets.Scan && !isPreset(f, path)
 	v := settingsEditView{
 		Tree: tree.String(), Stamp: stamp.String(), Path: jsonPath(path),
-		Title: path[len(path)-1], Folder: folder, ReadOnly: s.notWritable(),
+		Title: path[len(path)-1], Folder: folder, ReadOnly: d.notWritable(),
 	}
 	switch {
 	case folder:
@@ -313,7 +315,7 @@ func (s *Server) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		over = s.overrides(f, ref)
 	}
 	var folderChoices []presetOption
-	for _, fo := range s.folders() {
+	for _, fo := range d.folders {
 		folderChoices = append(folderChoices, presetOption{fo.Name, fo.Name})
 	}
 	fields := presets.ScanFields
@@ -409,7 +411,8 @@ func overrideText(names []string) string {
 // tree and the path, and the refusals that need no look at the file. It
 // answers by itself when it refuses.
 func (s *Server) settingsWrite(w http.ResponseWriter, r *http.Request) (url.Values, presets.Ref, bool) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return nil, presets.Ref{}, false
 	}
 	f, ok := postedForm(w, r)
@@ -421,7 +424,7 @@ func (s *Server) settingsWrite(w http.ResponseWriter, r *http.Request) (url.Valu
 		reply(w, http.StatusBadRequest, treeAskText)
 		return nil, presets.Ref{}, false
 	}
-	if sentence := s.notWritable(); sentence != "" {
+	if sentence := d.notWritable(); sentence != "" {
 		scanReply(w, http.StatusConflict, sentence, "need")
 		return nil, presets.Ref{}, false
 	}
@@ -536,7 +539,7 @@ func (s *Server) settingsSet(w http.ResponseWriter, r *http.Request) {
 		did = append(did, "take over "+strings.Join(inherit, ", "))
 	}
 	detail := strings.Join(did, "; ")
-	_, refusal := s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+	_, refusal := s.desk(r).editPresets(f.Get("stamp"), func(file *presets.File) error {
 		// An entry that cannot be read is kept as it is, so it is not edited.
 		if _, err := file.Resolve(ref); err != nil {
 			return err
@@ -566,7 +569,7 @@ func (s *Server) settingsNew(w http.ResponseWriter, r *http.Request) {
 	if isFolder {
 		action = "preset.folder"
 	}
-	_, refusal := s.editPresets(f.Get("stamp"), func(file *presets.File) error {
+	_, refusal := s.desk(r).editPresets(f.Get("stamp"), func(file *presets.File) error {
 		var err error
 		if isFolder {
 			err = file.NewFolder(parent, name)
@@ -631,7 +634,7 @@ func folderGone(file *presets.File, to presets.Ref, err error) error {
 // when the edit is refused, recording a write that went wrong, and says
 // whether it was done; the caller records and answers the success.
 func (s *Server) settingsApply(w http.ResponseWriter, r *http.Request, f url.Values, action string, target presets.Ref, detail string, edit func(*presets.File) error) bool {
-	_, refusal := s.editPresets(f.Get("stamp"), edit)
+	_, refusal := s.desk(r).editPresets(f.Get("stamp"), edit)
 	if refusal == nil {
 		return true
 	}
@@ -691,7 +694,8 @@ func moveValue(raw json.RawMessage) string {
 }
 
 func (s *Server) settingsMovePreview(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -710,7 +714,7 @@ func (s *Server) settingsMovePreview(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, toAskText)
 		return
 	}
-	file, stamp, sentence := s.readPresets()
+	file, stamp, sentence := d.readPresets()
 	if sentence != "" {
 		reply(w, http.StatusConflict, sentence)
 		return
@@ -836,7 +840,8 @@ func (s *Server) settingsDelete(w http.ResponseWriter, r *http.Request) {
 // --- export and import ---
 
 func (s *Server) settingsExport(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -850,7 +855,7 @@ func (s *Server) settingsExport(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, noPresetText)
 		return
 	}
-	file, _, sentence := s.readPresets()
+	file, _, sentence := d.readPresets()
 	if sentence != "" {
 		reply(w, http.StatusConflict, sentence)
 		return
@@ -943,7 +948,8 @@ func importName(filename string) string {
 }
 
 func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
-	if s.presetsOff(w) {
+	d := s.desk(r)
+	if d.presetsOff(w) {
 		return
 	}
 	f, data, filename, refusal := readImport(w, r)
@@ -956,7 +962,7 @@ func (s *Server) settingsImport(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, treeAskText)
 		return
 	}
-	if sentence := s.notWritable(); sentence != "" {
+	if sentence := d.notWritable(); sentence != "" {
 		scanReply(w, http.StatusConflict, sentence, "need")
 		return
 	}

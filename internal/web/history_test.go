@@ -81,10 +81,10 @@ func TestEventsPageHistorySendsOnlyItsFragments(t *testing.T) {
 		}
 		return
 	}
-	if got := strings.Join(names(s.fragmentsFor("history", snap)), ","); got != "history,need,foot" {
+	if got := strings.Join(names(s.fragmentsFor(own(s), "history", snap)), ","); got != "history,need,foot" {
 		t.Errorf("history fragments = %s", got)
 	}
-	if got := strings.Join(names(s.fragmentsFor("", snap)), ","); !strings.Contains(got, "recent") || strings.Contains(got, "history") {
+	if got := strings.Join(names(s.fragmentsFor(own(s), "", snap)), ","); !strings.Contains(got, "recent") || strings.Contains(got, "history") {
 		t.Errorf("overview fragments = %s", got)
 	}
 }

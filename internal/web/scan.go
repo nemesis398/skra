@@ -129,8 +129,8 @@ func scanErrText(err error) (msg, class string) {
 }
 
 // scanJob is the last scan of one session. Only one runs per session; the
-// fields below done change with s.scanMu held. created says the job's start
-// made the session; such a session is discarded again when the job took no
+// fields below done change with the desk's scanMu held. created says the job's
+// start made the session; such a session is discarded again when the job took no
 // page, and gone says that happened. busy says a save, discard, turn, drop
 // or send holds the session, and no scan may start into it meanwhile;
 // sendHeld says the one that holds it is a send.
@@ -176,9 +176,9 @@ func (s *Server) listScanners(ctx context.Context) (list []escl.Scanner, unanswe
 	ctx, cancel := context.WithTimeout(ctx, findTimeout)
 	defer cancel()
 	list, unanswered = s.deps.Scanners(ctx)
-	s.scanMu.Lock()
+	s.scannersMu.Lock()
 	s.scanners = list
-	s.scanMu.Unlock()
+	s.scannersMu.Unlock()
 	return list, unanswered
 }
 
@@ -196,9 +196,9 @@ func (s *Server) knownScanner(ctx context.Context, u string) (escl.Scanner, bool
 	if u == "" {
 		return escl.Scanner{}, false
 	}
-	s.scanMu.Lock()
+	s.scannersMu.Lock()
 	sc, ok := find(s.scanners)
-	s.scanMu.Unlock()
+	s.scannersMu.Unlock()
 	if ok {
 		return sc, true
 	}
@@ -221,9 +221,9 @@ func (s *Server) scannerClient(u string) (ScannerClient, error) {
 // fresh answer when fresh is set or nothing was read yet.
 func (s *Server) scannerCaps(ctx context.Context, c ScannerClient, u string, fresh bool) (escl.Caps, error) {
 	if !fresh {
-		s.scanMu.Lock()
+		s.scannersMu.Lock()
 		caps, ok := s.scanCaps[u]
-		s.scanMu.Unlock()
+		s.scannersMu.Unlock()
 		if ok {
 			return caps, nil
 		}
@@ -232,9 +232,9 @@ func (s *Server) scannerCaps(ctx context.Context, c ScannerClient, u string, fre
 	if err != nil {
 		return escl.Caps{}, err
 	}
-	s.scanMu.Lock()
+	s.scannersMu.Lock()
 	s.scanCaps[u] = caps
-	s.scanMu.Unlock()
+	s.scannersMu.Unlock()
 	return caps, nil
 }
 
@@ -371,8 +371,8 @@ type pageView struct {
 	File      string
 }
 
-// scanViews lists the scans the service knows, oldest first.
-func (s *Server) scanViews() []scanJobView {
+// scanViews lists the scans the service knows of this desk, oldest first.
+func (d *desk) scanViews() []scanJobView {
 	type row struct {
 		v       scanJobView
 		sess    *scan.Session
@@ -380,13 +380,13 @@ func (s *Server) scanViews() []scanJobView {
 		lead    string
 		held    bool
 	}
-	s.scanMu.Lock()
-	rows := make([]row, 0, len(s.scanJobs))
-	for id, j := range s.scanJobs {
+	d.scanMu.Lock()
+	rows := make([]row, 0, len(d.scanJobs))
+	for id, j := range d.scanJobs {
 		rows = append(rows, row{scanJobView{ID: id, Msg: j.msg, Class: j.class, Running: j.running, Gone: j.gone,
 			Scanner: j.session.Scanner.URL, DPI: j.session.Settings.Resolution}, j.session, j.started, j.lead, j.running || j.busy})
 	}
-	s.scanMu.Unlock()
+	d.scanMu.Unlock()
 	slices.SortFunc(rows, func(a, b row) int { return a.started.Compare(b.started) })
 	out := make([]scanJobView, len(rows))
 	for i, r := range rows {
@@ -401,24 +401,24 @@ func (s *Server) scanViews() []scanJobView {
 	return out
 }
 
-// scanFragment is the event stream's scan fragment: every scan the service
-// knows, each with its last message and its pages. The page shows the one it
-// started.
-func (s *Server) scanFragment() (string, error) {
+// scanFragment is the event stream's scan fragment for one desk: every scan the
+// service knows of it, each with its last message and its pages. The page shows
+// the one it started.
+func (s *Server) scanFragment(d *desk) (string, error) {
 	var buf bytes.Buffer
 	err := s.tpl.ExecuteTemplate(&buf, "scan", struct {
 		Jobs  []scanJobView
 		Filed []filedSend
-	}{s.scanViews(), s.filedSends()})
+	}{d.scanViews(), d.filedSends()})
 	return buf.String(), err
 }
 
 // scanState is the last message and class of the session's scan, and whether
 // it runs; ok is false when the service knows no scan of it.
-func (s *Server) scanState(id string) (msg, class string, running, ok bool) {
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
-	j := s.scanJobs[id]
+func (d *desk) scanState(id string) (msg, class string, running, ok bool) {
+	d.scanMu.Lock()
+	defer d.scanMu.Unlock()
+	j := d.scanJobs[id]
 	if j == nil {
 		return "", "", false, false
 	}
@@ -426,16 +426,16 @@ func (s *Server) scanState(id string) (msg, class string, running, ok bool) {
 }
 
 // scanBusy reports whether a save, discard, turn or drop holds the session.
-func (s *Server) scanBusy(id string) bool {
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
-	j := s.scanJobs[id]
+func (d *desk) scanBusy(id string) bool {
+	d.scanMu.Lock()
+	defer d.scanMu.Unlock()
+	j := d.scanJobs[id]
 	return j != nil && j.busy
 }
 
 // scanRunning reports whether a scan of the session runs.
-func (s *Server) scanRunning(id string) bool {
-	_, _, running, _ := s.scanState(id)
+func (d *desk) scanRunning(id string) bool {
+	_, _, running, _ := d.scanState(id)
 	return running
 }
 
@@ -525,7 +525,8 @@ func sourceWords(set escl.Settings) string {
 // startScan starts a scan into a new session, or into the one named, and
 // answers 202 with the session's ID while the pages come in the background.
 func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Scans == nil {
+	d := s.desk(r)
+	if d.scans == nil {
 		scanReply(w, http.StatusServiceUnavailable, noScansText, "bad")
 		return
 	}
@@ -546,17 +547,17 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	var sess *scan.Session
 	if id := r.PostForm.Get("session"); id != "" {
 		var err error
-		sess, err = s.deps.Scans.Get(id)
+		sess, err = d.scans.Get(id)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			sess = nil
 		case err != nil:
 			scanReply(w, http.StatusBadRequest, "That is not a scan. Reload the page and try again.", "bad")
 			return
-		case s.scanRunning(id):
+		case d.scanRunning(id):
 			scanReply(w, http.StatusConflict, scanRunningText, "need")
 			return
-		case s.scanBusy(id):
+		case d.scanBusy(id):
 			scanReply(w, http.StatusConflict, scanBusyText, "need")
 			return
 		case sending(sess):
@@ -568,10 +569,10 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		// Every page was dropped, so there are no pages before to match.
 		// A page takes the resolution the session was opened with, so the
 		// scan starts a new session and the empty one goes.
-		if err := s.deps.Scans.Discard(sess.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := d.scans.Discard(sess.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("skra: discarding the empty scan %s: %v", sess.ID, err)
 		}
-		s.forget(sess.ID)
+		d.forget(sess.ID)
 		sess = nil
 	}
 	if sess != nil {
@@ -606,7 +607,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	}
 	created := sess == nil
 	if created {
-		if sess, err = s.deps.Scans.New(sc, set); err != nil {
+		if sess, err = d.scans.New(sc, set); err != nil {
 			scanReply(w, http.StatusInternalServerError, "Could not keep the scan: "+err.Error(), "bad")
 			return
 		}
@@ -620,9 +621,9 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	// so no page comes into a session that a save is about to delete or a
 	// send has locked. A session that went or was sent in the meantime is
 	// checked under the same lock.
-	s.scanMu.Lock()
+	d.scanMu.Lock()
 	refuse, msg := 0, ""
-	switch old := s.scanJobs[sess.ID]; {
+	switch old := d.scanJobs[sess.ID]; {
 	case old != nil && old.running:
 		refuse, msg = http.StatusConflict, scanRunningText
 	case old != nil && old.busy:
@@ -630,22 +631,22 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 	case !created && sending(sess):
 		refuse, msg = http.StatusConflict, scan.ErrSending.Error()
 	case !created:
-		if _, err := s.deps.Scans.Get(sess.ID); err != nil {
+		if _, err := d.scans.Get(sess.ID); err != nil {
 			refuse, msg = http.StatusNotFound, scanGoneText
 		}
 	}
 	if refuse != 0 {
-		s.scanMu.Unlock()
+		d.scanMu.Unlock()
 		jcancel()
 		scanReply(w, refuse, msg, "need")
 		return
 	}
-	s.scanJobs[sess.ID] = j
-	s.scanMu.Unlock()
+	d.scanJobs[sess.ID] = j
+	d.scanMu.Unlock()
 
 	s.record(r, "scan.start", sc.Name, fmt.Sprintf("%s, %s, %d dpi, %s · scan %s",
 		sourceWords(set), scanColorWords[set.Color], set.Resolution, req.size.Name, sess.ID), nil)
-	go s.runScan(jctx, j, c, set, s.holdIdle())
+	go s.runScan(jctx, d, j, c, set, s.holdIdle())
 	s.hub.Refresh()
 	scanReply(w, http.StatusAccepted, sess.ID, "")
 }
@@ -659,10 +660,10 @@ func scanningText(set escl.Settings, n int) string {
 }
 
 // setScan changes what the job says and tells the open Scan pages.
-func (s *Server) setScan(j *scanJob, msg, class string, running bool) {
-	s.scanMu.Lock()
+func (s *Server) setScan(d *desk, j *scanJob, msg, class string, running bool) {
+	d.scanMu.Lock()
 	j.msg, j.class, j.running = msg, class, running
-	s.scanMu.Unlock()
+	d.scanMu.Unlock()
 	s.hub.Refresh()
 }
 
@@ -670,13 +671,13 @@ func (s *Server) setScan(j *scanJob, msg, class string, running bool) {
 // the session one by one, until the scanner has no more, something goes
 // wrong, or ctx ends. The pages that came stay in the session whatever ends
 // it. release lets go of the idle clock once the job has ended.
-func (s *Server) runScan(ctx context.Context, j *scanJob, c ScannerClient, set escl.Settings, release func()) {
+func (s *Server) runScan(ctx context.Context, d *desk, j *scanJob, c ScannerClient, set escl.Settings, release func()) {
 	defer release()
 	defer j.cancel()
 	n := 0
 	job, err := c.Start(ctx, set)
 	for err == nil {
-		s.setScan(j, scanningText(set, n+1), "", true)
+		s.setScan(d, j, scanningText(set, n+1), "", true)
 		var page io.ReadCloser
 		page, err = c.NextPage(ctx, job)
 		// Some scanners say the feeder is empty, not that the job has no
@@ -703,12 +704,12 @@ func (s *Server) runScan(ctx context.Context, j *scanJob, c ScannerClient, set e
 	// A scan that took nothing into a session it made leaves no session
 	// behind: there is nothing to save, and the next start is free to pick
 	// another scanner or resolution.
-	gone := j.created && n == 0 && len(j.session.PageList()) == 0 && s.deps.Scans.Discard(j.session.ID) == nil
+	gone := j.created && n == 0 && len(j.session.PageList()) == 0 && d.scans.Discard(j.session.ID) == nil
 	msg, class := scanOutcome(ctx, err, n)
-	s.scanMu.Lock()
+	d.scanMu.Lock()
 	j.gone = gone
-	s.scanMu.Unlock()
-	s.setScan(j, msg, class, false)
+	d.scanMu.Unlock()
+	s.setScan(d, j, msg, class, false)
 	close(j.done)
 }
 
@@ -734,11 +735,12 @@ func scanOutcome(ctx context.Context, err error, n int) (msg, class string) {
 // stopScan ends the session's running scan and waits for it to end, so the
 // answer says how it ended.
 func (s *Server) stopScan(w http.ResponseWriter, r *http.Request) {
+	d := s.desk(r)
 	id := r.PathValue("id")
-	s.scanMu.Lock()
-	j := s.scanJobs[id]
+	d.scanMu.Lock()
+	j := d.scanJobs[id]
 	running := j != nil && j.running
-	s.scanMu.Unlock()
+	d.scanMu.Unlock()
 	if !running {
 		scanReply(w, http.StatusConflict, "No scan is running there.", "need")
 		return
@@ -749,7 +751,7 @@ func (s *Server) stopScan(w http.ResponseWriter, r *http.Request) {
 	case <-time.After(stopWait):
 	}
 	s.record(r, "scan.stop", j.scanner.Name, "scan "+id, nil)
-	msg, class, _, _ := s.scanState(id)
+	msg, class, _, _ := d.scanState(id)
 	scanReply(w, http.StatusOK, msg, class)
 }
 
@@ -794,23 +796,23 @@ type unsavedView struct {
 // scanPage is the Scan tab's own part. It lists the scans that wait to be
 // saved and offers each to continue, which it can because each is then in
 // the event stream's scan fragment.
-func (s *Server) scanPage() *scanPageView {
+func (s *Server) scanPage(d *desk) *scanPageView {
 	v := &scanPageView{
 		Format:  segFirst("format", slices.Clone(saveFormats), "pdf"),
-		Presets: s.deps.Presets != "",
+		Presets: d.presets != "",
 	}
-	if s.deps.Paperless != nil {
+	if d.paperless != nil {
 		v.Paperless = true
 		v.Dest = segFirst("dest", []choice{{Value: "folder", Label: "Folder"}, {Value: "paperless", Label: "Paperless"}}, "folder")
 	}
-	for _, f := range s.folders() {
+	for _, f := range d.folders {
 		v.Folders = append(v.Folders, folderView{Name: f.Name, Path: homeShort(f.Path) + "/"})
 	}
 	if len(v.Folders) > 0 {
 		v.Folder = v.Folders[0].Path
 	}
 	now := s.now()
-	for _, sess := range s.keptScans() {
+	for _, sess := range s.keptScans(d) {
 		n := len(sess.PageList())
 		u := unsavedView{ID: sess.ID, From: scanFrom(sess.Created, now), Pages: plural(n, "page", "pages"), Count: n}
 		if send, ok := sess.Send(); ok {
@@ -826,18 +828,18 @@ func (s *Server) scanPage() *scanPageView {
 	return v
 }
 
-// keptScans takes the scans with pages that the store keeps into this
+// keptScans takes the scans with pages that the desk keeps into this
 // process's scans, so the scan fragment draws them, and returns them oldest
 // first. A page open across an idle exit needs them before it has drawn the
 // Scan tab again, so a scan event stream takes them too when it connects. A
 // scan with no page from an earlier process, as a crash leaves one, goes
 // without a word; one that runs or is held is the page's to adopt, and is
 // not returned.
-func (s *Server) keptScans() []*scan.Session {
-	if s.deps.Scans == nil {
+func (s *Server) keptScans(d *desk) []*scan.Session {
+	if d.scans == nil {
 		return nil
 	}
-	list, err := s.deps.Scans.List()
+	list, err := d.scans.List()
 	if err != nil {
 		log.Printf("skra: listing the scans: %v", err)
 		return nil
@@ -845,22 +847,22 @@ func (s *Server) keptScans() []*scan.Session {
 	var out []*scan.Session
 	for _, sess := range list {
 		n := len(sess.PageList())
-		s.scanMu.Lock()
-		j := s.scanJobs[sess.ID]
+		d.scanMu.Lock()
+		j := d.scanJobs[sess.ID]
 		known, held := j != nil, j != nil && (j.running || j.busy)
-		s.scanMu.Unlock()
+		d.scanMu.Unlock()
 		switch {
 		case held:
 			continue
 		case n == 0:
 			if !known && sess.Created.Before(s.born) {
-				if err := s.deps.Scans.Discard(sess.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := d.scans.Discard(sess.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
 					log.Printf("skra: discarding the empty scan %s: %v", sess.ID, err)
 				}
 			}
 			continue
 		}
-		s.adopt(sess)
+		d.adopt(sess)
 		out = append(out, sess)
 	}
 	return out
@@ -894,16 +896,16 @@ func homeShort(p string) string {
 
 // adopt puts a session the service did not scan into in this process, such
 // as one kept from before, among its scans, so the scan fragment draws it.
-func (s *Server) adopt(sess *scan.Session) {
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
-	s.jobOf(sess)
+func (d *desk) adopt(sess *scan.Session) {
+	d.scanMu.Lock()
+	defer d.scanMu.Unlock()
+	d.jobOf(sess)
 }
 
 // jobOf is the session's job, made as an idle one that has ended when the
-// service has none. The caller holds s.scanMu.
-func (s *Server) jobOf(sess *scan.Session) *scanJob {
-	if j := s.scanJobs[sess.ID]; j != nil {
+// service has none. The caller holds d.scanMu.
+func (d *desk) jobOf(sess *scan.Session) *scanJob {
+	if j := d.scanJobs[sess.ID]; j != nil {
 		return j
 	}
 	done := make(chan struct{})
@@ -916,15 +918,15 @@ func (s *Server) jobOf(sess *scan.Session) *scanJob {
 			j.class = "need"
 		}
 	}
-	s.scanJobs[sess.ID] = j
+	d.scanJobs[sess.ID] = j
 	return j
 }
 
 // forget drops the service's record of a session that was saved or discarded.
-func (s *Server) forget(id string) {
-	s.scanMu.Lock()
-	delete(s.scanJobs, id)
-	s.scanMu.Unlock()
+func (d *desk) forget(id string) {
+	d.scanMu.Lock()
+	delete(d.scanJobs, id)
+	d.scanMu.Unlock()
 }
 
 // claim finds the session a request names and holds it for one save,
@@ -932,49 +934,49 @@ func (s *Server) forget(id string) {
 // scan runs, as a discard during a page on its way could leave a session of
 // that one page, and one another request holds; a start refuses a held one
 // in turn. When it answers false it has answered the request.
-func (s *Server) claim(w http.ResponseWriter, id string) (sess *scan.Session, release func(), ok bool) {
-	return s.claimFor(w, id, false)
+func (d *desk) claim(w http.ResponseWriter, id string) (sess *scan.Session, release func(), ok bool) {
+	return d.claimFor(w, id, false)
 }
 
 // claimSend is claim for a send. While it holds the session, as during the
 // upload, a second send is told that the scan is on its way to Paperless.
-func (s *Server) claimSend(w http.ResponseWriter, id string) (sess *scan.Session, release func(), ok bool) {
-	return s.claimFor(w, id, true)
+func (d *desk) claimSend(w http.ResponseWriter, id string) (sess *scan.Session, release func(), ok bool) {
+	return d.claimFor(w, id, true)
 }
 
-func (s *Server) claimFor(w http.ResponseWriter, id string, send bool) (sess *scan.Session, release func(), ok bool) {
-	if sess, ok = s.findScan(w, id); !ok {
+func (d *desk) claimFor(w http.ResponseWriter, id string, send bool) (sess *scan.Session, release func(), ok bool) {
+	if sess, ok = d.findScan(w, id); !ok {
 		return nil, nil, false
 	}
-	s.scanMu.Lock()
-	j := s.jobOf(sess)
+	d.scanMu.Lock()
+	j := d.jobOf(sess)
 	// The send is tested first, so a second send is told the scan is on its
 	// way, not that it is being saved.
 	switch {
 	case sending(sess) || j.sendHeld:
-		s.scanMu.Unlock()
+		d.scanMu.Unlock()
 		scanReply(w, http.StatusConflict, scan.ErrSending.Error(), "need")
 		return nil, nil, false
 	case j.running:
-		s.scanMu.Unlock()
+		d.scanMu.Unlock()
 		scanReply(w, http.StatusConflict, scanRunningText, "need")
 		return nil, nil, false
 	case j.busy:
-		s.scanMu.Unlock()
+		d.scanMu.Unlock()
 		scanReply(w, http.StatusConflict, scanBusyText, "need")
 		return nil, nil, false
 	}
 	j.busy, j.sendHeld = true, send
-	s.scanMu.Unlock()
+	d.scanMu.Unlock()
 	release = func() {
-		s.scanMu.Lock()
+		d.scanMu.Lock()
 		j.busy, j.sendHeld = false, false
-		s.scanMu.Unlock()
+		d.scanMu.Unlock()
 	}
 	// The one that held it before may have saved or discarded it.
-	if _, err := s.deps.Scans.Get(id); err != nil {
+	if _, err := d.scans.Get(id); err != nil {
 		release()
-		s.forget(id)
+		d.forget(id)
 		scanReply(w, http.StatusNotFound, scanGoneText, "need")
 		return nil, nil, false
 	}
@@ -988,14 +990,15 @@ func sending(sess *scan.Session) bool {
 	return ok && (send.State == scan.Sending || send.State == scan.Accepted)
 }
 
-// findScan finds the session a request names. When it answers false it has
-// answered the request with 404, or 503 when nothing can be scanned.
-func (s *Server) findScan(w http.ResponseWriter, id string) (*scan.Session, bool) {
-	if s.deps.Scans == nil {
+// findScan finds the session a request names among those of this desk; one of
+// another person is not there, as one that never was. When it answers false it
+// has answered the request with 404, or 503 when nothing can be scanned.
+func (d *desk) findScan(w http.ResponseWriter, id string) (*scan.Session, bool) {
+	if d.scans == nil {
 		scanReply(w, http.StatusServiceUnavailable, noScansText, "bad")
 		return nil, false
 	}
-	sess, err := s.deps.Scans.Get(id)
+	sess, err := d.scans.Get(id)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		scanReply(w, http.StatusNotFound, scanGoneText, "need")
@@ -1022,7 +1025,7 @@ func pageNumber(w http.ResponseWriter, r *http.Request, sess *scan.Session) (int
 // pageImage answers the JPEG of a page, for its thumbnail. A cross-site read
 // is refused by the guard, as this is no page another site may open.
 func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.findScan(w, r.PathValue("id"))
+	sess, ok := s.desk(r).findScan(w, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -1050,7 +1053,8 @@ func (s *Server) pageImage(w http.ResponseWriter, r *http.Request) {
 // page number explains, as when another tab dropped the page first, is a
 // 404; anything else is logged and answered with failed.
 func (s *Server) editPage(w http.ResponseWriter, r *http.Request, edit func(*scan.Session, int) error, done, failed string) {
-	sess, release, ok := s.claim(w, r.PathValue("id"))
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -1067,7 +1071,7 @@ func (s *Server) editPage(w http.ResponseWriter, r *http.Request, edit func(*sca
 	}
 	if err := edit(sess, n); err != nil {
 		if errors.Is(err, scan.ErrGone) {
-			s.forget(sess.ID)
+			d.forget(sess.ID)
 			scanReply(w, http.StatusNotFound, scanGoneText, "need")
 			return
 		}
@@ -1100,7 +1104,7 @@ func (s *Server) dropPage(w http.ResponseWriter, r *http.Request) {
 		if err := sess.Drop(n); err != nil {
 			return err
 		}
-		s.sendChanged(sess)
+		s.desk(r).sendChanged(sess)
 		return nil
 	}, "Dropped page %d.", "Could not drop the page. Try again.")
 }
@@ -1116,28 +1120,15 @@ func andMore(first string, count int) string {
 // pickFolderText answers a folder name that is not in the config.
 const pickFolderText = "Pick one of the folders in the list."
 
-// folders are the scan folders from the config, the first being the default.
-// A Config built without Load may hold only ScanFolder, which is then the one
-// folder.
-func (s *Server) folders() []config.Folder {
-	if len(s.cfg.ScanFolders) > 0 {
-		return s.cfg.ScanFolders
-	}
-	if f, ok := s.cfg.Folder(""); ok {
-		return []config.Folder{f}
-	}
-	return nil
-}
-
 // pickFolder resolves the folder a save names, the first for an empty name,
-// to its path. Without a folder in the config it answers 503, for a name not
-// in the config 400; then it returns false and the caller writes nothing.
-func (s *Server) pickFolder(w http.ResponseWriter, name string) (string, bool) {
-	if len(s.folders()) == 0 {
+// to its path. A desk without a folder answers 503, a name that is not among
+// its folders 400; then it returns false and the caller writes nothing.
+func (d *desk) pickFolder(w http.ResponseWriter, name string) (string, bool) {
+	if len(d.folders) == 0 {
 		scanReply(w, http.StatusServiceUnavailable, noFolderText, "bad")
 		return "", false
 	}
-	f, ok := s.cfg.Folder(name)
+	f, ok := config.Config{ScanFolders: d.folders}.Folder(name)
 	if !ok || f.Path == "" {
 		scanReply(w, http.StatusBadRequest, pickFolderText, "bad")
 		return "", false
@@ -1149,7 +1140,8 @@ func (s *Server) pickFolder(w http.ResponseWriter, name string) (string, bool) {
 // the page shows it as the title is typed and before anything is written. It
 // is the name scan.Save picks, " (2)" included when the plain one is taken.
 func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.findScan(w, r.PathValue("id"))
+	d := s.desk(r)
+	sess, ok := d.findScan(w, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -1159,7 +1151,7 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, pickFormatText, "bad")
 		return
 	}
-	folder, ok := s.pickFolder(w, q.Get("folder"))
+	folder, ok := d.pickFolder(w, q.Get("folder"))
 	if !ok {
 		return
 	}
@@ -1174,7 +1166,8 @@ func (s *Server) saveName(w http.ResponseWriter, r *http.Request) {
 // saveScan writes the scan into the scan folder under its title, and then
 // forgets it. A failed save keeps the scan, so it can be saved again.
 func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
-	sess, release, ok := s.claim(w, r.PathValue("id"))
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -1184,7 +1177,7 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusBadRequest, pickFormatText, "bad")
 		return
 	}
-	folder, ok := s.pickFolder(w, r.PostFormValue("folder"))
+	folder, ok := d.pickFolder(w, r.PostFormValue("folder"))
 	if !ok {
 		return
 	}
@@ -1202,10 +1195,10 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 			". Check that the folder exists or can be made and that skrá may write there, then save again.", "bad")
 		return
 	}
-	if err := s.deps.Scans.Discard(sess.ID); err != nil {
+	if err := d.scans.Discard(sess.ID); err != nil {
 		log.Printf("skra: forgetting the saved scan %s: %v", sess.ID, err)
 	}
-	s.forget(sess.ID)
+	d.forget(sess.ID)
 	s.record(r, "scan.save", strings.Join(paths, ", "), detail, nil)
 	s.hub.Refresh()
 	scanReply(w, http.StatusOK, "Saved "+andMore(`"`+filepath.Base(paths[0])+`"`, len(paths))+
@@ -1214,15 +1207,16 @@ func (s *Server) saveScan(w http.ResponseWriter, r *http.Request) {
 
 // discardScan deletes the scan and its pages.
 func (s *Server) discardScan(w http.ResponseWriter, r *http.Request) {
-	sess, release, ok := s.claim(w, r.PathValue("id"))
+	d := s.desk(r)
+	sess, release, ok := d.claim(w, r.PathValue("id"))
 	if !ok {
 		return
 	}
 	defer release()
 	n := len(sess.PageList())
-	if err := s.deps.Scans.Discard(sess.ID); err != nil {
+	if err := d.scans.Discard(sess.ID); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			s.forget(sess.ID)
+			d.forget(sess.ID)
 			scanReply(w, http.StatusNotFound, scanGoneText, "need")
 			return
 		}
@@ -1230,7 +1224,7 @@ func (s *Server) discardScan(w http.ResponseWriter, r *http.Request) {
 		scanReply(w, http.StatusInternalServerError, "Could not discard the scan. Try again.", "bad")
 		return
 	}
-	s.forget(sess.ID)
+	d.forget(sess.ID)
 	s.record(r, "scan.discard", sess.Scanner.Name, plural(n, "page", "pages")+" · scan "+sess.ID, nil)
 	s.hub.Refresh()
 	scanReply(w, http.StatusOK, "Discarded the scan and its "+plural(n, "page", "pages")+".", "")

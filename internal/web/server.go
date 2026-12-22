@@ -46,12 +46,19 @@ type Server struct {
 	liveMu sync.Mutex
 	live   map[string]printer.Live
 
-	// scanMu guards the scans: the last job of each session, the scanners
-	// last listed and what each of them said it can do, by eSCL root.
-	scanMu   sync.Mutex
-	scanJobs map[string]*scanJob
-	scanners []escl.Scanner
-	scanCaps map[string]escl.Caps
+	// who says who a request comes from: always the configured user, as there
+	// is no sign-in.
+	who func(*http.Request) Person
+
+	// deskMu guards desks, the desks made so far by the name of their person.
+	deskMu sync.Mutex
+	desks  map[string]*desk
+
+	// scannersMu guards what all desks share of the scanners: the ones last
+	// listed and what each of them said it can do, by eSCL root.
+	scannersMu sync.Mutex
+	scanners   []escl.Scanner
+	scanCaps   map[string]escl.Caps
 
 	// now is the clock that dates a saved scan, and born when the server
 	// was made: a scan from before then was left by an earlier process.
@@ -63,13 +70,8 @@ type Server struct {
 	idleMu sync.Mutex
 	idle   *idleClock
 
-	// plMu guards what the server keeps of Paperless: the lists for the
-	// save row, the scans a wait runs for, and the last sends it filed.
-	plMu    sync.Mutex
-	plLists *paperlessLists
-	waiting map[string]bool
-	filed   []filedSend
-	// waitCtx ends the waits when waitStop is called; waits counts them.
+	// waitCtx ends the waits for Paperless of every desk when waitStop is
+	// called; waits counts them.
 	waitCtx  context.Context
 	waitStop context.CancelFunc
 	waits    sync.WaitGroup
@@ -93,14 +95,19 @@ func New(cfg config.Config, deps Deps, token string) *Server {
 		pollLock:  make(chan struct{}, 1),
 		pollEvery: pollEvery,
 		liveEvery: liveEvery,
-		scanJobs:  map[string]*scanJob{},
+		desks:     map[string]*desk{},
 		scanCaps:  map[string]escl.Caps{},
 		now:       time.Now,
 		born:      time.Now(),
-		waiting:   map[string]bool{},
 	}
 	s.waitCtx, s.waitStop = context.WithCancel(context.Background())
 	s.hub = s.newHub()
+	self := Person{Name: cfg.User, Admin: true}
+	s.who = func(*http.Request) Person { return self }
+	if deps.Desk == nil {
+		s.desks[self.Name] = newDesk(self, DeskDeps{Scans: deps.Scans, Presets: deps.Presets,
+			Paperless: deps.Paperless, Folders: configFolders(cfg)})
+	}
 	return s
 }
 
@@ -140,5 +147,5 @@ func (s *Server) handlerOn(port string) http.Handler {
 	s.scanRoutes(mux)
 	s.presetRoutes(mux)
 	s.settingsRoutes(mux)
-	return Guard(mux, port, s.token)
+	return Guard(s.withPerson(mux), port, s.token)
 }

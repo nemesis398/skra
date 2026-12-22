@@ -282,6 +282,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request) {
 	id, err := s.deps.CUPS.Command(ctx, name, cmd)
 	detail := cmd
 	if err == nil {
+		s.ownJob(r, id)
 		detail = fmt.Sprintf("%s as job %d", cmd, id)
 	}
 	s.record(r, "printer.command", name, detail, err)

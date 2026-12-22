@@ -102,7 +102,7 @@ func TestScanThroughTheFake(t *testing.T) {
 	id := strings.TrimSpace(rec.Body.String())
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		msg, _, running, _ := s.scanState(id)
+		msg, _, running, _ := own(s).scanState(id)
 		if !running {
 			if msg != "3 pages scanned." {
 				t.Fatalf("the scan ended with %q", msg)
@@ -213,7 +213,7 @@ func TestThreePageFeederScanBecomesOnePDF(t *testing.T) {
 	id := strings.TrimSpace(rec.Body.String())
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		msg, _, running, _ := s.scanState(id)
+		msg, _, running, _ := own(s).scanState(id)
 		if !running {
 			if msg != "3 pages scanned." {
 				t.Fatalf("the scan ended with %q", msg)
